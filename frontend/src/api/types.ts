@@ -192,7 +192,7 @@ export interface HardwareProfile {
   label: string;
   source: "detected" | "override";
   quant: string;
-  offload: boolean;
+  offload: "auto" | "on" | "off";
   max_side: number;
   tier_mp: Record<string, number>;
   max_batch: number;
@@ -512,7 +512,7 @@ export interface AppSettings {
     lane: "local" | "remote_gpu";
     kind: "image" | "image-edit" | "video";
   }[];
-  local?: { quant: string; offload: boolean };
+  local?: { quant: string; offload: "auto" | "on" | "off" };
   remote_gpu?: { connected: boolean; reason?: string; url?: string };
   storage?: {
     output: string;

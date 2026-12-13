@@ -178,12 +178,21 @@ from `view_assets`, or from `inline_images: true` on `turn`, `run`, `job` and
 ```
 
 Without arguments: `operations` (each operation's kinds by backend, whether
-it is available and why not, and its models), `remote_gpu`, `intent`,
-`characters`, `outfits`, `styles`, `scenes`, `reference_sets`, `presets`,
-`recipes`, `finishing` and `limits`. `intent_schema: true` adds the full
+it is available and why not, and its models), `remote_gpu`, `local_gpu`,
+`intent`, `characters`, `outfits`, `styles`, `scenes`, `reference_sets`,
+`presets`, `recipes`, `finishing` and `limits`. `intent_schema: true` adds the full
 intent JSON Schema. With `kind`: that kind's inputs and the settings JSON
 Schema `POST /api/jobs` enforces. Do not invent settings; unknown names and
 out-of-range values are refused.
+
+`local_gpu` is this machine's GPU as it is now: `device`, `vram_gb`,
+`free_vram_gb` (null until a local job has run), `offload` (`setting` auto, on
+or off, what `set_by` it, and its `meaning`), `resident_models` (most recently
+used first, with `placement` gpu or offload and why) and `components` (each
+loaded part, its size in GB and the models using it). A local job whose model
+is in `resident_models` starts without a load; any other pays one, from about
+8 s for a cached Z-Image to minutes for a first download. Reading it never
+loads anything.
 
 ### turn
 

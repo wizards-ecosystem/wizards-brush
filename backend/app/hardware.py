@@ -117,7 +117,7 @@ def describe() -> dict:
         # old profile values were never applied and could contradict the actual
         # loader (for example profile=nunchaku while LOCAL_QUANT=4bit).
         "quant": settings.local_quant,
-        "offload": settings.local_offload,
+        "offload": settings.local_offload.value,
         "max_side": p.max_side,
         "tier_mp": p.tier_mp,
         "max_batch": p.max_batch,

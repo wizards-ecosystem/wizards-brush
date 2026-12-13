@@ -131,7 +131,7 @@ def _settings_payload() -> dict:
         "embed_provenance": settings.effective_bool("embed_provenance"),
         "configuration_warning": settings.override_warning,
         "models": models,
-        "local": {"quant": settings.local_quant, "offload": settings.local_offload},
+        "local": {"quant": settings.local_quant, "offload": settings.local_offload.value},
         "storage": {
             "output": str(settings.output_path.relative_to(ROOT)),
             "huggingface": str(settings.hf_home_path.relative_to(ROOT)),

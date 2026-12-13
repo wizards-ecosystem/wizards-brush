@@ -158,8 +158,9 @@ The local lane ships with an intentionally small public profile:
 - **Z-Image-Turbo** enabled as the Apache-2.0 starter checkpoint.
 - Z-Image base, FLUX.2 Klein 4B, SDXL, Chroma, and FLUX.1 slots available as
   explicit `.env` opt-ins.
-- One resident pipeline at a time, with model-aware quantization, CPU offload,
-  VRAM guards, and visible swap/load stages.
+- Several resident models when they fit, sharing common components, with
+  model-aware quantization, planned CPU offload only when a model does not fit,
+  VRAM guards, and visible load stages.
 
 The optional Remote GPU lane supports large image, editing, and video models on
 a machine you own or are explicitly authorized to expose. It is not a hosted

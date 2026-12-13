@@ -135,6 +135,44 @@ starter model is ungated. Read [model licenses](model-licenses.md) before adding
 or enabling any checkpoint; model terms are independent from the application's
 Apache-2.0 license.
 
+## Local GPU memory and speed, measured 2026-12-12
+
+`LOCAL_OFFLOAD=auto` (the default) keeps a model on the GPU when its weights and
+the request's working memory fit, and offloads it to the CPU only when they do
+not. Several models can stay loaded at once, and Z-Image-Turbo and FLUX.2 klein
+4B share one copy of their Qwen3 text encoder. The first load of a model
+quantises it and writes the result to `models/quantized`; later loads read that
+copy. `on` offloads every model, which was the old default, and `off` refuses a
+model that does not fit instead of offloading it.
+
+Measured on an RTX 4070 Ti SUPER (16 GB) under WSL2 with `LOCAL_QUANT=4bit`,
+through `scripts/bench_engine.py`. Z-Image-Turbo images are 1024x1024 at 9 steps;
+klein reference edits are 768x768 at 4 steps from one 1024x1024 reference.
+"Ready" is the time from the request to the loaded model.
+
+| Z-Image-Turbo | Offload on (old default) | Auto |
+|---|---|---|
+| Ready, first start (quantising) | 38.9 s | 38.5 s |
+| Ready, later start (cached copy) | no cache: quantises every start | 8.3 s |
+| Image after the model is loaded | 17.1 s | 9.2 s |
+| Peak GPU memory allocated | 3.9 GB | 7.8 GB |
+| Peak host memory of the process | 12.4 GB | 1.5 GB (3.8 GB while quantising) |
+
+Images at the same seed were pixel-identical between the two settings.
+
+Switching in one process with `auto`: Z-Image ready in 7.7 s, then a klein
+reference edit that loaded and cached klein's transformer in 8.5 s (12.9 s for
+the whole edit, reusing the loaded text encoder), then Z-Image again with no
+load (9.4 s for the image) and klein again with no load (4.2 s). Peak GPU memory
+across the four was 10.0 GB allocated and peak host memory 3.5 GB. The same
+sequence with offload on could not be measured: it refused to reload Z-Image
+after klein because it wanted 15.1 GB of free host memory and the machine had
+about 12 GB.
+
+Deciding whether two repositories' text encoders are the same reads every
+weight once, about 8 s per 8 GB copy; the answer is cached by file and costs
+nothing afterwards.
+
 ## Localhost and LAN access
 
 The safe default is `HOST=127.0.0.1`, so only this machine can reach the app.
@@ -198,7 +236,7 @@ downloaded again.
 - **The page says the frontend is not built:** run `make install` or `make build`.
 - **The API port is busy:** stop the other process or change `PORT` in `.env`.
 - **A second app instance refuses to start:** one process owns the SQLite queue by design; use `make stop` first.
-- **ControlNet refuses to run:** follow the `LOCAL_OFFLOAD` guidance in `.env`; the unsafe placement combination is blocked deliberately.
+- **ControlNet refuses to run:** it needs the model on the GPU. Set `LOCAL_OFFLOAD=auto` (or `off`) in `.env`; the unsafe placement combination is blocked deliberately.
 - **You want Nunchaku:** it is deliberately not auto-installed. Obtain a wheel
   matching the exact Python/torch/CUDA stack from its official release, verify
   the publisher's digest, then run `make install-nunchaku` with

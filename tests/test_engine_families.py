@@ -111,15 +111,15 @@ def test_each_family_quantises_its_denoiser_and_large_text_encoder(class_name, c
 
 def test_flux1_quantises_t5_not_clip(hub):
     hub("black-forest-labs/FLUX.1-dev", "FluxPipeline")
-    assert local_image._quant_components("black-forest-labs/FLUX.1-dev") == [
-        "transformer", "text_encoder_2"]
+    assert local_image._quantized_roles("black-forest-labs/FLUX.1-dev") == {
+        "transformer", "text_encoder_2"}
 
 
 def test_a_community_sdxl_checkpoint_is_sdxl_whatever_it_is_called(hub):
     hub("someone/RealVisXL-v5", "StableDiffusionXLPipeline")
     identified = for_model("someone/RealVisXL-v5")
     assert (identified.family, identified.evidence) == ("sdxl", Evidence.CLASS_NAME)
-    assert local_image._quant_components("someone/RealVisXL-v5") == ["unet", "text_encoder_2"]
+    assert local_image._quantized_roles("someone/RealVisXL-v5") == {"unet", "text_encoder_2"}
     assert local_image.effective_step_count("img2img", 9, 0.65, "someone/RealVisXL-v5") == 5
 
 

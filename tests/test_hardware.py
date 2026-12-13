@@ -5,6 +5,7 @@ import pytest
 
 from backend.app import hardware
 from backend.app.config import settings
+from backend.app.engine.residency import OffloadMode
 from backend.app.generators.base import batch_for, dims_for
 
 
@@ -80,11 +81,11 @@ def test_describe_shows_the_reasoning_not_just_the_answer(monkeypatch):
 def test_describe_reports_loader_configuration_not_dead_profile_advice(monkeypatch):
     monkeypatch.setattr(settings, "hardware_profile", "16gb")
     monkeypatch.setattr(settings, "local_quant", "4bit")
-    monkeypatch.setattr(settings, "local_offload", True)
+    monkeypatch.setattr(settings, "local_offload", OffloadMode.ON)
     described = hardware.describe()
     assert described["profile"] == "16gb"
     assert described["quant"] == "4bit"
-    assert described["offload"] is True
+    assert described["offload"] == "on"
 
 
 def test_sizing_follows_the_profile(monkeypatch):

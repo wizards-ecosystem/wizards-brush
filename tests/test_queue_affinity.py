@@ -14,13 +14,13 @@ QUALITY = "Some-Org/Z-Image-Quality"
 @pytest.fixture
 def resident(monkeypatch):
     """Control what the GPU is holding."""
-    state = {"model": None}
+    state: dict[str, tuple[str, ...]] = {"models": ()}
 
-    def _set(model):
-        state["model"] = model
+    def _set(*models):
+        state["models"] = tuple(m for m in models if m)
 
-    monkeypatch.setattr("backend.app.generators.local_image.resident_model",
-                        lambda: state["model"])
+    monkeypatch.setattr("backend.app.generators.local_image.resident_models",
+                        lambda: state["models"])
     return _set
 
 
@@ -60,6 +60,15 @@ def test_warm_job_jumps_a_cold_head(client, resident):
     """The whole point: do not reload the pipeline to run the next job in line."""
     resident(TURBO)
     cold, warm = _job(QUALITY), _job(TURBO)
+    assert _pick([cold, warm]) == warm
+
+
+def test_every_resident_model_counts_as_warm(client, resident):
+    """The card holds several models; a head that wants any of them is already warm."""
+    resident(TURBO, QUALITY)
+    a, b = _job(QUALITY), _job(TURBO)
+    assert _pick([a, b]) == a
+    cold, warm = _job("Some-Org/Not-Loaded"), _job(TURBO)
     assert _pick([cold, warm]) == warm
 
 
@@ -110,7 +119,7 @@ def test_a_failing_probe_falls_back_to_plain_order(client, monkeypatch):
     def boom():
         raise RuntimeError("cache is mid-swap")
 
-    monkeypatch.setattr("backend.app.generators.local_image.resident_model", boom)
+    monkeypatch.setattr("backend.app.generators.local_image.resident_models", boom)
     a, b = _job(QUALITY), _job(TURBO)
     assert _pick([a, b]) == a
 

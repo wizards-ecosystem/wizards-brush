@@ -16,7 +16,7 @@ const report = {
     label: "24 GB or more",
     source: "detected" as const,
     quant: "none",
-    offload: false,
+    offload: "auto" as const,
     max_side: 1664,
     tier_mp: { Draft: 0.4, High: 1.3 },
     max_batch: 8,
@@ -93,6 +93,26 @@ describe("Diagnosis", () => {
     expect(screen.getByText("Partial download")).toBeInTheDocument();
     expect(screen.getByText("Not downloaded")).toBeInTheDocument();
     expect(screen.getByText(/Public models still work/)).toBeInTheDocument();
+  });
+
+  it("says when LOCAL_OFFLOAD forces CPU offload, and only then", async () => {
+    const { unmount } = render(
+      <MemoryRouter>
+        <Diagnosis />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("Only when a model does not fit")).toBeInTheDocument();
+    expect(screen.queryByText(/forced on by LOCAL_OFFLOAD/)).not.toBeInTheDocument();
+    unmount();
+
+    mocks.backends.mockResolvedValue({ ...report, hardware: { ...report.hardware, offload: "on" as const } });
+    render(
+      <MemoryRouter>
+        <Diagnosis />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/forced on by LOCAL_OFFLOAD/)).toBeInTheDocument();
+    expect(screen.getByText("Always")).toBeInTheDocument();
   });
 
   it("shows what a remote worker holds in VRAM, and how to replace a stale one", async () => {

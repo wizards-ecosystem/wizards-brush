@@ -26,6 +26,26 @@ os.environ["OUTPUT_DIR"] = str(_OUTPUT_ROOT)
 # OUTPUT_DIR is: a test must never be able to reach a real library.
 os.environ["LORA_DIR"] = str(_SESSION_TEMP_ROOT / "loras")
 os.environ["TRAINING_DIR"] = str(_SESSION_TEMP_ROOT / "training")
+# The same rule for model weights. A checkout with weights downloaded once let a
+# test load Z-Image onto the GPU and download a ControlNet, and the suite wrote a
+# real encoder fingerprint into models/quantized. Every model cache points into
+# the session temp root, and the Hub is offline: a test that wants weights must
+# make its own fixture files.
+_MODELS_ROOT = _SESSION_TEMP_ROOT / "models"
+os.environ["MODELS_DIR"] = str(_MODELS_ROOT)
+os.environ["WEIGHTS_DIR"] = str(_MODELS_ROOT / "weights")
+os.environ["HF_HOME"] = str(_MODELS_ROOT / "huggingface")
+for _name, _path in {
+    "HF_HUB_CACHE": "hub", "HUGGINGFACE_HUB_CACHE": "hub", "HF_XET_CACHE": "xet",
+    "HF_ASSETS_CACHE": "assets", "HF_MODULES_CACHE": "modules",
+}.items():
+    os.environ[_name] = str(_MODELS_ROOT / "huggingface" / _path)
+# Importing the Remote GPU worker package points the HF caches at its own root
+# (by default `.wizards-brush-remote-gpu` in the checkout) for the rest of the
+# process, so that root moves here too.
+os.environ["REMOTE_GPU_ROOT"] = str(_SESSION_TEMP_ROOT / "remote-gpu")
+os.environ["HF_HUB_OFFLINE"] = "1"
+os.environ["TRANSFORMERS_OFFLINE"] = "1"
 os.environ["WARM_UP"] = "false"
 # The startup device probe imports torch to read the GPU's name and VRAM. That
 # is correct in production and fatal here: the heavy-import guard below is what
