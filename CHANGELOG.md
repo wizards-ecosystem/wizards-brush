@@ -6,6 +6,19 @@ contributors know which user-facing changes need release notes.
 
 ## Unreleased
 
+### Security
+
+- diffusers 0.43.0, with the floor raised to 0.42.1 (GHSA-4prv-5hj7-c2xr,
+  high). Earlier releases imported whatever module a model repository's
+  `model_index.json` named as a component's library, even with
+  `trust_remote_code=False`, so loading a model could run any module
+  importable from the app's `sys.path`, which includes the checkout and its
+  `models/` folder. Loading now refuses a component library that diffusers
+  does not load from and the process has not already imported, and a test
+  checks that through the app's own class resolution. huggingface_hub moves to 1.33.0, which diffusers 0.42 requires.
+  The Remote GPU worker's lock moves with the app, so its build id changes and
+  a new worker image is needed.
+
 ### Added
 
 - Character adapter training on this machine (FLUX.2 klein 4B). A dry-run plan

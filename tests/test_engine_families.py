@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
+import textwrap
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -156,6 +159,42 @@ def _fake_diffusers(monkeypatch, tmp_path, class_name: str, **classes: type) -> 
     index.write_text(json.dumps({"_class_name": class_name}))
     monkeypatch.setattr(local_image, "hf_hub_download", lambda *a, **k: str(index))
     monkeypatch.setitem(sys.modules, "diffusers", SimpleNamespace(**classes))
+
+
+def test_a_model_index_cannot_make_the_loader_import_a_module(tmp_path):
+    """GHSA-4prv-5hj7-c2xr: the library half of a component's `[library, class]`
+    pair reached `importlib.import_module`, so a repository could run any module
+    importable from `sys.path`, which here includes the checkout and its `models/`."""
+    _diffusers_exports()
+    planted = tmp_path / "importable"
+    planted.mkdir()
+    marker = tmp_path / "imported"
+    (planted / "wb_planted_component.py").write_text(
+        f"import pathlib\npathlib.Path({str(marker)!r}).write_text('ran')\n"
+        "class Planted:\n    pass\n")
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "model_index.json").write_text(json.dumps({
+        "_class_name": "ZImagePipeline",
+        "_diffusers_version": "0.40.0",
+        "scheduler": ["wb_planted_component", "Planted"],
+    }))
+    code = textwrap.dedent(f"""
+        import sys
+        sys.path.insert(0, {str(planted)!r})
+        from backend.app.generators import local_image
+        local_image.hf_hub_download = lambda *a, **k: {str(model / "model_index.json")!r}
+        base, _img2img, _inpaint = local_image.resolve_classes("someone/planted")
+        try:
+            base.from_pretrained({str(model)!r}, local_files_only=True)
+        except Exception as e:
+            print(type(e).__name__, e)
+    """)
+    env = {**os.environ, "HF_HUB_OFFLINE": "1"}
+    run = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1],
+                         env=env, capture_output=True, text=True, timeout=300)
+    assert run.returncode == 0, run.stderr
+    assert not marker.exists(), f"model_index.json imported a module: {run.stdout}"
 
 
 def test_klein_task_classes_come_from_its_family(monkeypatch, tmp_path):
