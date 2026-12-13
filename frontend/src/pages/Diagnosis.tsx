@@ -8,6 +8,12 @@ import { paths } from "../routes/paths";
 
 type ModelState = NonNullable<BackendModel["status"]>;
 
+const OFFLOAD_LABEL: Record<"auto" | "on" | "off", string> = {
+  auto: "Only when a model does not fit",
+  on: "Always",
+  off: "Never",
+};
+
 const MODEL_STATE: Record<ModelState, { label: string; className: string; explanation: string }> = {
   ready: {
     label: "Ready",
@@ -291,7 +297,7 @@ export function Diagnosis() {
                 label="Configured precision"
                 value={report.hardware.quant === "none" ? "Native" : report.hardware.quant}
               />
-              <Metric label="Configured offload" value={report.hardware.offload ? "Enabled" : "Disabled"} />
+              <Metric label="Configured offload" value={OFFLOAD_LABEL[report.hardware.offload]} />
               <Metric label="Longest side" value={`${report.hardware.max_side} px`} />
               <Metric label="Maximum batch" value={String(report.hardware.max_batch)} />
             </dl>

@@ -358,10 +358,11 @@ Findings with no fix say why.
 
 ## Models and adapters
 
-The model picker only shows configured slots. Switching large local or Remote
-GPU models evicts the resident pipeline, so the first job after a switch can
-include a long load. Queue affinity groups compatible jobs to avoid needless
-back-and-forth swaps.
+The model picker only shows configured slots. Local models stay loaded while
+they fit on the GPU together, so going back to one already used is immediate;
+a model that has to make room for another reloads on its next use. A Remote
+GPU holds one image model, so switching there includes a long load. Queue
+affinity groups jobs for models already loaded to avoid needless reloads.
 
 Place `.safetensors` LoRA adapters in `models/loras/`. Pickle-backed `.pt` and
 `.bin` adapters are not catalogued or loaded because they can execute publisher-

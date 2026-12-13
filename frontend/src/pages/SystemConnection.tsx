@@ -147,7 +147,7 @@ export function SystemConnection() {
               ))}
               <SettingsRow
                 k="Local quant"
-                v={`${data.local?.quant} · offload ${data.local?.offload ? "on" : "off"}`}
+                v={`${data.local?.quant} · offload ${data.local?.offload ?? "auto"}`}
               />
               <SettingsRow k="HF token" v={data.hf_token_hint || "(not set)"} />
               <SettingsRow k="Model cache" v={data.storage?.huggingface || "models/huggingface"} />

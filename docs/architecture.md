@@ -19,7 +19,7 @@ FastAPI application
 - `frontend/` is a React/Vite SPA. Generator controls come from `GET /api/models`; React does not maintain a second model-control catalogue.
 - `backend/app/main.py` creates the API, applies optional token authentication, initializes data, reconciles interrupted work, and resumes queued jobs.
 - `backend/app/queue.py` owns the local and remote lanes. Every local GPU operation shares one lock.
-- `backend/app/generators/` resolves model variants, loads the single resident local pipeline, validates parameters, and performs generation and finishing.
+- `backend/app/generators/` resolves model variants, plans and loads the resident local model components (several models at once when they fit, sharing components they have in common), validates parameters, and performs generation and finishing.
 - `backend/app/db.py` owns SQLite and append-only migrations under `backend/app/migrations/`.
 - `backend/app/routers/job_api.py` is the programmatic front door: `POST /api/jobs` for every generator and tool, `GET /api/jobs/kinds`, and long-poll waits (see below).
 - `backend/app/variant_sets/` runs Variant Sets: durable, reference-driven fan-out over the existing operations (see below).

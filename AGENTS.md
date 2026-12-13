@@ -79,10 +79,20 @@
   never rename one. The registry offers a model only for operations its family has, and
   `common_params` / `local_image.generate` refuse the rest by name
 - `backend/app/generators/local_image.py` - model-agnostic local pipeline (task classes from
-  the model's family; derived from the class name only for an unknown family), keyed by model id. Only ONE model is resident: `_get()` clears
-  `_STATE` and reports a "swapping" stage before loading a different one. Quantization comes
-  from `generators/quant.py`; LoRA adapters are applied per generation and **always reset
-  first**, since `_pipe_for` hands out pipelines backed by shared components
+  the model's family; derived from the class name only for an unknown family). Several
+  models stay resident as **components** in one store (`generators/components.py`), keyed
+  by what they are (`engine.residency.ComponentKey`: repo, role, snapshot, quantisation);
+  equal keys are one loaded module. A family's `shared_encoder` keys its large text encoder
+  by encoder model + weight fingerprint instead, so Z-Image and FLUX.2 klein hold one Qwen3
+  (bit-exact embeddings for both, measured 2026-12-12). `_get()` asks
+  `engine.residency.plan` first: weights to load + `vram.working_bytes` for the request +
+  1 GiB must fit the device's free memory after LRU eviction, else the model is **offloaded**
+  (and owns the device alone), reported as a stage and a job warning; `LOCAL_OFFLOAD`
+  is auto/on/off. Sizes come from safetensors headers, then from what loads measured.
+  Quantised components are written once to `models/quantized` (`quantcache.py`) and read
+  from there after. LoRA adapters are applied per generation and **always reset first**;
+  their bookkeeping lives on the model's assembly, adapters are refused on a shared
+  component, and evicting a model evicts the components carrying its adapters
 - `backend/app/generators/quant.py` - `LOCAL_QUANT` backends: `nunchaku` (SVDQuant INT4,
   behind a **subprocess preflight** - a kernel mismatch SIGABRTs and cannot be caught
   in-process), `4bit`/`fp8` (bitsandbytes), `none`. **Measured 2026-08-29: the installed
@@ -439,7 +449,10 @@ on a file inside it. The retained decisions and evidence live in
   events carry `group_id`; clients must not announce snapshot outcomes, and Variant Set
   children are summarised by their set, not toasted one by one.
 - Wan needs 4k+1 frames: the job API refuses another count (`strict_step` on the control, nearest counts in `suggestions`) and `_video_params` still snaps stored ones; the Wan-specific rule is skipped for other engines.
-- Local model swap (Turbo ↔ Quality) drops the resident pipeline - first use reloads (~1–2 min); that's why it's an explicit control, not tied to the quality tier.
+- Local models stay resident while they fit, so switching back is free; a model evicted
+  to make room reloads on next use (a few seconds from its pre-quantised artifact, longer
+  on its first load). That cost is why the model is an explicit control, not tied to the
+  quality tier.
 - Remote GPU jobs poll `GET /result/{token}`; a UI cancel also POSTs `/cancel/{token}` so the A100
   actually stops (`pipe._interrupt`). **`_interrupt` makes the pipeline RETURN, not raise**  -
   so the worker checks the cancel flag afterwards and reports `error: "canceled"` rather than
@@ -457,9 +470,10 @@ on a file inside it. The retained decisions and evidence live in
   VRAM and, on the CPU fallback, stalled the desktop for seconds. `_cpu_thread_cap()` caps
   torch's CPU pool for the same reason and restores it afterwards - the pool is global and
   the diffusion pipeline does want every core.
-- **ControlNet requires `LOCAL_OFFLOAD=false`.** With offload on, accelerate's hooks and the
+- **ControlNet requires the model on the GPU.** With offload, accelerate's hooks and the
   resident ControlNet disagree about placement and CUDA aborts the *process* - uncatchable, so
-  `generate_control` refuses up front.
+  `generate_control` refuses up front under `LOCAL_OFFLOAD=on` and after planning when the
+  plan offloaded the model (the real placement, never the setting alone).
 - A capability existing in a pipeline signature does not mean the model uses it. Wan 2.2
   TI2V-5B accepts `last_image` and discards it (no `image_encoder`), so FLF2V support is read
   from `model_index.json`, not from `inspect.signature`.

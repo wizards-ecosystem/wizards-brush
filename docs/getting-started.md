@@ -198,7 +198,7 @@ downloaded again.
 - **The page says the frontend is not built:** run `make install` or `make build`.
 - **The API port is busy:** stop the other process or change `PORT` in `.env`.
 - **A second app instance refuses to start:** one process owns the SQLite queue by design; use `make stop` first.
-- **ControlNet refuses to run:** follow the `LOCAL_OFFLOAD` guidance in `.env`; the unsafe placement combination is blocked deliberately.
+- **ControlNet refuses to run:** it needs the model on the GPU. Set `LOCAL_OFFLOAD=auto` (or `off`) in `.env`; the unsafe placement combination is blocked deliberately.
 - **You want Nunchaku:** it is deliberately not auto-installed. Obtain a wheel
   matching the exact Python/torch/CUDA stack from its official release, verify
   the publisher's digest, then run `make install-nunchaku` with

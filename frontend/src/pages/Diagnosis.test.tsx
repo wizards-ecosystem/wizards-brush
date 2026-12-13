@@ -16,7 +16,7 @@ const report = {
     label: "24 GB or more",
     source: "detected" as const,
     quant: "none",
-    offload: false,
+    offload: "auto" as const,
     max_side: 1664,
     tier_mp: { Draft: 0.4, High: 1.3 },
     max_batch: 8,
