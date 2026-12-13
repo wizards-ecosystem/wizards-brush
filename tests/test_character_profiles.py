@@ -14,6 +14,7 @@ import uuid
 
 import pytest
 from PIL import Image
+from sqlalchemy import event
 from sqlmodel import select
 
 from backend.app import db, identity_eval, profiles, references, validators
@@ -321,6 +322,108 @@ def test_identity_routes_refuse_a_set_that_is_not_a_character(client, faces):
     refused = client.post(f"/api/reference-sets/{empty['id']}/identity/score",
                           json={"asset_ids": [_image()]})
     assert refused.status_code == 400 and refused.json()["code"] == "no_usable_references"
+
+
+# ---- list summaries ----------------------------------------------------------------------------
+def _listed(client, **query) -> dict[int, dict]:
+    response = client.get("/api/reference-sets", params={"include_archived": True, **query})
+    assert response.status_code == 200, response.text
+    return {s["id"]: s for s in response.json()}
+
+
+def test_the_list_carries_portraits_owners_counts_and_a_cached_only_health(client, faces):
+    near = [_near(0, i, 0.05 * i) for i in range(1, 6)]
+    steady, steady_ids = _character(client, faces, near)
+    odd, _ = _character(client, faces, [*near, _axis(7), None])
+    blank, _ = _character(client, faces, [None])
+    fresh, fresh_ids = _character(client, faces, near[:3])
+    outfit_ids = [_image(), _image()]
+    outfit = _create(client, "outfit", _roles(outfit=outfit_ids), {"character": steady["id"]})
+    quiet = _create(client, "outfit", _roles(outfit=[_image()]), {"character": steady["id"]})
+    loose = _create(client, "outfit", _roles(outfit=[_image()]))
+    look = _create(client, "style", _roles(style=[_image()]))
+    plain_id = _image()
+    plain = client.post("/api/reference-sets", json={
+        "name": f"G {uuid.uuid4().hex[:6]}",
+        "definition": {"roles": [{"role": "any", "entries": [{"asset_id": plain_id}]},
+                                 {"role": "other", "entries": [{"asset_id": _image()}]}]}}).json()
+    client.post(f"/api/reference-sets/{quiet['id']}/archive")
+
+    for made in (steady, odd, blank):
+        assert client.get(f"/api/reference-sets/{made['id']}/identity").status_code == 200
+    calls = faces.calls
+    listed = _listed(client)
+    assert faces.calls == calls
+
+    assert listed[steady["id"]]["portrait_asset_id"] == steady_ids[0]
+    assert listed[steady["id"]]["character"] is None
+    assert listed[steady["id"]]["counts"] == {"references": 5, "outfits": 1}
+    assert listed[steady["id"]]["health"] == {"state": "ok", "usable": 5, "total": 5, "outliers": 0}
+    assert listed[odd["id"]]["health"] == {"state": "review", "usable": 6, "total": 7,
+                                           "outliers": 1}
+    assert listed[blank["id"]]["health"] == {"state": "no_face", "usable": 0, "total": 1,
+                                             "outliers": 0}
+    assert listed[fresh["id"]]["health"] == {"state": "unknown", "usable": 0, "total": 3,
+                                             "outliers": 0}
+    assert listed[fresh["id"]]["portrait_asset_id"] == fresh_ids[0]
+    assert faces.calls == calls
+
+    assert listed[outfit["id"]]["portrait_asset_id"] == outfit_ids[0]
+    assert listed[outfit["id"]]["counts"] == {"references": 2}
+    assert listed[outfit["id"]]["character"] == {"id": steady["id"], "name": steady["name"],
+                                                 "archived": False}
+    assert listed[loose["id"]]["character"] is None and "health" not in listed[loose["id"]]
+    assert listed[look["id"]]["counts"] == {"references": 1}
+    assert listed[plain["id"]]["portrait_asset_id"] == plain_id
+    assert listed[plain["id"]]["counts"] == {"references": 1}
+
+    client.post(f"/api/reference-sets/{steady['id']}/archive")
+    only_outfits = _listed(client, kind="outfit", include_archived=False)
+    assert only_outfits[outfit["id"]]["character"] == {"id": steady["id"], "name": steady["name"],
+                                                       "archived": True}
+    assert quiet["id"] not in only_outfits
+    assert _listed(client)[steady["id"]]["counts"]["outfits"] == 1
+
+    client.get(f"/api/reference-sets/{fresh['id']}/identity")
+    assert _listed(client)[fresh["id"]]["health"]["state"] == "ok"
+
+    db.delete_assets([steady_ids[0]])
+    trashed = _listed(client)[steady["id"]]
+    assert trashed["portrait_asset_id"] is None
+    assert trashed["health"]["usable"] == 4 and trashed["health"]["state"] == "review"
+    assert _numeric_lists(trashed, []) == [] and "vector" not in json.dumps(trashed)
+
+
+def test_the_list_costs_the_same_queries_for_any_number_of_sets(client, faces):
+    def add(count: int) -> None:
+        owner, _ = _character(client, faces, [_axis(0), _near(0, 1, 0.1), _near(0, 2, 0.1)])
+        client.get(f"/api/reference-sets/{owner['id']}/identity")
+        retired, _ = _character(client, faces, [_axis(1)])
+        for _ in range(count):
+            _create(client, "outfit", _roles(outfit=[_image()]), {"character": owner["id"]})
+        _create(client, "outfit", _roles(outfit=[_image()]), {"character": retired["id"]})
+        client.post(f"/api/reference-sets/{retired['id']}/archive")
+
+    def cost() -> tuple[int, int]:
+        statements: list[str] = []
+
+        def count(_conn, _cursor, statement, *_args):
+            statements.append(statement)
+
+        event.listen(db._engine, "before_cursor_execute", count)
+        try:
+            response = client.get("/api/reference-sets")
+        finally:
+            event.remove(db._engine, "before_cursor_execute", count)
+        return len(statements), len(response.json())
+
+    add(2)
+    small, small_sets = cost()
+    for _ in range(3):
+        add(4)
+    large, large_sets = cost()
+    assert large_sets >= small_sets + 3 * 6
+    assert small == large and small <= 8
 
 
 # ---- validation against a character ------------------------------------------------------------

@@ -28,7 +28,7 @@ from sqlmodel import col, select
 from . import db, identity_eval, log, references
 from .generators import identity
 from .identity_eval import FaceScan
-from .models import FaceEmbedding
+from .models import Asset, FaceEmbedding
 from .problems import RequestError
 
 logger = log.get("profiles")
@@ -112,21 +112,74 @@ def _scan_asset(asset_id: int) -> FaceScan:
     return found
 
 
-def scans(asset_ids: Sequence[int]) -> dict[int, FaceScan]:
-    """One face scan per asset id, from the cache where it has one."""
+def live_asset_ids(asset_ids: Sequence[int]) -> set[int]:
+    """The ids among `asset_ids` that are live assets."""
     wanted = list(dict.fromkeys(int(i) for i in asset_ids))
+    if not wanted:
+        return set()
+    with db.session() as s:
+        found = s.exec(select(Asset.id).where(
+            col(Asset.id).in_(wanted), col(Asset.deleted_at).is_(None)))
+        return {int(i) for i in found if i is not None}
+
+
+def cached_scans(asset_ids: Sequence[int]) -> dict[int, FaceScan]:
+    """The scans the cache already answers, in two queries and with no scanning.
+
+    A trashed or missing asset is `unreadable`, as in `scans`. A live asset with
+    no cached scan under the current model is absent from the result.
+    """
+    wanted = list(dict.fromkeys(int(i) for i in asset_ids))
+    if not wanted:
+        return {}
     with db.session() as s:
         rows = list(s.exec(select(FaceEmbedding).where(
             col(FaceEmbedding.asset_id).in_(wanted), FaceEmbedding.model == MODEL_ID)))
     out = {row.asset_id: _from_row(row) for row in rows}
-    live = {a.id for a in db.get_assets(wanted)}
+    live = live_asset_ids(wanted)
     for asset_id in wanted:
         if asset_id not in live:
             out[asset_id] = FaceScan(str(asset_id), "unreadable",
                                      error="the asset is missing or in the trash")
-        elif asset_id not in out:
+    return out
+
+
+def scans(asset_ids: Sequence[int]) -> dict[int, FaceScan]:
+    """One face scan per asset id, from the cache where it has one."""
+    wanted = list(dict.fromkeys(int(i) for i in asset_ids))
+    out = cached_scans(wanted)
+    for asset_id in wanted:
+        if asset_id not in out:
             out[asset_id] = _scan_asset(asset_id)
     return out
+
+
+def _health(ids: Sequence[int], scanned: dict[int, FaceScan]) -> dict[str, Any]:
+    total = len(ids)
+    if any(i not in scanned for i in ids):
+        return {"state": "unknown", "usable": 0, "total": total, "outliers": 0}
+    vectors = [scanned[i].embedding for i in ids if scanned[i].scored]
+    outliers = 0
+    if len(vectors) >= 2:
+        labels = [str(i) for i in range(len(vectors))]
+        outliers = len(identity_eval.reference_summary(vectors, labels)["outliers"])
+    if not vectors:
+        state = "no_face"
+    else:
+        state = "ok" if len(vectors) == total and len(vectors) >= 2 and not outliers else "review"
+    return {"state": state, "usable": len(vectors), "total": total, "outliers": outliers}
+
+
+def cached_health(identity_ids: dict[int, Sequence[int]]) -> dict[int, dict[str, Any]]:
+    """How each character set's identity references agree, from the cache alone.
+
+    `identity_ids` maps a set id to its identity asset ids. When any of a set's
+    references has no cached scan the state is `unknown` and nothing is
+    scanned. The agreement statistics are `identity_summary`'s.
+    """
+    every = [i for ids in identity_ids.values() for i in ids]
+    scanned = cached_scans(every)
+    return {set_id: _health(ids, scanned) for set_id, ids in identity_ids.items()}
 
 
 def character(set_id: int, revision: int | None) -> dict[str, Any]:

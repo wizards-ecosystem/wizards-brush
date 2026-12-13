@@ -33,9 +33,8 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import col, select
+from sqlmodel import select
 
 from . import db, log
 from .models import ReferenceSet, ReferenceSetRevision
@@ -281,19 +280,6 @@ def _view(head: ReferenceSet, row: ReferenceSetRevision) -> dict[str, Any]:
     }
 
 
-def _summary(head: ReferenceSet, row: ReferenceSetRevision | None) -> dict[str, Any]:
-    definition = row.definition if row is not None else {}
-    return {
-        "id": head.id, "name": head.name, "kind": head.kind, "head_revision": head.revision,
-        "archived": head.archived_at is not None,
-        "description": definition.get("description", ""),
-        "roles": [{"role": r["role"], "label": r.get("label", ""), "count": len(r["entries"])}
-                  for r in definition.get("roles", [])],
-        "representatives": definition.get("representatives", []),
-        "updated_at": head.updated_at,
-    }
-
-
 def _revision(s: Any, set_id: int, revision: int) -> ReferenceSetRevision | None:
     return s.exec(select(ReferenceSetRevision).where(
         ReferenceSetRevision.set_id == set_id, ReferenceSetRevision.revision == revision)).first()
@@ -407,17 +393,6 @@ def get(set_id: int, revision: int | None = None) -> dict[str, Any]:
                                code="not_found", field="revision",
                                valid_options=list(range(1, head.revision + 1)))
         return _view(head, row)
-
-
-def listing(*, include_archived: bool = False, kind: str | None = None) -> list[dict[str, Any]]:
-    with db.session() as s:
-        query = select(ReferenceSet).order_by(func.lower(col(ReferenceSet.name)))
-        if kind is not None:
-            query = query.where(ReferenceSet.kind == kind)
-        if not include_archived:
-            query = query.where(col(ReferenceSet.archived_at).is_(None))
-        heads = list(s.exec(query))
-        return [_summary(h, _revision(s, int(h.id or 0), h.revision)) for h in heads]
 
 
 def archive(set_id: int, archived: bool = True) -> dict[str, Any]:

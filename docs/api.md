@@ -911,6 +911,26 @@ who someone is and what they wear are separate sets. Within a role the first
 entries are the canonical ones; a consumer that takes N images takes the
 first N. `GET /api/reference-sets?kind=character` lists one kind.
 
+### List summaries
+
+Each summary in `GET /api/reference-sets` is enough to draw a card, so a client
+need not read every set:
+
+| Field | Meaning |
+| --- | --- |
+| `portrait_asset_id` | The first entry of the set's own role (`identity`, `outfit`, `style`, `scene`; for `generic`, its first role), or `null` when that asset is in the trash |
+| `character` | For an outfit, `{id, name, archived}` of the character its profile names, even when that character is archived or filtered out of the list; otherwise `null` |
+| `counts` | `{references}`, the entries in that role. A character also has `outfits`, its live (not archived) outfits; the key is absent for other kinds |
+| `health` | Characters only: `{state, usable, total, outliers}` |
+
+`health` is computed from face scans already cached in the local database, with
+the statistics of `GET .../identity`, and the list never scans an image. `state`
+is `ok` (every reference usable and none an outlier), `review` (some reference
+is unusable, an outlier, or alone), `no_face` (no usable reference) or `unknown`
+(some reference has no cached scan yet; `usable` and `outliers` are then 0).
+Reading `GET /api/reference-sets/{id}/identity` caches the scans, so the next
+list answers without `unknown`.
+
 A profile kind may carry `definition.profile`, which is part of the revision
 and its digest:
 

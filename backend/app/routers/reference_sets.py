@@ -12,7 +12,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import client_tag, profiles, references
+from .. import client_tag, profiles, reference_summaries, references
 from .common import error_responses
 
 router = APIRouter(tags=["references"])
@@ -50,8 +50,11 @@ class ReferenceSetUpdate(BaseModel):
 @router.get("/reference-sets")
 async def list_sets(include_archived: bool = False,
                     kind: references.Kind | None = None) -> list[dict[str, Any]]:
-    return await asyncio.to_thread(references.listing, include_archived=include_archived,
-                                   kind=kind)
+    """One summary per set. `portrait_asset_id`, `character` (an outfit's owner), `counts`
+    and a character's `health` come from the list itself; health reads cached face scans
+    only and never scans."""
+    return await asyncio.to_thread(reference_summaries.listing,
+                                   include_archived=include_archived, kind=kind)
 
 
 @router.post("/reference-sets", responses=error_responses(400, 404, 409))
