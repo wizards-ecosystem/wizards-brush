@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from sqlalchemy import update as sa_update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, col, create_engine, desc, select
 
-from . import migrations
+from . import asset_paging, migrations
 from .config import settings
 from .models import (
     Asset,
@@ -674,6 +675,13 @@ def set_asset_grade(asset_id: int, grade: dict[str, Any], rating: int) -> Asset 
         return a
 
 
+@dataclass(frozen=True)
+class AssetPage:
+    rows: list[Asset]
+    total: int | None
+    next_cursor: str | None
+
+
 def search_assets(
     *, kind: str | None = None, generator: str | None = None, favorite: bool | None = None,
     min_rating: int = 0, q: str | None = None, since_days: int | None = None,
@@ -681,16 +689,41 @@ def search_assets(
     collection_id: int | None = None,
 ) -> tuple[list[Asset], int]:
     """Filtered, paginated gallery query. Returns (rows, total_matching)."""
-    def _filtered(stmt):
+    page = page_assets(
+        kind=kind, generator=generator, favorite=favorite, min_rating=min_rating, q=q,
+        since_days=since_days, sort=sort, limit=limit, offset=offset, deleted=deleted,
+        collection_id=collection_id, with_total=True,
+    )
+    return page.rows, page.total or 0
+
+
+def page_assets(
+    *, kind: str | None = None, generator: str | None = None,
+    exclude_generator: str | None = None, favorite: bool | None = None,
+    min_rating: int = 0, q: str | None = None, since_days: int | None = None,
+    sort: str = "newest", limit: int = 120, offset: int = 0, cursor: str | None = None,
+    deleted: bool = False, collection_id: int | None = None, with_total: bool = True,
+) -> AssetPage:
+    """One page of the gallery, by OFFSET or by keyset `cursor`.
+
+    `next_cursor` points after the last row returned and is None on the last
+    page. A cursor that does not decode for this sort raises InvalidCursor.
+    """
+    sort = asset_paging.canonical_sort(sort)
+    position = asset_paging.decode(cursor, sort) if cursor else None
+
+    def _filtered(stmt, live=Asset.deleted_at.is_(None)):  # type: ignore[union-attr]
         # The trash is a separate view, so every normal query hides it. Opt in
         # with deleted=True rather than leaking soft-deleted rows into search,
         # stats, exports and the "more like this" pickers.
         stmt = stmt.where(Asset.deleted_at.is_not(None) if deleted  # type: ignore[union-attr]
-                          else Asset.deleted_at.is_(None))  # type: ignore[union-attr]
+                          else live)
         if kind:
             stmt = stmt.where(Asset.kind == kind)
         if generator:
             stmt = stmt.where(Asset.generator.like(f"{generator}%"))  # type: ignore[attr-defined]
+        if exclude_generator:
+            stmt = stmt.where(Asset.generator != exclude_generator)
         if favorite is not None:
             stmt = stmt.where(Asset.favorite == favorite)
         if min_rating:
@@ -711,29 +744,31 @@ def search_assets(
         return stmt
 
     with session() as s:
-        total = s.exec(_filtered(select(func.count()).select_from(Asset))).one()
-        # Every sort ends in a unique column.
+        total = (int(s.exec(_filtered(select(func.count()).select_from(Asset))).one())
+                 if with_total else None)
+        # Every sort ends in a unique column (asset_paging.order_by).
         #
         # This is a paging requirement, not a nicety. `rating`, `favorite` and
         # `used` all have enormous tie groups — most of a library shares rating
         # 0 and used_count 0 — and SQLite is free to return tied rows in any
         # order it likes, including a different order for the same query. With
         # OFFSET/LIMIT that means an asset can appear on two consecutive pages
-        # while another never appears at all. `id DESC` breaks every tie and
-        # matches the newest-first intent of the primary key.
-        tiebreak = desc(Asset.id)
-        order = {
-            "newest": (desc(Asset.created_at),), "oldest": (Asset.created_at,),
-            "rating": (desc(Asset.rating),), "favorite": (desc(Asset.favorite),),
-            # Behaviour, not intent: what you actually exported or built on.
-            # NULL last_used_at sorts last under DESC, so assets you have never
-            # used sink below the ones you have — which is the useful order.
-            "used": (desc(Asset.used_count),),
-            "recently_used": (desc(Asset.last_used_at),),
-        }.get(sort, (desc(Asset.created_at),))
-        rows = list(s.exec(_filtered(select(Asset))
-                           .order_by(*order, tiebreak).offset(offset).limit(limit)))
-        return rows, int(total)
+        # while another never appears at all. `id DESC` breaks every tie and is
+        # the second half of every cursor.
+        stmt = _filtered(select(Asset, asset_paging.SORTS[sort].raw().label("sort_value")),
+                         live=asset_paging.LIVE)
+        if position is not None:
+            stmt = stmt.where(asset_paging.after(sort, *position))
+        # A negative limit has always meant "no limit" to SQLite; keep it so.
+        probe = -1 if limit < 0 else limit + 1
+        stmt = stmt.order_by(*asset_paging.order_by(sort)).offset(offset).limit(probe)
+        found = list(s.exec(stmt))
+        shown = found if limit < 0 else found[:limit]
+        rows = [row for row, _value in shown]
+        next_cursor = None
+        if len(found) > len(shown) and rows and rows[-1].id is not None:
+            next_cursor = asset_paging.encode(sort, shown[-1][1], rows[-1].id)
+        return AssetPage(rows, total, next_cursor)
 
 
 # ---- prompt history -------------------------------------------------------

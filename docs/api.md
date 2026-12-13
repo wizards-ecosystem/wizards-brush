@@ -353,11 +353,34 @@ asset.
 **Download.** `GET /api/assets/{id}/file` returns the original bytes. Add
 `?download=true` to get it as an attachment with its file name.
 
+**List and search.** `GET /api/assets` filters by `q` (prompt, tags and
+caption), `kind`, `generator` (a prefix), `exclude_generator` (exact),
+`favorite`, `min_rating`, `since_days` and `collection_id`, ordered by `sort`:
+`newest` (the default), `oldest`, `rating`, `favorite`, `used` or
+`recently_used`. Every page returns `next_cursor`, which is `null` on the last
+page. Send it back as `cursor`, with the same filters and `sort`, to get the
+next page:
+
+```bash
+curl -s "$BASE/api/assets?sort=rating&limit=100"
+# → {"items": [...], "total": 4210, "next_cursor": "WyJyYXRpbmciLDAsMTIzNF0", ...}
+curl -s "$BASE/api/assets?sort=rating&limit=100&cursor=WyJyYXRpbmciLDAsMTIzNF0"
+# → {"items": [...], "total": null, "next_cursor": "...", ...}
+```
+
+A cursor marks a position in the order, so assets added or trashed while a
+client pages through neither repeat nor go missing. `offset` still works but
+shifts when the library changes. A cursor is opaque: one that is malformed,
+was issued for another `sort`, or is sent with `offset` is a 400 that says
+which. `total` is counted only on a page requested without a cursor.
+`GET /api/assets/trash` pages the same way. `semantic=true` ranks by meaning
+and pages by `offset` only.
+
 The other asset routes:
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/assets?q=&kind=&generator=&collection_id=&sort=newest&limit=&offset=` | Search the gallery (`semantic=true` ranks by meaning when embeddings are available) |
+| `GET /api/assets?q=&kind=&generator=&collection_id=&sort=newest&limit=&cursor=` | Search the gallery, as above (`semantic=true` ranks by meaning when embeddings are available) |
 | `GET /api/assets/{id}` | One asset, with its generation metadata (`meta`) |
 | `POST /api/assets/export` | `{"ids": [...]}` returns a ZIP with a library manifest; privacy settings apply |
 | `DELETE /api/assets/{id}` | Move to trash |
