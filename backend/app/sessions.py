@@ -300,13 +300,14 @@ async def _submit(turn: Turn, handlers: dict[str, Callable] | None = None) -> No
     Every child's request id is scoped by the turn's random group id, so a
     retry finds exactly its own jobs and nothing another turn made.
     """
-    from .routers.common import get_handler, submit_group
+    from . import operations
+    from .routers.common import submit_group
 
     if turn.submitted_at is not None or turn.id is None:
         return
     for index, planned in enumerate(turn.planned_jobs):
         kind = str(planned["kind"])
-        handler = (handlers or {}).get(kind) or get_handler(kind)
+        handler = (handlers or {}).get(kind) or operations.handler(kind)
         if handler is None:
             logger.error("turn %s: no handler for %s; its job was not created", turn.id, kind)
             continue
