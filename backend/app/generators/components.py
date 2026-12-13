@@ -19,6 +19,7 @@ from typing import Any
 from ..engine import weights
 from ..engine.families import FamilySpec, by_class
 from ..engine.residency import ComponentKey, Placement, Resident
+from .vram import WEIGHT_SUFFIXES
 
 _LOADABLE_LIBRARIES = ("diffusers", "transformers")
 
@@ -49,13 +50,15 @@ class Layout:
     init_config: dict[str, Any]
 
 
-def layout(model: str, snapshot: Path, quantized: frozenset[str], quant: str) -> Layout:
+def layout(model: str, snapshot: Path, quantized: frozenset[str], quant: str,
+           *, fingerprints: Path | None = None) -> Layout:
     """How `model` (cached at `snapshot`) splits into components under `quant`.
 
     `quantized` names the roles the quantisation applies to; every other
     component loads at bf16. A family's shared text encoder is keyed by its
     encoder model and weight fingerprint instead of the repository, so another
-    family's copy of the same weights resolves to the same key.
+    family's copy of the same weights resolves to the same key. `fingerprints`
+    is where those fingerprints are remembered between processes.
     """
     index = json.loads((snapshot / "model_index.json").read_text(encoding="utf-8"))
     pipeline_class = str(index.get("_class_name", ""))
@@ -75,14 +78,21 @@ def layout(model: str, snapshot: Path, quantized: frozenset[str], quant: str) ->
             continue
         library, class_name = str(value[0]), str(value[1])
         directory = snapshot / role
-        if library not in _LOADABLE_LIBRARIES or not weights.files(directory):
+        if library not in _LOADABLE_LIBRARIES or not _has_weights(directory):
             aux[role] = (library, class_name)
             continue
+        if not weights.files(directory):
+            raise ValueError(
+                f"{model}: the {role} weights are not in safetensors format, which the "
+                "local engine needs to size and place them; use a safetensors copy of "
+                "this model")
         role_quant = quant if role in quantized else "none"
         tensors = weights.tensors(directory)
         encoder = spec.shared_encoder if spec and role == spec.large_text_encoder else None
         if encoder is not None:
-            key = ComponentKey(encoder.id, role, weights.fingerprint(directory), role_quant)
+            fingerprint = weights.fingerprint(directory, fingerprints,
+                                              layers_read=encoder.layers_read)
+            key = ComponentKey(encoder.id, role, fingerprint, role_quant)
             class_name = encoder.class_name
         else:
             key = ComponentKey(model, role, snapshot.name, role_quant)
@@ -91,6 +101,11 @@ def layout(model: str, snapshot: Path, quantized: frozenset[str], quant: str) ->
             quant=role_quant, estimate=weights.device_bytes(tensors, role_quant),
             transit=weights.largest_file_bytes(directory), shared=encoder is not None))
     return Layout(model, snapshot, pipeline_class, spec, tuple(parts), aux, init_config)
+
+
+def _has_weights(directory: Path) -> bool:
+    return directory.is_dir() and any(
+        p.suffix.lower() in WEIGHT_SUFFIXES for p in directory.iterdir() if p.is_file())
 
 
 @dataclass

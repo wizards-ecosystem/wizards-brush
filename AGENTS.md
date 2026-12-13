@@ -84,7 +84,14 @@
   by what they are (`engine.residency.ComponentKey`: repo, role, snapshot, quantisation);
   equal keys are one loaded module. A family's `shared_encoder` keys its large text encoder
   by encoder model + weight fingerprint instead, so Z-Image and FLUX.2 klein hold one Qwen3
-  (bit-exact embeddings for both, measured 2026-12-12). `_get()` asks
+  (bit-exact embeddings for both, measured 2026-12-12). The fingerprint hashes **every byte**
+  of every tensor that can reach a hidden state the sharing pipelines read
+  (`EncoderModel.layers_read`): the two repos' copies differ in layer 35's MLP, which
+  neither reads, so a full-file hash would never share them, while hashing only the layout
+  would share a merged-LoRA encoder. It costs ~8 s per 8 GB copy once and is cached in
+  `models/quantized/fingerprints.json` by path, size and mtime. A role whose weights are not
+  safetensors is refused, never loaded unplaced. The ControlNet is a store component too,
+  so plans can evict it. `_get()` asks
   `engine.residency.plan` first: weights to load + `vram.working_bytes` for the request +
   1 GiB must fit the device's free memory after LRU eviction, else the model is **offloaded**
   (and owns the device alone), reported as a stage and a job warning; `LOCAL_OFFLOAD`

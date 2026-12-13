@@ -201,6 +201,19 @@ def test_cancellation_from_the_step_callback_stops_the_edit(klein, monkeypatch):
         _edit(progress_cb=progress)
 
 
+def test_an_offloaded_model_runs_and_the_job_is_told_why(klein):
+    assembly = local_image._STORE.assemblies[KLEIN]
+    assembly.placement = Placement.OFFLOAD
+    assembly.offload_reason = "it needs about 13.0 GB of GPU memory and at most 9.0 can be freed"
+    _, values = _edit()
+    assert len(klein.calls) == 1
+    assert any(w.startswith("FLUX.2-klein-4B ran with CPU offload")
+               and "at most 9.0 can be freed" in w for w in values["warnings"])
+    assembly.placement = Placement.GPU
+    _, values = _edit()
+    assert not any("CPU offload" in w for w in values["warnings"])
+
+
 def test_the_full_schedule_runs(klein):
     assert local_image.effective_step_count("reference_edit", 4, 0.3, KLEIN) == 4
 

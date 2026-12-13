@@ -130,18 +130,17 @@ def resolve_model(variant: str | None) -> str:
 def free_all(reason: str = "") -> None:
     """Drop every resident component and release the GPU allocator's cache.
 
-    Called after an out-of-memory failure. Without it the next job inherits a
-    fragmented allocator and models still holding VRAM, so it fails too and the
-    problem looks like the app rather than the one oversized request. Training
-    calls it too, before it takes the whole card. The shared device lock makes
-    this atomic with a local generation; it is an RLock so the local OOM path
-    can enter it again.
+    Called after an out-of-memory failure, and by training before it takes the
+    whole card (`reason` says which, for the log). Without it the next job
+    inherits a fragmented allocator and models still holding VRAM, so it fails
+    too and the problem looks like the app rather than the one oversized
+    request. The shared device lock makes this atomic with a local generation;
+    it is an RLock so the local OOM path can enter it again.
     """
     with GPU_LOCK:
         _STORE.clear()
-        _CONTROLNET.clear()
         _free()
-    logger.info("released resident pipelines%s", f": {reason}" if reason else "")
+    logger.info("released resident models%s", f": {reason}" if reason else "")
 
 
 def resident_models() -> tuple[str, ...]:
@@ -253,7 +252,8 @@ def host_ram_shortfall(model: str) -> tuple[int, int] | None:
     try:
         snapshot = _snapshot(model, local_files_only=True)
         quant = "4bit" if settings.local_quant == "nunchaku" else settings.local_quant
-        lay = components.layout(model, snapshot, _quantized_roles(model), quant)
+        lay = components.layout(model, snapshot, _quantized_roles(model), quant,
+                                fingerprints=_fingerprints())
     except Exception:  # noqa: BLE001 — an estimate must never raise
         return None
     loading = [p for p in lay.parts if p.key not in _STORE.entries]
@@ -378,7 +378,8 @@ def _prefetch_model(model: str, rep: LoadReporter, *, force_base: bool = False) 
 
 
 @contextlib.contextmanager
-def _model_locked(model: str, rep: LoadReporter, *, working: int = 0):
+def _model_locked(model: str, rep: LoadReporter, *, working: int = 0,
+                  extra: dict[ComponentKey, int] | None = None):
     """Yield the model's components and classes while holding the device, never during download."""
     force_base = False
     while True:
@@ -386,7 +387,8 @@ def _model_locked(model: str, rep: LoadReporter, *, working: int = 0):
         GPU_LOCK.acquire()
         try:
             components_, classes = _get(
-                model, rep, working=working, local_files_only=True, force_base=force_base)
+                model, rep, working=working, local_files_only=True, force_base=force_base,
+                **({"extra": extra} if extra else {}))
         except _BasePrefetchRequired:
             GPU_LOCK.release()
             force_base = True
@@ -415,17 +417,21 @@ def _quantized_roles(model: str) -> frozenset[str]:
     return frozenset(spec.quantizable if spec else ("transformer", "text_encoder"))
 
 
+def _fingerprints() -> Path:
+    return settings.quantized_path / "fingerprints.json"
+
+
 def _layout(model: str, quant: str, *, local_files_only: bool) -> components.Layout:
     if quant != "nunchaku":
         return components.layout(model, _snapshot(model, local_files_only=local_files_only),
-                                 _quantized_roles(model), quant)
+                                 _quantized_roles(model), quant, fingerprints=_fingerprints())
     from . import quant as q
     from . import vram
 
     spec = for_model(model).spec
     encoder_roles = frozenset({spec.large_text_encoder} if spec else {"text_encoder"})
     lay = components.layout(model, _snapshot(model, local_files_only=local_files_only),
-                            encoder_roles, "4bit")
+                            encoder_roles, "4bit", fingerprints=_fingerprints())
     repo = q.NUNCHAKU_REPOS[model]
     estimate = vram.snapshot_weight_bytes(
         repo, filename_glob=q.checkpoint_pattern(model), largest_match_only=True) or 0
@@ -451,12 +457,15 @@ def _get(
     working: int = 0,
     local_files_only: bool = False,
     force_base: bool = False,
+    extra: dict[ComponentKey, int] | None = None,
 ) -> tuple[dict, tuple]:
     """Make `model` runnable for a request needing `working` bytes, and return its parts.
 
     Plans first (what to keep, evict and load, and where), then evicts and loads
     only what the plan names. A model already assembled whose plan loads nothing
-    returns at once, after any evictions its request needs room for.
+    of its own returns at once, after any evictions its request needs room for.
+    `extra` names components the caller loads itself (the ControlNet), so the
+    plan keeps them if resident and makes room for them if not.
     """
     from . import quant as q
     from . import vram
@@ -466,7 +475,7 @@ def _get(
         resolved = q.resolve_backend(model)
         quant = "4bit" if force_base and resolved == "nunchaku" else resolved
         lay = _layout(model, quant, local_files_only=local_files_only)
-        needed = {p.key: _planned_bytes(p) for p in lay.parts}
+        needed = {**(extra or {}), **{p.key: _planned_bytes(p) for p in lay.parts}}
         mode = OffloadMode.OFF if quant == "nunchaku" else settings.local_offload
         try:
             plan = residency.plan(needed, _STORE.residents(), free=vram.free_vram_bytes(),
@@ -480,9 +489,8 @@ def _get(
             gone = [short_name(m) for m in dropped if m != model] or ["unused components"]
             logger.info("evicting %s for %s", ", ".join(gone), model)
             rep.stage("swapping", f"freeing {', '.join(gone)} for {short_name(model)}")
-            _CONTROLNET.clear()
             _free()
-        if model in _STORE.assemblies and not plan.load:
+        if model in _STORE.assemblies and not set(plan.load) & {p.key for p in lay.parts}:
             _STORE.touch(model)
             return _STORE.components(model), _STORE.assemblies[model].classes
 
@@ -567,7 +575,7 @@ def _load_part(model: str, part: components.Part, placement: Placement, rep: Loa
         device = {"": torch.cuda.current_device()}
         if part.quant in ("4bit", "fp8"):
             fields = quantcache.identity(
-                repo=model, component=part.role, revision=part.key.revision,
+                repo=model, component=part.role, revision=part.directory.parent.name,
                 class_name=part.class_name, quant=_bnb_settings(part.quant))
             found = quantcache.lookup(fields)
             if found is not None:
@@ -795,7 +803,6 @@ def _apply_loras(pipe, model: str, loras: list[dict]) -> LoraResult:
             f"LoRAs for {short_name(model)} would attach to its shared "
             f"{', '.join(crossing)}, which other models use; adapters are refused here.")
     entry = assembly.lora
-    entry["roles"] = sorted(roles - assembly.shared)
     loaded: dict[str, tuple[str, int, int]] = entry.setdefault("loras", {})
     target_family = family_key(model)
 
@@ -868,6 +875,8 @@ def _apply_loras(pipe, model: str, loras: list[dict]) -> LoraResult:
             logger.debug("could not drop stale adapter %s", name, exc_info=True)
             continue
         loaded.pop(name, None)
+    if not loaded:
+        entry.pop("roles", None)
     entry["applied_loras"] = None
     if not loras:
         entry["applied_loras"] = wanted
@@ -926,6 +935,7 @@ def _apply_loras(pipe, model: str, loras: list[dict]) -> LoraResult:
                 # Adapters that diffusers accepts as-is keep taking the file
                 # path; only the ones it would reject get rewritten first.
                 fixed = loraconv.state_dict_for(path)
+                entry["roles"] = sorted(roles - assembly.shared)
                 if fixed is None:
                     pipe.load_lora_weights(str(path.parent), weight_name=path.name,
                                            adapter_name=name)
@@ -1087,16 +1097,15 @@ def warm_up() -> None:
 
 
 # ---- ControlNet (Z-Image Fun Union; experimental, ENABLE_CONTROLNET) -------
-_CONTROLNET: dict[str, object] = {}
 CONTROLNET_WEIGHT_FILE = "Z-Image-Turbo-Fun-Controlnet-Union-2.1-8steps.safetensors"
 
 
 def _prefetch_controlnet(rep: LoadReporter) -> None:
     """Cache ControlNet bytes before entering the shared device section."""
-    if "model" in _CONTROLNET:
+    if _controlnet_key() in _STORE.entries:
         return
     with _DOWNLOAD_LOCK:
-        if "model" in _CONTROLNET:
+        if _controlnet_key() in _STORE.entries:
             return
         rep.stage("downloading", f"ControlNet union weights ({CONTROLNET_WEIGHT_FILE})")
         hf_hub_download(
@@ -1109,7 +1118,9 @@ def _prefetch_controlnet(rep: LoadReporter) -> None:
 
 
 def _get_controlnet(report: LoadReporter | None = None, *, local_files_only: bool = False):
-    if "model" not in _CONTROLNET:
+    """The ControlNet, held in the store like any component so a plan can evict it."""
+    key = _controlnet_key()
+    if key not in _STORE.entries:
         import torch
         from diffusers import ZImageControlNetModel
 
@@ -1125,10 +1136,11 @@ def _get_controlnet(report: LoadReporter | None = None, *, local_files_only: boo
         )
         logger.info("loading ControlNet %s", CONTROLNET_WEIGHT_FILE)
         rep.stage("loading", "ControlNet union weights")
-        _CONTROLNET["model"] = ZImageControlNetModel.from_single_file(
-            path, torch_dtype=torch.bfloat16)
+        module = ZImageControlNetModel.from_single_file(path, torch_dtype=torch.bfloat16)
+        _STORE.add(key, module, _controlnet_bytes(), Placement.GPU)
         rep.stage("ready", "ControlNet union weights")
-    return _CONTROLNET["model"]
+    _STORE.entries[key].last_used = _STORE.tick()
+    return _STORE.entries[key].module
 
 
 def generate_control(
@@ -1160,8 +1172,9 @@ def generate_control(
         progress_cb(0.0, f"loading local model {model} (first run may download weights)")
     with (report or LoadReporter(None)) as rep:
         _prefetch_controlnet(rep)
-        working = vram.working_bytes(width, height) + _controlnet_bytes()
-        with _model_locked(model, rep, working=working) as loaded:
+        working = vram.working_bytes(width, height)
+        controlnet = {_controlnet_key(): _controlnet_bytes()}
+        with _model_locked(model, rep, working=working, extra=controlnet) as loaded:
             comp, _classes = loaded
             assembly = _STORE.assemblies[model]
             offloaded = assembly.placement is Placement.OFFLOAD
@@ -1217,10 +1230,13 @@ def _controlnet_refusal(why: str) -> str:
             "that reconciles the two.")
 
 
+def _controlnet_key() -> ComponentKey:
+    return ComponentKey(settings.controlnet_model, CONTROLNET_WEIGHT_FILE,
+                        revision_for(settings.controlnet_model) or "main", "none")
+
+
 def _controlnet_bytes() -> int:
-    """Device bytes the ControlNet will add, from its header; 0 once it is resident."""
-    if "model" in _CONTROLNET:
-        return 0
+    """Device bytes the ControlNet occupies, from its header."""
     from ..engine import weights
 
     try:

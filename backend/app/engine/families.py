@@ -82,20 +82,25 @@ class EncoderModel:
     """A text encoder that several families condition on, so one loaded copy serves them all.
 
     `class_name` is the transformers class it is loaded as: one every sharing
-    pipeline can call for the hidden states it reads. The loader shares a copy
-    only between repositories whose weights fingerprint the same, so a fine-tune
-    or another size of the encoder gets its own.
+    pipeline can call for the hidden states it reads. `layers_read` is how many
+    leading decoder layers can reach any hidden state a sharing pipeline reads.
+    The loader shares a copy only between repositories whose weights in those
+    layers, and everything outside the layer stack, are byte-identical, so a
+    fine-tune or another size of the encoder gets its own.
     """
 
     id: str
     class_name: str
+    layers_read: int
 
 
-# Z-Image reads hidden_states[-2] and FLUX.2 klein 4B reads 9, 18 and 27 from the
-# same Qwen3-4B; the two repositories' copies differ only in layer 35, which
-# neither reads. Both pipelines call the encoder for hidden states alone, so the
-# bare Qwen3Model serves both without the LM head's vocabulary projection.
-QWEN3 = EncoderModel("qwen3", "Qwen3Model")
+# Z-Image reads hidden_states[-2] (the output of layer 34) and FLUX.2 klein 4B
+# reads 9, 18 and 27 from the same Qwen3-4B; the two repositories' copies differ
+# only in layer 35's MLP, which neither reads. Both pipelines call the encoder for
+# hidden states alone, so the bare Qwen3Model serves both without the LM head's
+# vocabulary projection. A family added here that reads deeper must raise
+# `layers_read`.
+QWEN3 = EncoderModel("qwen3", "Qwen3Model", layers_read=35)
 
 
 @dataclass(frozen=True, eq=False)

@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import struct
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 _DTYPE_BYTES = {
     "F64": 8, "I64": 8, "U64": 8, "F32": 4, "I32": 4, "U32": 4,
@@ -88,25 +90,79 @@ def largest_file_bytes(directory: Path) -> int:
     return max(sizes, default=0)
 
 
-def fingerprint(directory: Path) -> str:
-    """Identity of a set of weights: tensor layout plus the bytes of every 1-D tensor.
+_CHUNK = 16 << 20
 
-    The layout separates architectures and sizes; the 1-D tensors (norm scales
-    and biases, a few megabytes in all) separate a stock checkpoint from a
-    fine-tune of it without reading the gigabytes of matrices. A leading
-    `model.` is dropped so a base model saved alone and inside its LM head
-    wrapper compare equal.
+
+def fingerprint(directory: Path, cache: Path | None = None, *,
+                layers_read: int | None = None) -> str:
+    """Identity of a set of weights: every tensor's name, dtype, shape and bytes.
+
+    Tensors are hashed in name order, independent of how they are sharded, and a
+    leading `model.` is dropped, so a base model saved alone and inside its LM
+    head wrapper compare equal while any change to any weight does not. With
+    `layers_read`, decoder layers from that index on are left out: they cannot
+    reach the hidden states the caller reads. Reading every byte takes seconds
+    for a multi-gigabyte encoder, so the answer is kept in `cache`, keyed by each
+    file's resolved path, size and mtime.
     """
+    stamp = json.dumps([layers_read] + [
+        [str(p.resolve()), p.stat().st_size, p.stat().st_mtime_ns] for p in files(directory)])
+    known = _read_cache(cache)
+    if stamp in known:
+        return known[stamp]
     located = sorted(
-        ((t.name.removeprefix("model."), t, path) for path in files(directory)
-         for t in read_header(path)),
+        ((name, t, path) for path in files(directory) for t in read_header(path)
+         if not _beyond((name := t.name.removeprefix("model.")), layers_read)),
         key=lambda item: item[0])
     digest = hashlib.sha256()
-    for name, t, path in located:
-        digest.update(f"{name}|{t.dtype}|{t.shape}".encode())
-        if len(t.shape) == 1:
-            with open(path, "rb") as fh:
-                (length,) = struct.unpack("<Q", fh.read(8))
-                fh.seek(8 + length + t.offsets[0])
-                digest.update(fh.read(t.offsets[1] - t.offsets[0]))
-    return digest.hexdigest()[:16]
+    handles: dict[Path, Any] = {}
+    starts: dict[Path, int] = {}
+    try:
+        for name, t, path in located:
+            digest.update(f"{name}|{t.dtype}|{t.shape}".encode())
+            if path not in handles:
+                handles[path] = fh = path.open("rb")
+                starts[path] = 8 + struct.unpack("<Q", fh.read(8))[0]
+            fh = handles[path]
+            fh.seek(starts[path] + t.offsets[0])
+            remaining = t.offsets[1] - t.offsets[0]
+            while remaining > 0:
+                block = fh.read(min(_CHUNK, remaining))
+                if not block:
+                    raise ValueError(f"{path.name} ends inside {t.name}")
+                digest.update(block)
+                remaining -= len(block)
+    finally:
+        for fh in handles.values():
+            fh.close()
+    result = digest.hexdigest()[:16]
+    if cache is not None:
+        _write_cache(cache, {**known, stamp: result})
+    return result
+
+
+def _beyond(name: str, layers_read: int | None) -> bool:
+    if layers_read is None or not name.startswith("layers."):
+        return False
+    index = name.split(".", 2)[1]
+    return index.isdigit() and int(index) >= layers_read
+
+
+def _read_cache(cache: Path | None) -> dict[str, str]:
+    if cache is None:
+        return {}
+    try:
+        data = json.loads(cache.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def _write_cache(cache: Path, known: dict[str, str]) -> None:
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        partial = cache.with_name(f".{cache.name}.{os.getpid()}")
+        partial.write_text(json.dumps(known, indent=1, sort_keys=True), encoding="utf-8")
+        os.replace(partial, cache)
+    except OSError:
+        pass

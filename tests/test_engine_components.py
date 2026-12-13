@@ -95,9 +95,56 @@ def test_a_fingerprint_ignores_sharding_and_the_lm_wrapper_but_not_the_weights(t
     _encoder(tmp_path / "b", shards=3)
     _encoder(tmp_path / "c", prefix="")
     _encoder(tmp_path / "d", norm=b"\x02\x00" * 4)
-    prints = {name: weights.fingerprint(tmp_path / name) for name in "abcd"}
+    _encoder(tmp_path / "e")
+    _safetensors(tmp_path / "e" / "model-0.safetensors", {
+        "model.layers.0.mlp.up_proj.weight": ("BF16", (8, 4), b"\x7f\x3f" * 32),
+        "model.layers.0.input_layernorm.weight": ("BF16", (4,), b"\x01\x00" * 4),
+        "model.embed_tokens.weight": ("BF16", (16, 4), None),
+    })
+    prints = {name: weights.fingerprint(tmp_path / name) for name in "abcde"}
     assert prints["a"] == prints["b"] == prints["c"]
     assert prints["d"] != prints["a"], "a fine-tune moves its norm scales"
+    assert prints["e"] != prints["a"], "a merged LoRA changes only matrices"
+
+
+def test_layers_past_the_ones_read_do_not_split_a_shared_encoder(tmp_path):
+    def encoder(name: str, deep: bytes, shallow: bytes = b"\x01\x00" * 4) -> Path:
+        _safetensors(tmp_path / name / "model.safetensors", {
+            "model.layers.0.input_layernorm.weight": ("BF16", (4,), shallow),
+            "model.layers.1.mlp.up_proj.weight": ("BF16", (4,), deep),
+            "model.norm.weight": ("BF16", (4,), None),
+        })
+        return tmp_path / name
+
+    stock, tail, early = (encoder("stock", b"\x01\x00" * 4), encoder("tail", b"\x09\x00" * 4),
+                          encoder("early", b"\x01\x00" * 4, shallow=b"\x09\x00" * 4))
+    assert weights.fingerprint(stock, layers_read=1) == weights.fingerprint(tail, layers_read=1)
+    assert weights.fingerprint(stock, layers_read=1) != weights.fingerprint(early, layers_read=1)
+    assert weights.fingerprint(stock) != weights.fingerprint(tail), "without a limit, every layer"
+
+
+def test_a_fingerprint_is_read_once_per_file_and_redone_when_a_file_changes(tmp_path, monkeypatch):
+    import os
+
+    _encoder(tmp_path / "enc", shards=2)
+    cache = tmp_path / "cache" / "fingerprints.json"
+    first = weights.fingerprint(tmp_path / "enc", cache)
+    assert cache.exists()
+
+    def unread(path):
+        raise AssertionError("fingerprinted again")
+
+    with monkeypatch.context() as m:
+        m.setattr(weights, "read_header", unread)
+        assert weights.fingerprint(tmp_path / "enc", cache) == first
+    shard = tmp_path / "enc" / "model-0.safetensors"
+    _safetensors(shard, {"model.layers.0.mlp.up_proj.weight": ("BF16", (8, 4), b"\x01" * 64),
+                         "model.embed_tokens.weight": ("BF16", (16, 4), None)})
+    stat = shard.stat()
+    os.utime(shard, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+    assert weights.fingerprint(tmp_path / "enc", cache) != first
+    cache.write_text("not json")
+    assert weights.fingerprint(tmp_path / "enc", cache) != first, "a damaged cache is ignored"
 
 
 # ---- layout and shared keys -----------------------------------------------------
@@ -130,6 +177,32 @@ def test_a_different_encoder_copy_is_not_shared(tmp_path):
     first = next(p for p in one.parts if p.role == "text_encoder")
     second = next(p for p in tuned.parts if p.role == "text_encoder")
     assert first.key != second.key
+
+
+def test_an_encoder_with_merged_weights_is_not_shared(tmp_path):
+    stock = components.layout("Tongyi-MAI/Z-Image-Turbo", _snapshot(
+        tmp_path, "Tongyi-MAI/Z-Image-Turbo", "ZImagePipeline", "Qwen3Model"),
+        frozenset({"text_encoder"}), "4bit")
+    snap = _snapshot(tmp_path, "someone/zimage-merged-te", "ZImagePipeline", "Qwen3Model")
+    _safetensors(snap / "text_encoder" / "model-0.safetensors", {
+        "model.layers.0.mlp.up_proj.weight": ("BF16", (8, 4), b"\x7f\x3f" * 32),
+        "model.layers.0.input_layernorm.weight": ("BF16", (4,), b"\x01\x00" * 4),
+        "model.embed_tokens.weight": ("BF16", (16, 4), None),
+    })
+    merged = components.layout("someone/zimage-merged-te", snap, frozenset({"text_encoder"}),
+                               "4bit")
+    first = next(p.key for p in stock.parts if p.role == "text_encoder")
+    second = next(p.key for p in merged.parts if p.role == "text_encoder")
+    assert first != second
+    assert first.revision != second.revision, "the artifact identity follows the weights"
+
+
+def test_a_component_without_safetensors_weights_is_refused_by_name(tmp_path):
+    snap = _snapshot(tmp_path, "acme/sdxl-bin", "StableDiffusionXLPipeline", "CLIPTextModel")
+    vae = snap / "vae" / "diffusion_pytorch_model.safetensors"
+    vae.rename(vae.with_suffix(".bin"))
+    with pytest.raises(ValueError, match="vae weights are not in safetensors"):
+        components.layout("acme/sdxl-bin", snap, frozenset({"transformer"}), "4bit")
 
 
 def test_a_family_without_a_shared_encoder_keys_it_by_repository(tmp_path):
@@ -410,6 +483,8 @@ def test_an_offloaded_model_gets_a_warning_naming_why(engine, monkeypatch):
 def test_evicting_a_shared_component_drops_every_model_over_it(engine):
     local_image._get("a/zimage", working=2 * GIB)
     local_image._get("b/klein", working=2 * GIB)
+    for model in ("a/zimage", "b/klein"):
+        assert local_image._apply_loras(_Pipe(), model, []).desc == ""
     dropped = engine.store.evict([ENCODER])
     assert set(dropped) == {"a/zimage", "b/klein"}
     assert local_image.resident_models() == ()
@@ -417,12 +492,28 @@ def test_evicting_a_shared_component_drops_every_model_over_it(engine):
         "a transformer without adapters stays for the next assembly"
 
 
-def test_a_lora_never_leaks_through_a_shared_component(engine, monkeypatch, tmp_path):
+class LoraPipe(_Pipe):
+    def load_lora_weights(self, *a, adapter_name, **kwargs):
+        pass
+
+    def set_adapters(self, names, adapter_weights=None):
+        pass
+
+    def enable_lora(self):
+        pass
+
+    def disable_lora(self):
+        pass
+
+    def delete_adapters(self, names):
+        pass
+
+
+@pytest.fixture
+def lora_files(monkeypatch, tmp_path):
     from backend.app import loras as lora_lib
     from backend.app.generators import loraconv
 
-    local_image._get("a/zimage", working=2 * GIB)
-    local_image._get("b/klein", working=2 * GIB)
     adapter = tmp_path / "style.safetensors"
     adapter.write_bytes(b"x")
     monkeypatch.setattr(lora_lib, "resolve_path", lambda rel: adapter)
@@ -430,15 +521,10 @@ def test_a_lora_never_leaks_through_a_shared_component(engine, monkeypatch, tmp_
     monkeypatch.setattr(lora_lib, "probe_cached", lambda path: type("P", (), {"family": "zimage"})())
     monkeypatch.setattr(loraconv, "state_dict_for", lambda path: None)
 
-    class LoraPipe(_Pipe):
-        def load_lora_weights(self, *a, adapter_name, **kwargs):
-            pass
 
-        def set_adapters(self, names, adapter_weights=None):
-            pass
-
-        def enable_lora(self):
-            pass
+def test_a_lora_never_leaks_through_a_shared_component(engine, lora_files):
+    local_image._get("a/zimage", working=2 * GIB)
+    local_image._get("b/klein", working=2 * GIB)
 
     result = local_image._apply_loras(LoraPipe(), "a/zimage",
                                       [{"path": "style.safetensors", "weight": 1.0}])
@@ -451,6 +537,16 @@ def test_a_lora_never_leaks_through_a_shared_component(engine, monkeypatch, tmp_
     assert ComponentKey("a/zimage", "transformer", "r", "4bit") not in engine.store.entries, \
         "a transformer carrying adapters leaves with the model that loaded them"
     assert ComponentKey("b/klein", "transformer", "r", "4bit") in engine.store.entries
+
+
+def test_a_transformer_whose_adapters_were_removed_outlives_its_model(engine, lora_files):
+    local_image._get("a/zimage", working=2 * GIB)
+    local_image._get("b/klein", working=2 * GIB)
+    local_image._apply_loras(LoraPipe(), "a/zimage", [{"path": "style.safetensors", "weight": 1.0}])
+    local_image._apply_loras(LoraPipe(), "a/zimage", [])
+    assert "roles" not in engine.store.assemblies["a/zimage"].lora
+    engine.store.evict([ENCODER])
+    assert ComponentKey("a/zimage", "transformer", "r", "4bit") in engine.store.entries
 
 
 def test_adapters_are_refused_where_they_would_land_on_a_shared_component(engine):
@@ -468,3 +564,45 @@ def test_free_all_empties_the_store(engine):
     local_image._get("a/zimage", working=2 * GIB)
     local_image.free_all()
     assert local_image.resident_models() == () and not engine.store.entries
+    local_image._get("a/zimage", working=2 * GIB)
+    local_image.free_all(reason="adapter training needs the whole card")
+    assert local_image.resident_models() == () and not engine.store.entries
+
+
+CONTROLNET = ComponentKey("acme/controlnet", "union.safetensors", "main", "none")
+
+
+def test_a_resident_controlnet_is_evicted_like_any_component(engine, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    class ControlNet:
+        @classmethod
+        def from_single_file(cls, path, torch_dtype=None):
+            return cls()
+
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(bfloat16="bf16"))
+    monkeypatch.setitem(sys.modules, "diffusers",
+                        SimpleNamespace(ZImageControlNetModel=ControlNet))
+    monkeypatch.setattr(local_image, "hf_hub_download", lambda *a, **k: "/nowhere/cn.safetensors")
+    monkeypatch.setattr(local_image, "_controlnet_key", lambda: CONTROLNET)
+    monkeypatch.setattr(local_image, "_controlnet_bytes", lambda: 4 * GIB)
+    module = local_image._get_controlnet(local_files_only=True)
+    assert engine.store.entries[CONTROLNET].module is module
+    assert local_image._get_controlnet(local_files_only=True) is module, "loaded once"
+    local_image._get("a/zimage", working=2 * GIB)
+    local_image._get("b/klein", working=3 * GIB)
+    assert CONTROLNET not in engine.store.entries, "the least recently used went first"
+    assert ComponentKey("a/zimage", "transformer", "r", "4bit") in engine.store.entries
+
+
+def test_a_controlnet_request_keeps_its_controlnet_and_makes_room_for_it(engine):
+    engine.store.add(CONTROLNET, object(), 4 * GIB, Placement.GPU)
+    local_image._get("b/klein", working=2 * GIB)
+    local_image._get("a/zimage", working=3 * GIB, extra={CONTROLNET: 4 * GIB})
+    assert CONTROLNET in engine.store.entries
+    assert "b/klein" not in engine.store.assemblies, "klein made way instead"
+    engine.store.evict([CONTROLNET])
+    engine.loads.clear()
+    local_image._get("a/zimage", working=3 * GIB, extra={CONTROLNET: 4 * GIB})
+    assert engine.loads == [], "the model is ready; the caller loads the ControlNet"
