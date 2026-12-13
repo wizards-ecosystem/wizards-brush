@@ -152,9 +152,9 @@ def test_only_small_faces_are_re_rendered_and_the_rest_are_counted(monkeypatch):
 
 
 def test_the_small_face_threshold_is_the_measured_one():
-    assert detailer.is_small_face((0, 0, 60, 60), 768, 768)
-    assert not detailer.is_small_face((0, 0, 85, 85), 768, 768)
-    assert detailer.is_small_face((0, 0, 85, 85), 1024, 1024)
+    assert detailer.is_small_face((0, 0, 62, 85), 768, 768)
+    assert not detailer.is_small_face((0, 0, 86, 110), 768, 768)
+    assert detailer.is_small_face((0, 0, 86, 110), 1024, 1024)
 
 
 # ---- never another model on a character ---------------------------------------------------------

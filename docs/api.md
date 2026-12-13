@@ -1767,8 +1767,8 @@ adapters (`loras`) and, on FLUX.2 klein, the job's identity references as
 conditioning images. A model without image-to-image uses a masked inpaint.
 
 `detail_faces` chooses which faces: `small` (the default for `post_detail`)
-re-renders only faces whose box side is under 11% of the square root of the
-image's area, about 85 px at 768x768, and leaves the rest as they are; `all`
+re-renders only faces whose longer box side is under 12.5% of the square root
+of the image's area, 96 px at 768x768, and leaves the rest as they are; `all`
 (the default for the `detail` tool) re-renders every face, up to four. A job
 stored before this setting existed re-renders every face.
 

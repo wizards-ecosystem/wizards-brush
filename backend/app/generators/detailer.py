@@ -49,9 +49,10 @@ _FEATHER_PX = 24        # gaussian feather on the paste mask
 
 # A face whose box side is below this fraction of sqrt(image area) is "small".
 # Measured 2026-12-13 on FLUX.2 klein 4B with a trained character adapter at
-# 768 px: faces 50-60 px wide scored 0.52-0.55 likeness and looked less like
-# the character, faces from about 85 px (0.11 of 768) were fine.
-SMALL_FACE_FRACTION = 0.11
+# 768 px, by the longer side of the face box: faces of 69-85 px scored 0.52-0.55
+# likeness and looked less like the character, faces from 110 px scored
+# 0.58-0.79. The threshold sits between them (96 px at 768).
+SMALL_FACE_FRACTION = 0.125
 DETAIL_FACES = ("small", "all")
 # The face crop is this many face-box sides across (0.8 of a side of context
 # on each side), rendered at the model's working size.

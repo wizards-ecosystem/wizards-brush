@@ -619,7 +619,7 @@ def _detail_small_faces(build: _Build, params: dict[str, Any], known: Collection
 
     using = "its adapter and identity references" if has_identity_images else "its adapter"
     build.decide("face_detail_on",
-                 f"Faces smaller than {SMALL_FACE_FRACTION:.0%} of the image's side are "
+                 f"Faces smaller than {SMALL_FACE_FRACTION:.1%} of the image's side are "
                  f"re-rendered after generation with the same model and {using}, so a "
                  f"full-body shot keeps {who}'s likeness. Set {key} to false to turn it off.")
 
