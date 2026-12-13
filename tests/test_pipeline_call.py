@@ -194,3 +194,22 @@ def test_sdxl_at_guidance_one_says_the_negative_prompt_was_ignored(family_pipe):
     assert any("negative prompt was ignored" in w for w in warnings)
     _call, warnings = family_pipe.run("sdxl", guidance=3.5, negative_prompt="fog")
     assert not any("negative prompt" in w for w in warnings)
+
+
+def test_a_prompt_past_the_encoders_sequence_limit_is_reported(family_pipe):
+    words = " ".join(["word"] * 600)
+    _call, warnings = family_pipe.run("zimage", prompt=words)
+    assert any("reads only 512" in w for w in warnings)
+
+
+def test_flux_measures_the_prompt_with_t5_not_clip(family_pipe, monkeypatch):
+    class Clip:
+        model_max_length = 77
+
+        def __call__(self, text, **_kw):
+            return {"input_ids": text.split()}
+
+    monkeypatch.setattr(family_pipe.pipe, "tokenizer", Clip())
+    monkeypatch.setattr(family_pipe.pipe, "tokenizer_2", Clip())
+    _call, warnings = family_pipe.run("flux", prompt=" ".join(["word"] * 200), guidance=3.5)
+    assert not any("tokens" in w for w in warnings)
