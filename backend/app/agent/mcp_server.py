@@ -28,6 +28,7 @@ from mcp.types import (
     BlobResourceContents,
     CallToolResult,
     EmbeddedResource,
+    ImageContent,
     ResourceLink,
     TextContent,
     ToolAnnotations,
@@ -48,22 +49,26 @@ from . import core
 # The slice is how often progress is read; tests shorten it.
 WAIT_SLICE_SECONDS = 2.0
 WAIT_BUDGET_SECONDS = 55.0
-_PREVIEW_SIDE = 512
 _MAX_BODY = 80 * 1024 * 1024
 
 _INSTRUCTIONS = (
     "Brush makes and edits images on this machine. The usual path: "
     "1) capabilities: what can run, saved characters, outfits, styles and scenes by id, "
     "and the intent vocabulary. "
-    "2) turn: describe the change as an intent (operation, references by role, keep, count, "
-    "prompt); the server compiles it into jobs, runs them and waits up to 55 s. Pass the "
-    "previous turn's id as parent_id to carry its references and settings forward. "
-    "3) session read_turn or job wait until settled, then fetch_asset, annotate_assets or "
-    "evaluate. Use run for a job a turn cannot express. dry_run checks a request and queues "
-    "nothing; a request_id makes a retry return the original instead of a second job. A list "
-    "answers next_offset (search_assets: next_cursor); send it back as body.offset (cursor) "
-    "for the next page. A refusal is a JSON problem object with detail, code, field and "
-    "suggestions. Do not invent settings; nothing here rents hardware."
+    "2) import_asset with paths: your own files on this machine become asset ids. "
+    "3) turn: describe the change as an intent (operation, target, references by role, keep, "
+    "count, prompt); for inpaint, intent.mask may be a box, ellipse or polygon in fractions "
+    "of the target. The server compiles it into jobs, runs them and waits up to 55 s. Pass "
+    "the previous turn's id as parent_id to carry its references and settings forward. "
+    "4) session read_turn or job wait until settled, then view_assets to see the outputs on "
+    "one labelled contact sheet and choose. "
+    "5) export action files writes the chosen images into your project folder. "
+    "transform_asset crops, rotates and resizes. Use run for a job a turn cannot express. "
+    "dry_run checks a request and queues nothing; a request_id makes a retry return the "
+    "original instead of a second job. A list answers next_offset (search_assets: "
+    "next_cursor); send it back as body.offset (cursor) for the next page. A refusal is a "
+    "JSON problem object with detail, code, field and suggestions. Do not invent settings; "
+    "nothing here rents hardware."
 )
 
 Body = Annotated[dict[str, Any] | None, Field(description="The HTTP API's JSON body for the action.")]
@@ -107,32 +112,21 @@ def _problem(exc: HTTPException) -> CallToolResult:
                           structured_content=body, is_error=True)
 
 
-def _preview_png(asset_id: int) -> bytes | None:
-    """A PNG no larger than 512 px on a side, or None when the file is not an image."""
-    from io import BytesIO
-
-    from PIL import Image as PILImage
-
-    from .. import db
-
-    row = db.get_asset(asset_id)
-    if row is None or row.kind != "image" or not row.path:
-        return None
+def _view(asset_ids: list[int], max_px: int) -> list[Any]:
+    """The view of `asset_ids` as an image block and its cell map, or nothing when
+    none can be shown."""
     try:
-        with PILImage.open(row.path) as im:
-            im.load()
-            converted = im.convert("RGBA" if "A" in im.getbands() else "RGB")
-            converted.thumbnail((_PREVIEW_SIDE, _PREVIEW_SIDE))
-            buf = BytesIO()
-            converted.save(buf, format="PNG")
-            return buf.getvalue()
-    except OSError:
-        return None
+        data, mime, cells = core.render_view(asset_ids, max_px)
+    except HTTPException:
+        return []
+    return [ImageContent(type="image", data=base64.b64encode(data).decode(), mime_type=mime),
+            TextContent(type="text", text=json.dumps(cells))]
 
 
 def _result(data: Any, *, assets: Iterable[dict[str, Any]] = (),
             inline: bool = False) -> CallToolResult:
     content: list[Any] = [TextContent(type="text", text=json.dumps(data))]
+    shown: list[int] = []
     for asset in assets:
         asset_id = asset.get("id")
         if not isinstance(asset_id, int):
@@ -140,10 +134,10 @@ def _result(data: Any, *, assets: Iterable[dict[str, Any]] = (),
         content.append(ResourceLink(name=f"asset-{asset_id}", uri=f"brush://assets/{asset_id}",
                                     mime_type="application/json",
                                     description=str(asset.get("file_url") or "")))
-        if inline and asset.get("kind") == "image":
-            png = _preview_png(asset_id)
-            if png is not None:
-                content.append(Image(data=png, format="png").to_image_content())
+        if asset.get("kind") == "image" and not asset.get("trashed"):
+            shown.append(asset_id)
+    if inline and shown:
+        content.extend(_view(shown[:core.VIEW_MAX_ASSETS], core.VIEW_DEFAULT_PX))
     return CallToolResult(content=content, structured_content=data)
 
 
@@ -382,7 +376,8 @@ async def turn(
     body: Annotated[dict[str, Any], Field(description=(
         "POST /api/sessions/{id}/turns body: {parent_id, text, intent: {operation, target, "
         "mask, count, keep, references, prompt}, state, jobs, compile, dry_run, request_id}. "
-        "compile defaults to true when jobs is empty."))],
+        "compile defaults to true when jobs is empty. mask: an asset id or {box | ellipse | "
+        "polygon} in fractions."))],
     ctx: Context,
     session_id: Annotated[int | None, Field(description="Omit to start a new session.")] = None,
     wait: bool = True,
@@ -435,7 +430,8 @@ async def run(
     request: Annotated[dict[str, Any], Field(description=(
         "A POST /api/jobs body: kind form {kind, params, inputs, request_id} or preset form "
         "{preset_id | operation, prompt, settings, inputs, ...}; or a recipe run {recipe, "
-        "inputs, request_id}. Add dry_run: true to check without queueing."))],
+        "inputs, request_id}. inputs.mask may be a shape, as in turn. Add dry_run: true to "
+        "check without queueing."))],
     ctx: Context,
     wait: bool = True,
     full: bool = False,
@@ -443,18 +439,31 @@ async def run(
 ) -> CallToolResult:
     """Queue one job directly, for what a turn cannot express (a tool kind, a preset, a
     recipe, exact settings). Waits up to 55 s unless wait is false."""
+    request, shaped, checked = await core.run_shaped(request)
+    if checked is not None:
+        return _result({**checked.model_dump(mode="json"), "mask": shaped})
+    extra = {"mask": shaped} if shaped is not None else {}
+    try:
+        if "recipe" in request:
+            ran = await core.run_recipe(request)
+        else:
+            submitted = await core.submit(core.parse(JobCreate, request, field="request"))
+    except HTTPException:
+        if shaped is not None:
+            from .. import mask_shapes
+
+            mask_shapes.discard(int(shaped["asset_id"]))
+        raise
     if "recipe" in request:
-        ran = await core.run_recipe(request)
         recipe = {k: ran[k] for k in ("recipe_id", "slug", "name")}
         if ran.get("dry_run"):
             return _result(ran)
         submission = JobSubmission(job_id=int(ran["job_id"]), job_ids=list(ran["job_ids"]),
                                    group_id=ran.get("group_id"), duplicate=ran["duplicate"])
         return await _submitted(submission, wait=wait, full=full, inline=inline_images,
-                                ctx=ctx, extra={"recipe": recipe})
-    body = core.parse(JobCreate, request, field="request")
-    return await _submitted(await core.submit(body), wait=wait, full=full,
-                            inline=inline_images, ctx=ctx)
+                                ctx=ctx, extra={**extra, "recipe": recipe})
+    return await _submitted(submitted, wait=wait, full=full, inline=inline_images, ctx=ctx,
+                            extra=extra)
 
 
 @_tool("Job", "destructive")
@@ -513,10 +522,44 @@ async def search_assets(
     return _result(found)
 
 
+@_tool("View assets", "read")
+async def view_assets(
+    asset_ids: Annotated[list[int], Field(min_length=1, max_length=core.VIEW_MAX_ASSETS)],
+    max_px: Annotated[int, Field(ge=core.VIEW_MIN_PX, le=core.VIEW_MAX_PX)]
+    = core.VIEW_DEFAULT_PX,
+) -> CallToolResult:
+    """Look at images cheaply: one is downsized to max_px; several become one contact sheet,
+    each cell labelled with its asset id. The text maps cells to ids, sizes and prompts."""
+    data, mime, cells = await asyncio.to_thread(core.render_view, asset_ids, max_px)
+    return CallToolResult(
+        content=[TextContent(type="text", text=json.dumps(cells)),
+                 ImageContent(type="image", data=base64.b64encode(data).decode(),
+                              mime_type=mime)],
+        structured_content=cells,
+    )
+
+
+@_tool("Transform an asset", "additive")
+async def transform_asset(
+    asset_id: int,
+    crop: Annotated[list[float] | None, Field(description="[x0, y0, x1, y1] fractions")]
+    = None,
+    resize: Annotated[dict[str, int] | None, Field(description="{max_px} or {width, height}")]
+    = None,
+    rotate: Literal[0, 90, 180, 270] = 0,
+    flip: Literal["horizontal", "vertical"] | None = None,
+) -> CallToolResult:
+    """A new image from one: crop, then rotate clockwise and flip, then resize. The source
+    is kept as its lineage."""
+    made = await asyncio.to_thread(core.transform_asset, asset_id, crop=crop, resize=resize,
+                                   rotate=rotate, flip=flip)
+    return _result(made, assets=[made["asset"]])
+
+
 @_tool("Fetch an asset", "read")
 async def fetch_asset(asset_id: int) -> CallToolResult:
-    """An image's full-resolution bytes and its record, for clients that cannot fetch
-    file_url with the API token. Up to 16 MB; videos only through file_url."""
+    """Full-resolution bytes, up to 16 MB. To look, use view_assets; to save to disk, export
+    files."""
     data, mime, view = await asyncio.to_thread(core.asset_bytes, asset_id)
     fmt = mime.split("/", 1)[1] if "/" in mime else "png"
     return CallToolResult(
@@ -528,9 +571,10 @@ async def fetch_asset(asset_id: int) -> CallToolResult:
 
 @_tool("Import an asset", "additive")
 async def import_asset(
-    data_url: Annotated[str, Field(description="data:image/...;base64,... at most 40 MB, "
-                                               "a mask 16 MB. "
-                                               "http URLs are refused.")],
+    paths: Annotated[list[str] | None, Field(description=(
+        "1-50 local image files; ~ and, under WSL, Windows paths work."))] = None,
+    data_url: Annotated[str | None, Field(description="Or one data:image/...;base64 URL.")]
+    = None,
     role: Literal["source", "mask"] = "source",
     source_asset_id: Annotated[int | None, Field(description="mask: the image it is for; "
                                                              "sizes must match.")] = None,
@@ -539,8 +583,16 @@ async def import_asset(
                                                               "new name is created.")] = None,
     filename: str = "",
 ) -> CallToolResult:
-    """Add an image or a mask (white = change) to the gallery and get its asset id for
-    intents, jobs and reference sets."""
+    """Add images, or one mask (white = change), to the gallery from file paths or a data
+    URL and get asset ids. A file that fails is listed in failed; the rest are kept."""
+    if (paths is None) == (data_url is None):
+        raise RequestError(400, "send paths or data_url, exactly one", code="invalid_request",
+                           field="paths")
+    if paths is not None:
+        found = await core.import_paths(paths, role=role, source_asset_id=source_asset_id,
+                                        tags=list(tags or []), collection=collection)
+        return _result(found, assets=found["assets"])
+    assert data_url is not None
     stored = await core.import_asset(data_url, role=role, source_asset_id=source_asset_id,
                                      tags=list(tags or []), collection=collection,
                                      filename=filename)
@@ -667,15 +719,28 @@ async def variant_set(
 
 @_tool("Export", "additive")
 async def export(
-    action: Literal["sprites_preview", "sprites", "artifact", "fetch"],
+    action: Literal["files", "sprites_preview", "sprites", "artifact", "fetch"],
+    asset_ids: list[int] | None = None,
+    dir: Annotated[str | None, Field(description="files: a local folder")] = None,
+    format: Literal["original", "png", "jpg", "webp"] = "original",
+    max_px: Annotated[int | None, Field(ge=16, le=16384)] = None,
+    names: Annotated[list[str] | None, Field(description="files: a name per asset")] = None,
+    overwrite: bool = False,
     variant_set: int | None = None,
     profile: Annotated[dict[str, Any] | None, Field(description=(
-        "Sprite profile {mode: grid | atlas, columns, cell_width, cell_height, ...}; see "
+        "Sprite profile {mode: grid | atlas, columns, ...}; see "
         "docs/api.md#sprite-sheets-and-atlases."))] = None,
     artifact: int | None = None,
 ) -> CallToolResult:
-    """Sprite sheets and atlases from a variant set's final stage, published as artifacts;
-    read an artifact or fetch its bytes (up to 16 MB)."""
+    """files: save assets into a folder where you work (atomic; never replaces a file unless
+    overwrite); answers with paths, bytes and sizes. sprites: sheets from a variant set as
+    artifacts; artifact and fetch read one."""
+    if action == "files":
+        ids = core.need(asset_ids, "asset_ids", action)
+        folder = core.need(dir, "dir", action)
+        return _result(await asyncio.to_thread(
+            core.export_files, ids, folder, fmt=format, max_px=max_px, names=names,
+            overwrite=overwrite))
     if action != "fetch":
         return _result(await core.export(action, variant_set, artifact, profile))
     artifact_id = core.need(artifact, "artifact", action)

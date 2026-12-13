@@ -181,7 +181,7 @@ def test_a_tool_lists_a_prompt_it_cannot_take_and_refuses_a_count():
 def test_inpaint_needs_a_mask_and_sends_it():
     error = _refused({"operation": "inpaint", "target": 40}, text="remove the cup")
     assert (error.code, error.field) == ("missing_input", "intent.mask")
-    assert "region_mask" in error.suggestions[0]
+    assert "box" in error.suggestions[0] and "region_mask" in error.suggestions[1]
     compiled = _compile({"operation": "inpaint", "target": 40, "mask": 41},
                         text="remove the cup")
     assert compiled.jobs[0] == {"kind": "inpaint", "inputs": {"images": [40], "mask": 41},

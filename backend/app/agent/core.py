@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import HTTPException
@@ -17,13 +18,19 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..models import AssetRead, JobRead
-from ..problems import RequestError, close_suggestions
+from ..problems import RequestError, as_request_error, close_suggestions
 from ..redaction import redact
 from ..routers import assets, job_api
 from ..routers.job_api import DryRunResult, JobCreate, JobSubmission, JobWait
 
 _DATA_PREFIX = "data:image/"
 _TERMINAL = frozenset({"done", "error", "canceled"})
+IMPORT_MAX_PATHS = 50
+EXPORT_MAX_FILES = 100
+VIEW_MAX_ASSETS = 24
+VIEW_DEFAULT_PX = 768
+VIEW_MIN_PX = 128
+VIEW_MAX_PX = 2048
 FETCH_MAX_BYTES = 16 * 1024 * 1024
 MASK_MAX_BYTES = 16 * 1024 * 1024
 ARTIFACT_MAX_BYTES = 16 * 1024 * 1024
@@ -205,6 +212,10 @@ async def capabilities(kind: str | None = None, *, intent_schema: bool = False) 
         "operations": {row["operation"]: row["meaning"] for row in schema["operations"]},
         "roles": {row["role"]: row["meaning"] for row in schema["roles"]},
         "settings": schema["settings"],
+        "mask_shape": "intent.mask or run inputs.mask may be {box: [x0, y0, x1, y1]}, "
+                      "{ellipse: [...]} or {polygon: [[x, y], ...]} in fractions 0-1 of the "
+                      "target from its top-left, with feather and invert; it is stored as a "
+                      "mask asset.",
         "turn": "{parent_id, text, intent: {operation, target, mask, count, keep, references: "
                 "{role: [asset ids] | {reference_set, revision}}, prompt}, state: {references, "
                 "settings}, compile, dry_run, request_id}",
@@ -252,6 +263,55 @@ def _recipes() -> list[Any]:
 # ---- jobs ----------------------------------------------------------------------------------
 async def submit(body: JobCreate) -> JobSubmission | DryRunResult | job_api.PreparedPlan:
     return await job_api.create_job(body)
+
+
+def _shape_in(request: dict[str, Any]) -> Any:
+    from ..mask_shapes import MaskShape
+
+    inputs = request.get("inputs")
+    mask = inputs.get("mask") if isinstance(inputs, dict) else None
+    if not isinstance(mask, dict):
+        return None
+    return parse(MaskShape, mask, field="request.inputs.mask")
+
+
+async def run_shaped(request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None,
+                                                         DryRunResult | None]:
+    """A run request whose inputs.mask is a shape, drawn on inputs.images[0].
+
+    Returns the request with the stored mask's id in its place and the account
+    of the shape. A dry run draws the shape to check it and stores nothing: the
+    job is judged with the target standing in for the mask, which has its size.
+    """
+    from .. import mask_shapes
+
+    shape = _shape_in(request)
+    if shape is None:
+        return request, None, None
+    inputs = dict(request["inputs"])
+    images = inputs.get("images") or []
+    target = images[0] if isinstance(images, list) and images else None
+    if not isinstance(target, int) or isinstance(target, bool):
+        target = None
+    dry = bool(request.get("dry_run"))
+    if dry and ("recipe" in request or not request.get("kind")):
+        raise RequestError(400, "a mask shape is checked in a dry run only in the kind form",
+                           code="invalid_request", field="request.inputs.mask",
+                           suggestions=["Send {kind, params, inputs} with dry_run, or run "
+                                        "without dry_run."])
+    resolved = await asyncio.to_thread(
+        mask_shapes.resolve, shape, target, field="request.inputs.mask",
+        target_field="request.inputs.images", persist=not dry)
+    account = resolved.account
+    assert account is not None
+    if not dry:
+        inputs["mask"] = resolved.asset_id
+        return {**request, "inputs": inputs}, account, None
+    body = parse(JobCreate, {**request, "inputs": {**inputs, "mask": target}}, field="request")
+    checked = await job_api.create_job(body)
+    assert isinstance(checked, DryRunResult)
+    checked.params.pop("mask_path", None)
+    return request, account, checked
 
 
 async def wait(job_id: int, timeout: float) -> JobWait:
@@ -434,6 +494,83 @@ def _made(collection: int | str) -> int:
     return int(db.create_collection(collection).id or 0)
 
 
+async def _check_mask(data: bytes, source_asset_id: int | None, field: str) -> None:
+    from .. import db
+
+    if len(data) > MASK_MAX_BYTES:
+        raise RequestError(400, f"a mask is at most {MASK_MAX_BYTES >> 20} MB",
+                           code="invalid_mask", field=field)
+    try:
+        image = await asyncio.to_thread(assets.validate_image_bytes, data, "mask")
+    except HTTPException as exc:
+        raise RequestError(400, str(exc.detail), code="invalid_mask", field=field) from None
+    if source_asset_id is not None:
+        source = db.get_asset(source_asset_id)
+        if source is None or source.kind != "image":
+            raise RequestError(404, f"source asset {source_asset_id} is not a gallery image",
+                               code="not_found", field="source_asset_id")
+        if (image.width, image.height) != (source.width, source.height):
+            raise RequestError(
+                400, f"the mask is {image.width}x{image.height} but the source is "
+                     f"{source.width}x{source.height}; a mask must match its image",
+                code="invalid_mask", field=field,
+                suggestions=["Make the mask at the source image's size."])
+
+
+def _read_local(text: str, field: str) -> tuple[Path, bytes]:
+    from ..routers.common import MAX_UPLOAD_BYTES
+    from .files import local_path, regular_file
+
+    path = local_path(text, field)
+    regular_file(path, field, MAX_UPLOAD_BYTES)
+    try:
+        return path, path.read_bytes()
+    except OSError as error:
+        raise RequestError(400, f"{path} cannot be read ({error.strerror or 'refused'})",
+                           code="invalid_request", field=field) from None
+
+
+async def import_paths(paths: list[str], *, role: Literal["source", "mask"],
+                       source_asset_id: int | None, tags: list[str],
+                       collection: int | str | None) -> dict[str, Any]:
+    """Import image files from this machine, in order. Each takes the upload's
+    checks; a file that fails is listed with its reason and the rest are kept."""
+    from .. import db
+
+    if not 1 <= len(paths) <= IMPORT_MAX_PATHS:
+        raise RequestError(400, f"paths takes 1 to {IMPORT_MAX_PATHS} files",
+                           code="out_of_range", field="paths")
+    if role == "mask" and len(paths) != 1:
+        raise RequestError(400, "a mask is imported one file at a time", code="invalid_request",
+                           field="paths")
+    target = None if collection is None else _collection(collection, "collection")
+    imported: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    for index, text in enumerate(paths):
+        field = f"paths[{index}]"
+        try:
+            path, data = await asyncio.to_thread(_read_local, str(text), field)
+            if role == "mask":
+                await _check_mask(data, source_asset_id, field)
+            stored = await import_image(data, role=role, filename=path.name, tags=tags,
+                                        collection_id=target if isinstance(target, int)
+                                        else None)
+        except HTTPException as exc:
+            problem = as_request_error(exc)
+            failed.append({"index": index, "path": str(text), "code": problem.code,
+                           "detail": str(problem.detail)})
+            continue
+        imported.append({**asset_view(stored), "path": str(path)})
+    if not imported:
+        first = failed[0]
+        raise RequestError(400, f"no file was imported; paths[{first['index']}]: "
+                                f"{first['detail']}", code=first["code"],
+                           field=f"paths[{first['index']}]", state={"failed": failed})
+    if isinstance(target, str):
+        db.add_to_collection(_made(target), [int(a["id"]) for a in imported])
+    return _json({"assets": imported, "failed": failed})
+
+
 async def import_asset(data_url: str, *, role: Literal["source", "mask"],
                        source_asset_id: int | None, tags: list[str],
                        collection: int | str | None, filename: str) -> AssetRead:
@@ -443,25 +580,7 @@ async def import_asset(data_url: str, *, role: Literal["source", "mask"],
 
     data = decode_data_url(data_url, field="data_url")
     if role == "mask":
-        if len(data) > MASK_MAX_BYTES:
-            raise RequestError(400, f"a mask is at most {MASK_MAX_BYTES >> 20} MB",
-                               code="invalid_mask", field="data_url")
-        try:
-            image = await asyncio.to_thread(assets.validate_image_bytes, data, "mask")
-        except HTTPException as exc:
-            raise RequestError(400, str(exc.detail), code="invalid_mask",
-                               field="data_url") from None
-        if source_asset_id is not None:
-            source = db.get_asset(source_asset_id)
-            if source is None or source.kind != "image":
-                raise RequestError(404, f"source asset {source_asset_id} is not a gallery image",
-                                   code="not_found", field="source_asset_id")
-            if (image.width, image.height) != (source.width, source.height):
-                raise RequestError(
-                    400, f"the mask is {image.width}x{image.height} but the source is "
-                         f"{source.width}x{source.height}; a mask must match its image",
-                    code="invalid_mask", field="data_url",
-                    suggestions=["Make the mask at the source image's size."])
+        await _check_mask(data, source_asset_id, "data_url")
     target = None if collection is None else _collection(collection, "collection")
     stored = await import_image(data, role=role, filename=filename or f"{role}.png",
                                 tags=tags,
@@ -924,6 +1043,303 @@ async def export(action: str, set_id: int | None, artifact_id: int | None,
                 "embed_metadata"), client=client_tag.current()))
     except service.VariantSetError as error:
         raise _variant_error(error) from None
+
+
+def _snippet(asset: Any, limit: int = 100) -> str | None:
+    prompt = (asset.meta or {}).get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        return None
+    text = " ".join(prompt.split())
+    return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
+
+
+def render_view(asset_ids: list[int], max_px: int = VIEW_DEFAULT_PX
+                ) -> tuple[bytes, str, dict[str, Any]]:
+    """One image downsized, or a labelled contact sheet of several, to look at.
+    Returns (bytes, mime type, the map of cells to asset ids)."""
+    from PIL import Image
+
+    from .. import db
+    from .imaging import contact_sheet, fit, view_bytes
+
+    if not 1 <= len(asset_ids) <= VIEW_MAX_ASSETS:
+        raise RequestError(400, f"asset_ids takes 1 to {VIEW_MAX_ASSETS} assets",
+                           code="out_of_range", field="asset_ids")
+    if not VIEW_MIN_PX <= max_px <= VIEW_MAX_PX:
+        raise RequestError(400, f"max_px is {VIEW_MIN_PX} to {VIEW_MAX_PX}",
+                           code="out_of_range", field="max_px")
+    rows = {int(a.id): a for a in db.get_assets(asset_ids) if a.id is not None}
+    pictures: list[Any] = []
+    for index, asset_id in enumerate(asset_ids):
+        row = rows.get(asset_id)
+        field = f"asset_ids[{index}]"
+        if row is None:
+            raise RequestError(404, f"asset {asset_id} does not exist or is in the trash",
+                               code="not_found", field=field)
+        if row.kind != "image":
+            raise RequestError(400, f"asset {asset_id} is a {row.kind}; only images are shown",
+                               code="invalid_request", field=field,
+                               suggestions=["Fetch a video from its file_url."])
+        try:
+            with Image.open(row.path) as opened:
+                opened.load()
+                pictures.append(opened.copy())
+        except OSError:
+            raise RequestError(409, f"asset {asset_id}'s file is missing or unreadable",
+                               code="conflict", field=field) from None
+    cells: list[dict[str, Any]] = []
+    if len(pictures) == 1:
+        shown = fit(pictures[0], max_px)
+        boxes = [(0, 0, shown.width, shown.height)]
+    else:
+        shown, boxes = contact_sheet(pictures, [str(i) for i in asset_ids], max_px)
+    for index, (asset_id, (x, y, w, h)) in enumerate(zip(asset_ids, boxes, strict=True)):
+        row = rows[asset_id]
+        cell: dict[str, Any] = {"cell": index, "asset_id": asset_id, "box": [x, y, w, h],
+                                "width": row.width, "height": row.height}
+        if snippet := _snippet(row):
+            cell["prompt"] = snippet
+        cells.append(cell)
+    data, mime = view_bytes(shown)
+    return data, mime, {"view": "image" if len(pictures) == 1 else "sheet",
+                        "width": shown.width, "height": shown.height, "mime_type": mime,
+                        "bytes": len(data), "cells": cells}
+
+
+class Resize(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_px: int | None = Field(default=None, ge=16, le=8192)
+    width: int | None = Field(default=None, ge=16, le=8192)
+    height: int | None = Field(default=None, ge=16, le=8192)
+
+
+def _resized(resize: Resize | None, size: tuple[int, int]) -> tuple[int, int] | None:
+    if resize is None:
+        return None
+    width, height = size
+    if resize.max_px is not None:
+        if resize.width is not None or resize.height is not None:
+            raise RequestError(400, "resize takes max_px, or width and height, not both",
+                               code="invalid_request", field="resize")
+        scale = resize.max_px / max(width, height)
+        return max(1, round(width * scale)), max(1, round(height * scale))
+    if resize.width is not None and resize.height is not None:
+        return resize.width, resize.height
+    if resize.width is not None:
+        return resize.width, max(1, round(height * resize.width / width))
+    if resize.height is not None:
+        return max(1, round(width * resize.height / height)), resize.height
+    raise RequestError(400, "resize needs max_px, or width and/or height",
+                       code="missing_input", field="resize")
+
+
+def transform_asset(asset_id: int, *, crop: list[float] | None, resize: dict[str, Any] | None,
+                    rotate: int, flip: str | None) -> dict[str, Any]:
+    """A new gallery image cut from `asset_id`: crop, then rotate clockwise and flip, then
+    resize. The source is recorded as its lineage and is never changed."""
+    from PIL import Image
+
+    from .. import db
+    from ..models import AssetKind
+    from ..routers.common import derivative_meta
+    from ..utils.io import save_image
+    from .imaging import crop_box, transform
+
+    source = db.get_asset(asset_id)
+    if source is None:
+        raise RequestError(404, f"asset {asset_id} does not exist or is in the trash",
+                           code="not_found", field="asset_id")
+    if source.kind != "image":
+        raise RequestError(400, f"asset {asset_id} is a {source.kind}; only images are "
+                                "transformed", code="invalid_request", field="asset_id")
+    if rotate not in (0, 90, 180, 270):
+        raise RequestError(400, "rotate is 0, 90, 180 or 270", code="invalid_option",
+                           field="rotate", valid_options=[0, 90, 180, 270])
+    sizing = parse(Resize, resize, field="resize") if resize is not None else None
+    try:
+        with Image.open(source.path) as opened:
+            opened.load()
+            image = opened.copy()
+    except OSError:
+        raise RequestError(409, f"asset {asset_id}'s file is missing or unreadable",
+                           code="conflict", field="asset_id") from None
+    box = None
+    if crop is not None:
+        if len(crop) != 4:
+            raise RequestError(400, "crop is [x0, y0, x1, y1]", code="invalid_request",
+                               field="crop")
+        if any(not 0.0 <= v <= 1.0 for v in crop):
+            raise RequestError(400, f"crop is in fractions from 0 to 1; got {crop}",
+                               code="out_of_range", field="crop")
+        box = crop_box(crop, image.size)
+        if box[2] <= box[0] or box[3] <= box[1]:
+            raise RequestError(400, f"crop {crop} leaves no pixels of a "
+                                    f"{image.width}x{image.height} image",
+                               code="invalid_request", field="crop",
+                               suggestions=["Give x0 < x1 and y0 < y1."])
+        if box == (0, 0, image.width, image.height):
+            box = None
+    cut = (box[2] - box[0], box[3] - box[1]) if box is not None else image.size
+    turned = (cut[1], cut[0]) if rotate in (90, 270) else cut
+    size = _resized(sizing, turned)
+    if box is None and not rotate and flip is None and size in (None, turned):
+        raise RequestError(400, "nothing to change: the result would be the same image",
+                           code="invalid_request", field="asset_id",
+                           suggestions=["Send crop, resize, rotate or flip."])
+    out = transform(image, box=box, rotate=rotate, flip=flip, size=size)
+    details: dict[str, Any] = {"source_asset_id": asset_id, "rotate": rotate}
+    if box is not None:
+        details["crop"] = list(box)
+    if flip is not None:
+        details["flip"] = flip
+    if size is not None:
+        details["resize"] = list(size)
+    meta = derivative_meta(source.meta, operations="transform", input_size=image.size,
+                           output_size=out.size, details=details)
+    generator = "mask" if source.generator == "mask" else "transform"
+    if generator == "mask":
+        meta["mask"] = {"source": "transform", "source_asset_id": asset_id}
+    saved = save_image(out, generator, meta=meta, kind=generator)
+    row = db.add_asset(AssetKind.image.value, saved.path, thumb=saved.thumb,
+                       width=saved.width, height=saved.height, generator=generator,
+                       meta=meta, content_hash=saved.content_hash, size_bytes=saved.size_bytes,
+                       mime_type="image/png")
+    assert row.id is not None
+    return _json({"asset": asset_view(AssetRead.of(row)), "source_asset_id": asset_id,
+                  "applied": details})
+
+
+def slug(text: str, words: int = 6) -> str:
+    import re
+
+    parts = re.findall(r"[a-z0-9]+", text.lower())[:words]
+    return "-".join(parts)[:48].strip("-")
+
+
+def _default_name(asset: Any) -> str:
+    prompt = (asset.meta or {}).get("prompt")
+    tail = slug(prompt) if isinstance(prompt, str) else ""
+    return f"asset-{asset.id}-{tail}" if tail else f"asset-{asset.id}"
+
+
+def _file_name(given: str | None, asset: Any, suffix: str, index: int) -> str:
+    from .imaging import format_of_suffix
+
+    field = f"names[{index}]"
+    if given is None:
+        return _default_name(asset) + suffix
+    name = given.strip()
+    if (not name or name in (".", "..") or "/" in name or "\\" in name or "\x00" in name
+            or name.startswith(".")):
+        raise RequestError(400, f"{field} must be a bare file name, without folders",
+                           code="invalid_request", field=field)
+    stem, dot, ext = name.rpartition(".")
+    given_suffix = f".{ext.lower()}" if dot else ""
+    if given_suffix == suffix:
+        return name
+    named = format_of_suffix(given_suffix) if given_suffix else None
+    if named is None:
+        return name + suffix
+    if named == format_of_suffix(suffix):
+        return name
+    raise RequestError(400, f"{field} ends in .{ext} but the file is {suffix[1:]}",
+                       code="invalid_request", field=field,
+                       suggestions=[f"Name it {stem}{suffix}, or leave the extension out."])
+
+
+def _export_one(asset: Any, fmt: str, max_px: int | None, *, generation: bool,
+                provenance: bool) -> tuple[bytes, str, int, int]:
+    """(bytes, file suffix, width, height) of one asset as it is to be written."""
+    from PIL import Image
+
+    from .imaging import FORMATS, carries_generation, encode, fit, format_of_suffix
+    from .imaging import generation_text as text_of
+
+    source = Path(asset.path)
+    if not source.is_file():
+        raise RequestError(409, f"asset {asset.id}'s file is missing", code="conflict",
+                           field="asset_ids")
+    own = format_of_suffix(source.suffix)
+    if asset.kind != "image" or own is None:
+        if fmt != "original" or max_px is not None:
+            raise RequestError(400, f"asset {asset.id} is a {asset.kind}; it is written only "
+                                    "as it is, with format original and no max_px",
+                               code="invalid_request", field="format")
+        return source.read_bytes(), source.suffix.lower(), int(asset.width or 0), \
+            int(asset.height or 0)
+    with Image.open(source) as opened:
+        opened.load()
+        info = text_of(opened)
+        image = opened.copy()
+    keep_bytes = (fmt == "original" and max_px is None
+                  and (generation or not carries_generation(info)))
+    if keep_bytes:
+        return source.read_bytes(), FORMATS[own][1], image.width, image.height
+    chosen = own if fmt == "original" else fmt
+    shown = fit(image, max_px)
+    data = encode(shown, chosen, info, generation=generation, provenance=provenance)
+    return data, FORMATS[chosen][1], shown.width, shown.height
+
+
+def export_files(asset_ids: list[int], folder: str, *, fmt: str, max_px: int | None,
+                 names: list[str] | None, overwrite: bool) -> dict[str, Any]:
+    """Write gallery assets into a folder on this machine. Every name is judged
+    before anything is written; each file lands whole or not at all."""
+    from .. import db
+    from ..config import settings
+    from .files import exists, local_path, write_new
+
+    if not 1 <= len(asset_ids) <= EXPORT_MAX_FILES:
+        raise RequestError(400, f"asset_ids takes 1 to {EXPORT_MAX_FILES} assets",
+                           code="out_of_range", field="asset_ids")
+    if names is not None and len(names) != len(asset_ids):
+        raise RequestError(400, f"names has {len(names)} entries for {len(asset_ids)} assets",
+                           code="invalid_request", field="names")
+    if fmt not in ("original", "png", "jpg", "webp"):
+        raise RequestError(400, f"format {fmt!r} is not png, jpg, webp or original",
+                           code="invalid_option", field="format",
+                           valid_options=["original", "png", "jpg", "webp"])
+    target = local_path(folder, "dir")
+    app_output = settings.output_path
+    if target == app_output or app_output in target.parents:
+        raise RequestError(400, "dir is inside the app's own output folder",
+                           code="invalid_request", field="dir",
+                           suggestions=["Choose a folder in the project you are working on."])
+    if target.exists() and not target.is_dir():
+        raise RequestError(400, f"{target} exists and is not a folder", code="invalid_request",
+                           field="dir")
+    rows = {int(a.id): a for a in db.get_assets(asset_ids) if a.id is not None}
+    if missing := [i for i in asset_ids if i not in rows]:
+        raise RequestError(404, f"asset {missing[0]} does not exist or is in the trash",
+                           code="not_found", field="asset_ids")
+    generation = settings.effective_bool("embed_metadata")
+    provenance = settings.effective_bool("embed_provenance")
+    planned: list[tuple[int, bytes, str, int, int]] = []
+    seen: set[str] = set()
+    for index, asset_id in enumerate(asset_ids):
+        data, suffix, width, height = _export_one(rows[asset_id], fmt, max_px,
+                                                  generation=generation, provenance=provenance)
+        name = _file_name(names[index] if names is not None else None, rows[asset_id], suffix,
+                          index)
+        if name in seen:
+            raise RequestError(400, f"two files would be named {name}", code="invalid_request",
+                               field="names" if names is not None else "asset_ids")
+        seen.add(name)
+        if not overwrite and (target / name).exists():
+            raise exists(target / name)
+        planned.append((asset_id, data, name, width, height))
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise RequestError(400, f"{target} cannot be created ({error.strerror or 'refused'})",
+                           code="invalid_request", field="dir") from None
+    written: list[dict[str, Any]] = []
+    for asset_id, data, name, width, height in planned:
+        path = write_new(target, name, data, overwrite=overwrite)
+        written.append({"asset_id": asset_id, "path": str(path), "bytes": len(data),
+                        "width": width, "height": height})
+    return {"dir": str(target), "files": written}
 
 
 def artifact_bytes(artifact_id: int) -> tuple[bytes, dict[str, Any]]:
