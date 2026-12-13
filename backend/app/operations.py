@@ -13,7 +13,7 @@ by dotted path and imported on first use.
 from __future__ import annotations
 
 import importlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -73,6 +73,7 @@ class Executor:
     gridable: bool = False
     composite: bool = False
     set_note: str = ""
+    host_refusal: str = ""
 
     @property
     def variant_lane(self) -> str:
@@ -100,6 +101,11 @@ class Executor:
     @property
     def single_input(self) -> bool:
         return self.category == "image" and self.inputs.max_images == 1
+
+    @property
+    def host_runnable(self) -> bool:
+        """A local kind a connected session host may run with `device: "remote"`."""
+        return self.backend == "local" and not self.host_refusal
 
 
 EXECUTORS: tuple[Executor, ...] = (
@@ -162,7 +168,10 @@ EXECUTORS: tuple[Executor, ...] = (
              "routers.tools:_extend_handler", Inputs(1, 1, image_kind="video"),
              composite=True),
     Executor("adapter_train", "adapter_train", "local", "training", "adapter",
-             "training.job:run_training"),
+             "training.job:run_training",
+             host_refusal="Training keeps its run state in this install's trainingrun table "
+                          "and its files under TRAINING_DIR, so it runs only on this "
+                          "machine's GPU."),
 )
 
 _BY_KIND: dict[str, Executor] = {e.kind: e for e in EXECUTORS}
@@ -188,6 +197,30 @@ def executor_for(operation: str, backend: str) -> Executor | None:
     """The generator that runs `operation` on `backend`, if one exists."""
     return next((e for e in EXECUTORS if e.generates
                  and e.operation == operation and e.backend == backend), None)
+
+
+def device(kind: str, params: Mapping[str, Any] | None = None) -> Backend:
+    """Where a job runs, which is also its queue lane.
+
+    `params["device"]` chooses for a kind whose executor runs locally; absent,
+    or on a kind only the Remote GPU worker runs, the executor's backend
+    answers, so every job stored before the key existed replays as it did.
+    An unknown kind keeps the remote lane.
+    """
+    row = _BY_KIND.get(kind)
+    if row is None:
+        return "remote"
+    asked = (params or {}).get("device")
+    if row.backend == "local" and asked == "remote":
+        return "remote"
+    return row.backend
+
+
+def on_host(kind: str, params: Mapping[str, Any] | None = None) -> bool:
+    """A local kind sent to a session host: the remote lane runs it through
+    `remote.client` instead of its handler."""
+    row = _BY_KIND.get(kind)
+    return row is not None and row.backend == "local" and device(kind, params) == "remote"
 
 
 def handler(kind: str) -> Callable[..., Any] | None:

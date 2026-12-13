@@ -20,7 +20,7 @@ import inspect
 import re
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from . import db, errors, log, notify, operations, wsframe
@@ -97,6 +97,7 @@ class ProgressHub:
     def __init__(self) -> None:
         self._subs: set[asyncio.Queue] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._watched: set[int] = set()
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -111,8 +112,20 @@ class ProgressHub:
 
     @property
     def has_subscribers(self) -> bool:
-        """Whether producing a live-only payload can benefit any client."""
-        return bool(self._subs)
+        """Whether producing a live-only payload can benefit any client: a
+        connected browser, or a session host's client polling a job."""
+        return bool(self._subs or self._watched)
+
+    def watch(self, job_id: int) -> None:
+        """Keep `job_id`'s latest preview for a client that polls for it."""
+        self._watched.add(job_id)
+
+    def unwatch(self, job_id: int) -> None:
+        self._watched.discard(job_id)
+        _LATEST_PREVIEW.pop(job_id, None)
+
+    def watched(self, job_id: int) -> bool:
+        return job_id in self._watched
 
     @staticmethod
     def _droppable(event: dict[str, Any]) -> bool:
@@ -175,7 +188,13 @@ class ProgressHub:
         self.emit({"__binary__": frame})
 
 
+_LATEST_PREVIEW: dict[int, tuple[int, bytes]] = {}
 hub = ProgressHub()
+
+
+def latest_preview(job_id: int) -> tuple[int, bytes] | None:
+    """(sequence number, JPEG bytes) of a watched job's newest preview."""
+    return _LATEST_PREVIEW.get(job_id)
 
 _PROGRESS_NUMBER = re.compile(r"\d+(?:\.\d+)?(?:/\d+)?")
 
@@ -265,15 +284,17 @@ def _resident_for_lane(lane: str) -> tuple[str, ...]:
 
             return resident_models()
         from .generators import variants
+        from .remote import client
         from .remote_gpu_client import last_health
 
         variant = (last_health() or {}).get("image_variant")
-        return (variants.resolve(variant, lane="colab"),) if variant else ()
+        worker = (variants.resolve(variant, lane="colab"),) if variant else ()
+        return worker + client.resident_models()
     except Exception:  # noqa: BLE001 — scheduling must not fail because a probe did
         return ()
 
 
-def _affinity_pick(ordered: list[Job]) -> int:
+def _affinity_pick(ordered: list[Job], lane: str | None = None) -> int:
     """Choose from `ordered` (already priority DESC, id ASC) the job to run next.
 
     Returns the head unless a *same-priority* job within AFFINITY_WINDOW needs
@@ -295,7 +316,7 @@ def _affinity_pick(ordered: list[Job]) -> int:
     """
     head_job = ordered[0]
     head = int(head_job.id or 0)
-    resident = _resident_for_lane(lane_for(head_job.kind))
+    resident = _resident_for_lane(lane or lane_of(head_job))
     if not resident:
         return head  # nothing loaded: no swap to avoid
     if head_job.model_key is None or head_job.model_key in resident:
@@ -399,7 +420,7 @@ class JobQueue:
                 _CANCELLED.discard(jid)
         if not ordered:
             return None
-        return _affinity_pick(ordered)
+        return _affinity_pick(ordered, self.name)
 
     def next_pick(self) -> dict[str, Any] | None:
         """What this lane runs next, and why it is not the head. Never blocking.
@@ -421,7 +442,7 @@ class JobQueue:
             return None
         if not ordered:
             return None
-        picked = _affinity_pick(ordered)
+        picked = _affinity_pick(ordered, self.name)
         head = int(ordered[0].id or 0)
         return {"job_id": picked,
                 "reason": "model already loaded" if picked != head else None}
@@ -481,6 +502,7 @@ class JobQueue:
         if not db.mark_running(job_id):
             _CANCELLED.discard(job_id)
             _SKIPPED.discard(job_id)
+            hub.unwatch(job_id)
             return False
         self._current = job_id
         self._inflight.add(job_id)
@@ -519,6 +541,9 @@ class JobQueue:
                 hub.emit({"type": "job", "id": job_id, "kind": kind,
                           "status": JobStatus.running.value,
                           "progress": frac, "message": message})
+            if preview and hub.watched(job_id):
+                seq = _LATEST_PREVIEW.get(job_id, (0, b""))[0] + 1
+                _LATEST_PREVIEW[job_id] = (seq, preview)
             if preview:
                 # Sent as raw bytes on the same socket rather than base64 inside
                 # the event above: a preview is several KB, arrives many times
@@ -534,6 +559,8 @@ class JobQueue:
         # Wrapped so the handler's reads are recorded. A control that is declared,
         # rendered and never read is invisible otherwise — see app/params.py.
         params: dict[str, Any] = TrackedParams(job.params if job else {})
+        if job is not None and operations.on_host(kind, job.params):
+            handler = _host_handler(kind)
 
         def terminal_result() -> dict[str, Any]:
             """Recover outputs committed before an exceptional terminal state."""
@@ -630,6 +657,7 @@ class JobQueue:
         finally:
             _CANCELLED.discard(job_id)
             _SKIPPED.discard(job_id)
+            hub.unwatch(job_id)
             self._inflight.discard(job_id)
             if self._current == job_id:
                 self._current = None
@@ -649,10 +677,24 @@ class JobQueue:
 # ---- the two lanes --------------------------------------------------------
 LANES: dict[str, JobQueue] = {"local": JobQueue("local"), "remote": JobQueue("remote")}
 
-def lane_for(kind: str) -> str:
-    """A kind's executor backend; an unknown kind keeps the remote lane."""
-    row = operations.find(kind)
-    return row.backend if row is not None else "remote"
+def lane_for(kind: str, params: Mapping[str, Any] | None = None) -> str:
+    """The device a job runs on (`operations.device`); without params, the kind's
+    executor backend. An unknown kind keeps the remote lane."""
+    return operations.device(kind, params)
+
+
+def lane_of(job: Job) -> str:
+    return lane_for(job.kind, job.params)
+
+
+def _host_handler(kind: str) -> Handler:
+    """A local kind sent to the connected session host instead of its handler."""
+    def run(job_id: int, params: dict[str, Any], cb: ProgressCb) -> dict[str, Any]:
+        from .remote import client
+
+        return client.run(job_id, kind, params, cb)
+
+    return run
 
 
 def release_device(job_id: int) -> None:
@@ -684,7 +726,7 @@ async def resume_queued() -> int:
     for job in db.queued_jobs_for_lane():
         if job.id is None:
             continue
-        lane = LANES[lane_for(job.kind)]
+        lane = LANES[lane_of(job)]
         if job.id in lane._pending:
             continue
         handler = operations.handler(job.kind)
@@ -698,12 +740,13 @@ async def resume_queued() -> int:
 
 
 async def submit(kind: str, job_id: int, handler: Handler) -> None:
-    await LANES[lane_for(kind)].submit(job_id, handler, kind)
+    job = db.get_job(job_id)
+    await LANES[lane_for(kind, job.params if job else None)].submit(job_id, handler, kind)
 
 
-def wake(kind: str) -> None:
+def wake(kind: str, params: Mapping[str, Any] | None = None) -> None:
     """Nudge the lane after a reorder so it re-reads DB order."""
-    LANES[lane_for(kind)]._wake.set()
+    LANES[lane_for(kind, params)]._wake.set()
 
 
 def next_picks() -> dict[str, dict[str, Any]]:
@@ -728,10 +771,11 @@ def cancel(job_id: int) -> bool:
     job = db.get_job(job_id)
     if job and db.set_job_status(job_id, JobStatus.canceled, message="canceled"):
         _CANCELLED.add(job_id)
+        hub.unwatch(job_id)
         hub.emit({"type": "job", "id": job_id, "status": JobStatus.canceled.value})
         # Nudge the lane so it drops the now-canceled entry from _pending and
         # _CANCELLED promptly instead of leaking until the next submit.
-        wake(job.kind)
+        wake(job.kind, job.params)
         # A queued job never reaches the lane's own terminal notification.
         _notify_terminal(job_id)
         return True

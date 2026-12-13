@@ -6,7 +6,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
-from .. import db, operations, queue
+from .. import db, queue
 from ..models import JobRead, JobStatus
 from ..queue import cancel as cancel_job
 from ..queue import hub
@@ -30,14 +30,13 @@ async def queue_eta() -> dict:
     reload is a promise that will be broken.
     """
     from .. import eta
-    from ..queue import LANES
+    from ..queue import LANES, lane_of
 
     resident = _resident_models()
     out: dict[str, dict] = {}
     for lane in LANES:
-        kinds = _lane_kinds(lane)
         jobs = [j for j in db.list_jobs(limit=200)
-                if j.kind in kinds
+                if lane_of(j) == lane
                 and j.status in (JobStatus.queued.value, JobStatus.running.value)]
         jobs.sort(key=lambda j: (j.status != JobStatus.running.value,
                                  -(j.priority or 0), j.id or 0))
@@ -128,7 +127,7 @@ async def run_next(job_id: int) -> dict:
     if job.status != JobStatus.queued.value:
         raise HTTPException(status_code=409, detail="job is no longer queued")
     db.update_job(job_id, priority=db.max_queued_priority() + 1)
-    queue.wake(job.kind)
+    queue.wake(job.kind, job.params)
     return {"ok": True, "changed": True, "id": job_id}
 
 
@@ -144,9 +143,8 @@ async def move(job_id: int, req: MoveReq) -> dict:
         raise HTTPException(status_code=404, detail="job not found")
     if job.status != JobStatus.queued.value:
         raise HTTPException(status_code=409, detail="job is no longer queued")
-    lane = queue.lane_for(job.kind)
-    kinds = _lane_kinds(lane)
-    ordered = db.queued_jobs_for_lane(kinds)
+    lane = queue.lane_of(job)
+    ordered = [j for j in db.queued_jobs_for_lane() if queue.lane_of(j) == lane]
     idx = next((i for i, j in enumerate(ordered) if j.id == job_id), None)
     if idx is None:
         raise HTTPException(status_code=409, detail="job left the queue")
@@ -160,12 +158,9 @@ async def move(job_id: int, req: MoveReq) -> dict:
     for pos, j in enumerate(order):
         assert j.id is not None
         db.update_job(j.id, priority=n - pos)
-    queue.wake(job.kind)
+    queue.wake(job.kind, job.params)
     return {"ok": True, "changed": True, "id": job_id}
 
-
-def _lane_kinds(lane: str) -> set[str]:
-    return set(operations.kinds(lambda e: e.backend == lane))
 
 
 @router.post("/jobs/{job_id}/rerun")
