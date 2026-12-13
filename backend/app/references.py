@@ -444,9 +444,16 @@ def role_entries(set_id: int, revision: int | None, role: str) -> dict[str, Any]
     """What the resolver binds for one role: the pinned revision and its entries.
 
     Archived sets still resolve when named by a preset: archiving hides a set
-    from pickers, it does not break a setup that already uses it.
+    from pickers, it does not break a setup that already uses it. A profile
+    kind fills only its own role: a character set is bound to ``identity``, an
+    outfit set to ``outfit``, and so on. A generic set fills any role it holds.
     """
     found = get(set_id, revision)
+    kind = found["kind"]
+    if kind != "generic" and REQUIRED_ROLE[kind] != role:
+        raise RequestError(400, f"reference set {set_id} ('{found['name']}') is a {kind} set and "
+                                f"fills the {REQUIRED_ROLE[kind]!r} role, not {role!r}",
+                           code="role_mismatch", field=f"inputs.reference_sets.{role}")
     roles = {r["role"]: r for r in found["definition"]["roles"]}
     if role not in roles:
         raise RequestError(400, f"reference set {set_id} ('{found['name']}') has no "
@@ -454,4 +461,5 @@ def role_entries(set_id: int, revision: int | None, role: str) -> dict[str, Any]
                            field=f"inputs.reference_sets.{role}", valid_options=list(roles))
     return {"id": found["id"], "name": found["name"], "revision": found["revision"],
             "digest": found["digest"], "notes": found["definition"].get("notes", ""),
+            "kind": kind, "prompt": (found["definition"].get("profile") or {}).get("prompt", ""),
             "entries": roles[role]["entries"]}

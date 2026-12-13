@@ -233,6 +233,69 @@ def score(set_id: int, asset_ids: Sequence[int],
     return {**_head(found), "usable": len(usable), "scores": rows}
 
 
+def judge(image: Image.Image, ref: dict[str, Any], *, source: Image.Image | None = None,
+          minimum: float | None = None) -> dict[str, Any]:
+    """An output's `identity` record against the identity it was asked to keep.
+
+    `ref` is a job's ``identity_ref``: a character set at a revision, scored
+    against the set's references, or raw asset ids, compared with the first
+    (`source`). `minimum`, when given, replaces the set's or general bound.
+    A check that cannot run returns a `status` saying why instead of a score.
+    """
+    if ref.get("reference_set") is not None:
+        set_id, revision = int(ref["reference_set"]), ref.get("revision")
+        binding: dict[str, Any] = {"reference_set": set_id, "revision": revision}
+        try:
+            row = score_image(set_id, revision, image)
+        except RequestError as error:
+            status = {"identity_unavailable": "unavailable",
+                      "no_usable_references": "no_usable_references"}.get(error.code, "error")
+            return {**binding, "status": status, "detail": str(error.detail)}
+        except Exception as error:  # noqa: BLE001 - a failed check never fails the output
+            return {**binding, "status": "error", "detail": str(error)}
+        bound = row["threshold"]
+        value, origin = ((float(minimum), "request") if minimum is not None
+                         else (float(bound["value"]), str(bound["source"])))
+        binding["revision"] = row["revision"]
+        if row["similarity"] is None:
+            return {**binding, "status": row["status"], "threshold": value,
+                    "threshold_source": origin}
+        similarity = float(row["similarity"])
+        return {**binding, "similarity": round(similarity, 4), "threshold": value,
+                "threshold_source": origin, "passes": similarity + 1e-9 >= value,
+                "near_copy": row.get("near_copy")}
+    ids = [int(i) for i in ref.get("asset_ids") or []]
+    first: dict[str, Any] = {"asset_id": ids[0]} if ids else {}
+    value, origin = ((float(minimum), "request") if minimum is not None
+                     else (identity.SAME_PERSON_MIN, "general"))
+    if source is None:
+        return {**first, "status": "unreadable",
+                "detail": "the identity reference could not be read"}
+    try:
+        compared = identity.compare(identity.as_rgb(source), identity.as_rgb(image))
+    except RuntimeError as error:
+        return {**first, "status": "unavailable", "detail": str(error)}
+    except Exception as error:  # noqa: BLE001 - a failed check never fails the output
+        return {**first, "status": "error", "detail": str(error)}
+    if compared is None:
+        return {**first, "status": "no_face", "threshold": value, "threshold_source": origin,
+                "detail": "no usable face in the identity reference or the output"}
+    return {**first, "similarity": round(compared, 4), "threshold": value,
+            "threshold_source": origin, "passes": compared + 1e-9 >= value}
+
+
+def identity_warning(record: dict[str, Any]) -> str | None:
+    """The job warning an `identity` record calls for, if any."""
+    if record.get("passes") is True:
+        return None
+    if record.get("passes") is False:
+        return (f"Identity check: similarity {record['similarity']:.2f} is below "
+                f"{record['threshold']:.2f} ({record['threshold_source']}); this output may "
+                "not show the same person.")
+    reason = record.get("detail") or str(record.get("status", "")).replace("_", " ")
+    return f"Identity was not checked: {reason}."
+
+
 def score_image(set_id: int, revision: int | None, image: Image.Image) -> dict[str, Any]:
     """One image (not necessarily an asset) against a character, uncached."""
     found = character(set_id, revision)
