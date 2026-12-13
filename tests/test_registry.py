@@ -356,7 +356,7 @@ def test_controlnet_entry_appears_only_when_enabled(monkeypatch):
 
 def test_mediapipe_stays_below_the_solutions_removal():
     """mediapipe dropped the legacy `mp.solutions` API between 0.10.21 and
-    0.10.30. That silently breaks TWO features: the auto-detailer's face/hand
+    0.10.30. That silently breaks TWO features: the auto-detailer's hand
     detection, and controlnet_aux — which imports mediapipe.solutions at package
     scope, so ControlNet depth/pose stops being importable at all.
 
@@ -776,3 +776,33 @@ def test_grid_sweepability_is_emitted_from_one_backend_vocabulary():
             elif control["name"] in GRID_SWEEPABLE:
                 raise AssertionError(f"{control['name']} lost its sweepable marker")
     assert {"seed", "steps", "guidance", "aspect", "model_variant"} <= seen
+
+
+def test_a_control_detector_that_cannot_pin_its_weights_is_refused(monkeypatch):
+    """controlnet_aux 0.0.10's from_pretrained takes no `revision`, so the
+    reviewed Annotators revision could never be passed: depth and pose died of
+    a TypeError. They must refuse by name instead, and load when it can pin."""
+    import sys
+    import types
+
+    import pytest
+
+    from backend.app.generators.control_pre import detector_class
+    from backend.app.generators.postprocess import ToolUnavailable
+
+    class Unpinned:
+        @classmethod
+        def from_pretrained(cls, pretrained_model_or_path, cache_dir=None):
+            raise AssertionError("loaded unpinned")
+
+    class Pinned(Unpinned):
+        @classmethod
+        def from_pretrained(cls, pretrained_model_or_path, cache_dir=None, revision=None):
+            return cls()
+
+    fake = types.ModuleType("controlnet_aux")
+    fake.MidasDetector, fake.OpenposeDetector = Unpinned, Pinned
+    monkeypatch.setitem(sys.modules, "controlnet_aux", fake)
+    with pytest.raises(ToolUnavailable, match=r"depth preprocessing is unavailable.*revision"):
+        detector_class("depth")
+    assert detector_class("pose") is Pinned

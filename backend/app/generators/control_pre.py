@@ -1,11 +1,12 @@
 """Control-image preprocessors for the local ControlNet generator.
 
-canny uses cv2 (already present via mediapipe); depth/pose need the optional
+canny uses cv2 (installed with the optional processors); depth/pose need the optional
 [control] extra (controlnet_aux). mode="none" passes the input through — for
 users who bring a ready-made control map.
 """
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 from PIL import Image
@@ -67,15 +68,19 @@ def _canny(img: Image.Image) -> Image.Image:
         import cv2
         import numpy as np
     except Exception as e:
-        raise ToolUnavailable("canny needs opencv (installed with the 'detailer' extra)") from e
+        raise ToolUnavailable("canny needs OpenCV. Re-run `make setup` to install "
+                              "project-local optional processors.") from e
     arr = cv2.Canny(np.asarray(img), 100, 200)
     return Image.fromarray(arr).convert("RGB")
 
 
+ANNOTATORS = "lllyasviel/Annotators"
 _AUX: dict[str, Any] = {"depth": None, "pose": None}
 
 
-def _aux(img: Image.Image, mode: str) -> Image.Image:
+def detector_class(mode: str) -> Any:
+    """The controlnet_aux detector for depth or pose, refused when it cannot be
+    loaded at the reviewed Annotators revision."""
     try:
         # Probe the exact classes used below — probing a different class would
         # pass on a controlnet_aux version that then fails at load time.
@@ -85,10 +90,20 @@ def _aux(img: Image.Image, mode: str) -> Image.Image:
             f"{mode} preprocessing needs the 'control' extra (controlnet_aux). "
             "Re-run `make setup` to install project-local optional processors."
         ) from e
+    cls = MidasDetector if mode == "depth" else OpenposeDetector
+    if "revision" not in inspect.signature(cls.from_pretrained).parameters:
+        raise ToolUnavailable(
+            f"{mode} preprocessing is unavailable: the installed controlnet_aux "
+            f"{cls.__name__}.from_pretrained cannot pin a revision, and its weights "
+            f"({ANNOTATORS}) are only loaded at the reviewed one."
+        )
+    return cls
+
+
+def _aux(img: Image.Image, mode: str) -> Image.Image:
     if _AUX[mode] is None:
-        cls = MidasDetector if mode == "depth" else OpenposeDetector
-        _AUX[mode] = cls.from_pretrained(
-            "lllyasviel/Annotators", cache_dir=str(settings.hf_hub_path),
-            revision=revision_for("lllyasviel/Annotators"),
+        _AUX[mode] = detector_class(mode).from_pretrained(
+            ANNOTATORS, cache_dir=str(settings.hf_hub_path),
+            revision=revision_for(ANNOTATORS),
         )
     return _AUX[mode](img).convert("RGB")

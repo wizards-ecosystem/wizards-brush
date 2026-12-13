@@ -58,8 +58,10 @@ dependencies = [
     "safetensors>=0.6",
     "sentencepiece>=0.2",
     # 5.29.6 fixes PYSEC-2026-1805. MediaPipe's legacy wheel declares
-    # protobuf<5 even though its solutions/controlnet_aux paths pass our smoke
-    # test on 5.29.6; the matching uv override below documents that exception.
+    # protobuf<5, and it is right for some graphs: under protobuf 5's upb
+    # backend its face detector cannot parse its own graph (faces now use
+    # YuNet). The hand landmarker the app still uses passes make optional-check;
+    # the matching uv override below documents that exception.
     "protobuf>=5.29.6,<6",
     # Torch imports setuptools at runtime; 84.x contains the fix for
     # PYSEC-2026-3447 (from 84.0.0), and 84.2.1 is smoke-tested with the pinned
@@ -78,11 +80,12 @@ dependencies = [
 # pulls numba/scipy, but it is a single self-contained package — the old
 # gfpgan/basicsr tree (and its torchvision monkeypatch) is gone.
 faces = ["facexlib>=0.3"]
-# Auto-detailer face/hand detection (mediapipe has native wheels; isolated like faces).
+# Auto-detailer hand detection (mediapipe has native wheels; isolated like faces).
+# Faces are found by YuNet through OpenCV, the detector the identity checks use.
 #
 # Capped deliberately. mediapipe dropped the legacy `mp.solutions` API between
 # 0.10.21 and 0.10.30 (only Image/ImageFormat/tasks remain), which breaks two
-# things at once: the auto-detailer's face/hand detection, and controlnet_aux,
+# things at once: the auto-detailer's hand detection, and controlnet_aux,
 # which imports mediapipe.solutions at package scope and so cannot be imported
 # at all — taking ControlNet depth/pose down with it.
 #
@@ -93,7 +96,7 @@ detailer = ["mediapipe>=0.10.14,<0.10.30"]
 # RIFE frame interpolation via ONNX (CPU works; CUDA provider used when present).
 # The same runtime serves the optional background-removal finishing step.
 rife = ["onnxruntime>=1.18"]
-# ControlNet depth/pose preprocessors (canny needs only cv2, which detailer brings).
+# ControlNet depth/pose preprocessors (canny needs only cv2).
 control = ["controlnet_aux>=0.0.7"]
 dev = ["ruff>=0.14", "pytest>=8.3", "mypy>=1.13"]
 

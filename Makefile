@@ -116,8 +116,8 @@ offline-check: doctor ## verify installed Python/Node dependencies without downl
 	$(PROJECT_ENV) .venv/bin/python scripts/check_dependencies.py
 	$(PROJECT_ENV) cd frontend && npm cache verify
 
-optional-check: ## smoke-test MediaPipe and ControlNet imports from the full install
-	$(PROJECT_ENV) .venv/bin/python scripts/check_optional_imports.py
+optional-check: ## construct and run every optional detector on a blank image
+	$(PROJECT_ENV) .venv/bin/python scripts/check_optional_processors.py
 
 sbom-check: ## validate release SBOM generation from both locked dependency graphs
 	$(PROJECT_ENV) .venv/bin/python scripts/build_sbom.py --check
