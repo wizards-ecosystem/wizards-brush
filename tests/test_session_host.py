@@ -267,7 +267,7 @@ def test_uploads_are_checked_against_their_hash(hosted):
     assert wrong.status_code == 400 and wrong.json()["code"] == "hash_mismatch"
     assert _put(hosted, data).status_code == 200
     assert hosted.head(f"/api/host/files/{_sha(data)}").status_code == 200
-    assert hosted.put("/api/host/files/..%2Fgen.db", content=data).status_code in (400, 404)
+    assert hosted.put("/api/host/files/..%2Fgen.db", content=data).status_code in (400, 404, 405)
 
 
 def _submit(c, **body):

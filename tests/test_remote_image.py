@@ -64,6 +64,24 @@ def test_the_image_installs_uv_lock_itself_leaving_only_torchs_cuda_build_out():
     assert "docker/remote-gpu/requirements.txt" in (ROOT / ".gitignore").read_text()
 
 
+def test_a_package_the_index_dropped_is_installed_from_its_locked_wheel():
+    """mediapipe 0.10.14 is gone from PyPI's index, so pip cannot find it by
+    name: the export names the locked linux x86_64 wheel and its hash instead,
+    and leaves every other requirement as it was."""
+    image = _script("image_requirements")
+    assert "mediapipe" in image.OFF_INDEX
+    url, digest = image.image_wheel("mediapipe")
+    assert f"mediapipe-{_locked()['mediapipe']}-" in url and url.startswith("https://")
+    assert "manylinux" in url and "x86_64" in url and digest.startswith("sha256:")
+    exported = ("markupsafe==3.0.4 \\\n    --hash=sha256:aa\n    # via jinja2\n"
+                "mediapipe==0.10.14 \\\n    --hash=sha256:bb \\\n    --hash=sha256:cc\n"
+                "    # via wizards-brush\nml-dtypes==0.6.0 \\\n    --hash=sha256:dd\n")
+    written = image.by_url(exported, "mediapipe", url, digest)
+    assert written == exported.replace(
+        "mediapipe==0.10.14 \\\n    --hash=sha256:bb \\\n    --hash=sha256:cc\n",
+        f"mediapipe @ {url} \\\n    --hash={digest}\n")
+
+
 def test_the_image_installs_the_locked_torch_as_its_cu128_build():
     locked = _locked()
     assert locked["torch"].split("+")[0] == _arg("TORCH_VERSION")

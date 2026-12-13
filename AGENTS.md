@@ -559,6 +559,12 @@ on a file inside it. The retained decisions and evidence live in
   detector. An import proves nothing here: `make optional-check`
   (`scripts/check_optional_processors.py`) builds every optional detector and runs it once
   on a blank image, naming the files a check needs when they are not cached.
+- **mediapipe 0.10.14 is the only release that fits, and PyPI's index no longer lists it.**
+  Every later release under the cap requires `numpy<2`. `uv sync` still installs it
+  because the lock holds the file's URL, but pip cannot find it by name, so
+  `scripts/image_requirements.py` writes `OFF_INDEX` packages as their locked wheel URL
+  and hash (found 2026-12-13, when the image build failed on it). If that file stops
+  downloading, hands in the detailer and `controlnet_aux` need another source.
 - **controlnet_aux cannot pin weights.** 0.0.10's `from_pretrained` takes no `revision`
   (passing one made depth and pose a `TypeError` in every release to 0.3.1), so
   `control_pre.annotator_dir` fetches `ANNOTATOR_FILES[mode]` at

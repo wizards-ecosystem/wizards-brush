@@ -23,6 +23,9 @@ from backend.app.provisioners import colab as colab_mod
 from backend.app.provisioners import store as store_mod
 from backend.app.remote import client as host_client
 
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="the fake colab and ssh are POSIX executables")
+
 FAKE_COLAB = """#!{python}
 import json, os, pathlib, shutil, sys
 state = pathlib.Path(os.environ["FAKE_COLAB_STATE"])
