@@ -265,6 +265,9 @@ class Settings(BaseSettings):
     hf_home: str = Field(default="./models/huggingface", alias="HF_HOME")
     weights_dir: str = Field(default="./models/weights", alias="WEIGHTS_DIR")
     training_dir: str = Field(default="./models/training", alias="TRAINING_DIR")
+    # The root for model caches without their own setting: pre-quantised
+    # components and the torch, sentence-transformers, Keras and ONNX homes.
+    models_dir: str = Field(default="./models", alias="MODELS_DIR")
     runtime_dir: str = Field(default="./.runtime", alias="RUNTIME_DIR")
 
     @field_validator("local_offload", mode="before")
@@ -345,9 +348,13 @@ class Settings(BaseSettings):
         return self._inside_project(self.weights_dir, "WEIGHTS_DIR")
 
     @property
+    def models_path(self) -> Path:
+        return self._inside_project(self.models_dir, "MODELS_DIR")
+
+    @property
     def quantized_path(self) -> Path:
         """Pre-quantised model components written by the local loader."""
-        return self._inside_project("./models/quantized", "quantized model cache")
+        return self._inside_project(str(self.models_path / "quantized"), "quantized model cache")
 
     @property
     def loras_dir(self) -> Path:
@@ -408,8 +415,8 @@ class Settings(BaseSettings):
             "HF_ASSETS_CACHE": self.hf_home_path / "assets",
             "HF_MODULES_CACHE": self.hf_home_path / "modules",
             "HUGGINGFACE_HUB_CACHE": self.hf_hub_path,
-            "SENTENCE_TRANSFORMERS_HOME": ROOT / "models" / "sentence-transformers",
-            "TORCH_HOME": ROOT / "models" / "torch",
+            "SENTENCE_TRANSFORMERS_HOME": self.models_path / "sentence-transformers",
+            "TORCH_HOME": self.models_path / "torch",
             "TORCH_EXTENSIONS_DIR": cache / "torch-extensions",
             "TORCHINDUCTOR_CACHE_DIR": cache / "torch-inductor",
             "TRITON_CACHE_DIR": cache / "triton",
@@ -417,8 +424,8 @@ class Settings(BaseSettings):
             "NUMBA_CACHE_DIR": cache / "numba",
             "MPLCONFIGDIR": config / "matplotlib",
             "IMAGEIO_USERDIR": data / "imageio",
-            "KERAS_HOME": ROOT / "models" / "keras",
-            "ONNX_HOME": ROOT / "models" / "onnx",
+            "KERAS_HOME": self.models_path / "keras",
+            "ONNX_HOME": self.models_path / "onnx",
             "CARGO_HOME": self.runtime_path / "cargo",
             "RUSTUP_HOME": self.runtime_path / "rustup",
             "CCACHE_DIR": cache / "ccache",
@@ -432,6 +439,7 @@ class Settings(BaseSettings):
             "LORA_DIR": self.loras_dir,
             "WEIGHTS_DIR": self.weights_path,
             "TRAINING_DIR": self.training_path,
+            "MODELS_DIR": self.models_path,
             "RUNTIME_DIR": self.runtime_path,
             "TMPDIR": self.temp_path,
             "TMP": self.temp_path,

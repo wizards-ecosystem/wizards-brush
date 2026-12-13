@@ -33,6 +33,25 @@ def test_application_storage_is_inside_checkout():
         assert _inside(path), path
 
 
+def test_the_suite_cannot_reach_real_weights_or_the_network():
+    from huggingface_hub import constants
+
+    session = settings.output_path.parent
+    assert session.name.startswith("pytest-session-"), session
+
+    def in_session(path: str | Path) -> bool:
+        return Path(path).resolve().is_relative_to(session)
+
+    for path in (settings.models_path, settings.quantized_path, settings.hf_home_path,
+                 settings.hf_hub_path, settings.weights_path, settings.loras_dir,
+                 constants.HF_HUB_CACHE, constants.HF_HOME):
+        assert in_session(path), path
+    for name in ("HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_XET_CACHE",
+                 "TORCH_HOME", "SENTENCE_TRANSFORMERS_HOME", "ONNX_HOME"):
+        assert in_session(os.environ[name]), name
+    assert constants.HF_HUB_OFFLINE
+
+
 def test_process_caches_and_temp_are_inside_checkout():
     names = (
         "HOME",
@@ -132,7 +151,7 @@ def test_sourcing_project_environment_repairs_path_overrides():
         "printf '%s' \"$HF_HOME\""
     )
     result = subprocess.check_output(["bash", "-c", script], cwd=ROOT, text=True)
-    assert Path(result).resolve() == settings.hf_home_path
+    assert Path(result).resolve() == ROOT / "models" / "huggingface"
 
 
 def test_legacy_model_directories_are_retired():

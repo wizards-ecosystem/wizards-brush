@@ -115,6 +115,9 @@
 - **`tests/conftest.py` redirects `LORA_DIR`** into the session temp root. `test_loras_catalog`
   writes fixtures into `settings.loras_dir` and unlinks them, so without the redirect
   `make test` deletes the developer's real (multi-GB) LoRA library. It did, once.
+  It also redirects `MODELS_DIR`, `WEIGHTS_DIR` and every `HF_*` cache there and sets
+  `HF_HUB_OFFLINE=1`: a test once loaded real weights onto the GPU and downloaded a
+  ControlNet. A test that needs weights builds its own fixture files.
 - `backend/app/loras.py` - LoRA catalogue over project-local `models/loras`. `sanitize()` runs at the
   **router**, not the handler: `loras` is user-supplied, persisted into job params and
   replayed verbatim on rerun, so a traversal path accepted once is replayed forever
