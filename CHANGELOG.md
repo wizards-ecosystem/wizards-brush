@@ -6,6 +6,12 @@ contributors know which user-facing changes need release notes.
 
 ## Unreleased
 
+## [0.3.0] - 2026-12-13
+
+Brush is now built to be driven by an AI agent over MCP, with the web UI as
+a second way in. This release removes routes and renames MCP tools; see
+**Upgrading** below.
+
 ### Security
 
 - diffusers 0.43.0, with the floor raised to 0.42.1 (GHSA-4prv-5hj7-c2xr,
@@ -31,6 +37,45 @@ contributors know which user-facing changes need release notes.
   Neither ships in the app bundle.
 
 ### Added
+
+- Sessions. A conversation is a tree of turns: going back is a new turn under
+  an earlier one, and references by role and settings carry from turn to turn
+  (absent inherits, a value replaces, `null` clears). A turn's jobs are checked
+  together before any is created.
+- Compiled turns. A turn sent with `compile: true` has its jobs derived from a
+  structured intent and the turn's state by one pure function, with no
+  language model and no reading of free text. Its account (jobs, backend and
+  why, decisions, unused fields, the reference plan) is stored with the turn.
+  `dry_run` previews it. "Six more, same character and outfit" is a variations
+  intent with `count: 6` and `keep: [identity, outfit]`.
+- Create is a conversation workspace at `/`: sessions, the thread of turns
+  with their results, and a composer that shows the compiler's account before
+  sending. The classic forms are at `/create/studio`.
+- A Characters page for characters, outfits, styles and scenes, with a
+  reference health report in words and a check of any library image against a
+  character.
+- Checks and fixes in the Library: tiles mark measured findings and estimates
+  separately, the viewer groups Measured, Estimated and Not assessed, and a
+  "Has findings" filter pages by the same results.
+- MCP tools for working with files on the same machine. `import_asset` takes
+  `paths` (several files per call; Windows paths are translated under WSL),
+  `export` with `action: "files"` writes images into a folder, `view_assets`
+  returns one downsized image or a labelled contact sheet, and
+  `transform_asset` crops, resizes, rotates and flips without a model.
+- A mask can be a shape. `intent.mask` and `run`'s `inputs.mask` take
+  `{box | ellipse | polygon, feather, invert}` in fractions of the target; the
+  server draws it and stores it as an ordinary mask asset.
+- MCP tool annotations (read-only, additive or destructive, from each tool's
+  most consequential action), `{limit, offset}` paging on every list, and time
+  estimates on dry runs and unsettled jobs when history allows.
+- `benchmarks/mcp` and `scripts/bench_mcp_score.py`: ten tasks that score
+  whether an agent can get image work done through the tools alone, with
+  `scripts/dev_scratch_app.py`, `scripts/dev_fake_worker.py` and
+  `scripts/mcp_cli.py` for trying the surface without a GPU.
+- Model families as data. A local model is identified by the pipeline class
+  its repository declares, and offered only for the operations its family has.
+  FLUX.2 klein 4B is on by default for local reference editing (Apache-2.0,
+  downloaded on first use).
 
 - Character adapter training on this machine (FLUX.2 klein 4B). A dry-run plan
   reports which references train, are held out or are rejected and why, the
@@ -86,6 +131,26 @@ contributors know which user-facing changes need release notes.
 
 ### Fixed
 
+- The stdio MCP bridge could not connect for clients on the current protocol:
+  a session id from a refused first request was reused. `initialize` now
+  starts a clean session.
+- Local jobs that ran differently from the request now say so or run as
+  asked: a failed finishing step is a warning; the detail pass uses the
+  image's own seed, adapters and model; a negative prompt that cannot act is
+  reported; prompt truncation is measured against the limit the pipeline
+  uses; inpaint and outpaint results line up with the source; and `steps` or
+  `width`/`height` sent without their selector are honoured as Custom.
+- The host-memory guard refused Z-Image-Turbo whenever less than about 15 GB
+  of memory was free, even when the model would fit. It now measures what the
+  load needs.
+- Asset, job and collection ids are never reused (migration `0025`), so a
+  session or correction can no longer point at an unrelated image after a
+  purge.
+- Job status moves only through a compare-and-set, closing a cancel race on
+  remote jobs.
+- A `model_index.json` component whose library is not diffusers or
+  transformers is refused by name before anything is imported.
+
 - Face identity scores meant nothing: SFace was fed an unaligned box crop
   scaled to [-1, 1] instead of OpenCV's landmark-aligned crop in 0-255, so
   every face, and a plain grey square, scored around 0.9 against every other
@@ -107,20 +172,21 @@ contributors know which user-facing changes need release notes.
 - `GET /api/assets` and `GET /api/assets/trash` return `next_cursor`; send it
   back as `cursor` for the next page. `offset` still works. `total` is counted
   only on a page requested without a cursor.
-- FastAPI 0.159.1, filelock 4.2.4, setuptools 84.2.1 (the torch override is
-  smoke-tested again), zustand 5.0.16, Vite 8.3.5 and the frontend tooling
-  group. The Remote GPU worker's lock follows the app's.
+- FastAPI 0.159.1 and setuptools 84.2.1 (the torch override is smoke-tested
+  again). The Remote GPU worker's lock follows the app's.
 - zustand 5.1.0, Vite 8.4.2, Vitest 5.1.2, jsdom 31, jest-dom 8 and the rest
   of the frontend tooling group; upload-artifact 7.0.2, download-artifact
   8.0.2 and CodeQL 4.39.5 in the workflows.
-- The MCP server has 16 tools instead of 53, and its `tools/list` answer is
-  about a quarter of the size (11.5k characters instead of 47k). `capabilities`
+- The MCP server has 19 tools instead of 53, and its `tools/list` answer is
+  under a third of the size (14.6k characters instead of 47k). `capabilities`
   is the one discovery call, `turn` sends a session turn compiled from an intent
   (a saved character and outfit, then "six more, same character and outfit",
   is two calls), and `run` and `job` cover direct jobs. New tools cover what MCP
   could not do before: `annotate_assets` (rating, tags, collections, trash),
   `evaluate` (evaluations and corrections), `references` `identity` and `score`,
-  and `session`. Results are compact unless `full: true`, and every refusal,
+  `session`, `training`, `view_assets` and `transform_asset`. `references
+  save` accepts `{name, kind, description, images}`, a turn finds its session
+  from `parent_id`, and refusals suggest calls an MCP client can make. Results are compact unless `full: true`, and every refusal,
   including an argument of the wrong type, is a problem object in the
   structured content. Old names were removed without aliases:
 
@@ -208,6 +274,23 @@ contributors know which user-facing changes need release notes.
   targets; the job API names an invalid value instead. `/api/generate/grid` and
   `/api/tools/enrich-all` remain. `GET /api/models` entries no longer carry an
   `endpoint`.
+
+### Upgrading
+
+- Database migrations `0020` to `0026` apply at first start. A backup of the
+  database is taken before the first one.
+- After updating, run `make setup` (or `uv sync --frozen` and a frontend
+  build): the UI and the server must match, because the forms now submit
+  through `POST /api/jobs`.
+- MCP clients must use the new tool names (table above). HTTP clients of the
+  multipart generate routes, the per-tool routes or `/api/openai/v1` must move
+  to `POST /api/jobs` (table above).
+- `LOCAL_OFFLOAD=true` in an existing `.env` keeps offloading every model.
+  Change it to `auto` to keep models on the GPU when they fit. The first load
+  of each model after upgrading writes its quantised weights to
+  `models/quantized` (a few GB per model).
+- The Remote GPU worker's build id changed, so a pod must run the image
+  published with this release.
 
 ## [0.2.1] - 2026-10-25
 
@@ -714,6 +797,7 @@ shipped in 0.2.0.
 - Published the supported-version policy, trust boundaries, security
   invariants, reportability criteria, accepted risks, and known limitations.
 
+[0.3.0]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.3.0
 [0.2.1]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.2.1
 [0.2.0]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.2.0
 [0.1.7]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.1.7
