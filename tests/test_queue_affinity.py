@@ -134,7 +134,7 @@ def test_canceled_jobs_are_not_picked(client, resident):
     resident(TURBO)
     cold = _job(QUALITY)
     warm = _job(TURBO)
-    db.update_job(warm, status=JobStatus.canceled.value)
+    db.set_job_status(warm, JobStatus.canceled)
     # queued_ids_in_order filters terminal rows, so the lane never sees `warm`.
     assert db.queued_ids_in_order([cold, warm]) == [cold]
 

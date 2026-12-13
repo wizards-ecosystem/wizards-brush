@@ -204,9 +204,8 @@ async def rerun(job_id: int, reseed: bool = False) -> dict:
             if redirected is not None:
                 # Like an ordinary Retry, the failed attempt leaves the live queue;
                 # the item keeps it in its history.
-                if job.status == JobStatus.error.value:
-                    db.update_job(job_id, status=JobStatus.canceled.value,
-                                  message=f"superseded by retry #{redirected['job_id']}")
+                if db.supersede_failed_job(
+                        job_id, f"superseded by retry #{redirected['job_id']}"):
                     hub.emit({"type": "job", "id": job_id, "kind": job.kind,
                               "status": JobStatus.canceled.value})
                 return redirected
@@ -224,10 +223,8 @@ async def rerun(job_id: int, reseed: bool = False) -> dict:
     result = await submit(job.kind, params, handler)
     if model_warning:
         result["model_warning"] = model_warning
-    if not reseed and job.status == JobStatus.error.value:
-        db.update_job(job_id, status=JobStatus.canceled.value,
-                      message=f"superseded by retry #{result['job_id']}")
-        # update_job is intentionally silent; notify connected queue views so
+    if not reseed and db.supersede_failed_job(job_id, f"superseded by retry #{result['job_id']}"):
+        # The status write is silent; notify connected queue views so
         # the failed row disappears immediately instead of on their next poll.
         hub.emit({"type": "job", "id": job_id, "kind": job.kind,
                   "status": JobStatus.canceled.value})

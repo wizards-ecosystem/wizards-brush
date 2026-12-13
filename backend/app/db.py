@@ -207,7 +207,7 @@ def create_job_once(
     model_key: str | None = None,
     request_id: str | None = None,
     client: str | None = None,
-    plan_id: int | None = None,
+    plan: ExecutionPlan | None = None,
     request_digest: str | None = None,
     backend_id: str | None = None,
 ) -> tuple[Job, bool]:
@@ -216,10 +216,18 @@ def create_job_once(
     The unique index is the authority. A read-before-write check alone races
     when two retried requests arrive together; catching the constraint turns
     both callers into the same durable job identity.
+
+    `plan` is the job's ExecutionPlan, written in the same transaction, so a
+    request that loses the race leaves no plan behind.
     """
     with session() as s:
         from .client_tag import current as current_client
 
+        plan_id = None
+        if plan is not None:
+            s.add(plan)
+            s.flush()
+            plan_id = plan.id
         job = Job(kind=kind, params_json=json.dumps(stamp_params(params)), group_id=group_id,
                   model_key=model_key, request_id=request_id,
                   client=current_client() if client is None else client,
@@ -311,6 +319,8 @@ def list_jobs(limit: int = 100, status: str | None = None) -> list[Job]:
 
 
 def update_job(job_id: int, **fields: Any) -> Job | None:
+    if "status" in fields:
+        raise ValueError("a job's status changes only through set_job_status")
     with session() as s:
         job = s.get(Job, job_id)
         if not job:
@@ -343,34 +353,66 @@ def set_progress(job_id: int, frac: float, message: str = "") -> None:
         s.commit()
 
 
-def mark_running(job_id: int) -> None:
-    update_job(job_id, status=JobStatus.running.value, started_at=datetime.now(UTC),
-               progress=0.0, message="starting")
+# The states a job may enter each status from. A terminal row never leaves its
+# state through here, so a writer that lost a race (a cancel that settled the
+# row first, a lane starting a job already canceled) is refused, not obeyed.
+_ENTERED_FROM: dict[JobStatus, frozenset[JobStatus]] = {
+    JobStatus.running: frozenset({JobStatus.queued}),
+    JobStatus.done: frozenset({JobStatus.queued, JobStatus.running}),
+    JobStatus.error: frozenset({JobStatus.queued, JobStatus.running}),
+    JobStatus.canceled: frozenset({JobStatus.queued, JobStatus.running}),
+}
 
 
-def mark_done(job_id: int, result: dict[str, Any]) -> None:
-    update_job(job_id, status=JobStatus.done.value, finished_at=datetime.now(UTC),
-               progress=1.0, message="done", result=result)
+def _transition(job_id: int, to: JobStatus, sources: frozenset[JobStatus],
+                fields: dict[str, Any]) -> bool:
+    values = {("result_json" if k == "result" else k): (json.dumps(v) if k == "result" else v)
+              for k, v in fields.items()}
+    with session() as s:
+        outcome = s.execute(
+            sa_update(Job)
+            .where(Job.id == job_id,  # type: ignore[arg-type]
+                   col(Job.status).in_([source.value for source in sources]))
+            .values(status=to.value, **values)
+        )
+        s.commit()
+        return bool(outcome.rowcount)  # type: ignore[attr-defined]
 
 
-def mark_canceled(job_id: int, message: str, result: dict[str, Any] | None = None) -> None:
-    fields: dict[str, Any] = {
-        "status": JobStatus.canceled.value,
-        "finished_at": datetime.now(UTC),
-        "message": message,
-    }
+def set_job_status(job_id: int, to: JobStatus, **fields: Any) -> bool:
+    """Move a job to `to` if its current status may lead there; False if not."""
+    return _transition(job_id, to, _ENTERED_FROM[to], fields)
+
+
+def supersede_failed_job(job_id: int, message: str) -> bool:
+    """Retire a failed job whose Retry has been accepted (error -> canceled)."""
+    return _transition(job_id, JobStatus.canceled, frozenset({JobStatus.error}),
+                       {"message": message})
+
+
+def mark_running(job_id: int) -> bool:
+    return set_job_status(job_id, JobStatus.running, started_at=datetime.now(UTC),
+                          progress=0.0, message="starting")
+
+
+def mark_done(job_id: int, result: dict[str, Any]) -> bool:
+    return set_job_status(job_id, JobStatus.done, finished_at=datetime.now(UTC),
+                          progress=1.0, message="done", result=result)
+
+
+def mark_canceled(job_id: int, message: str, result: dict[str, Any] | None = None) -> bool:
+    fields: dict[str, Any] = {"finished_at": datetime.now(UTC), "message": message}
     if result is not None:
         fields["result"] = result
-    update_job(job_id, **fields)
+    return set_job_status(job_id, JobStatus.canceled, **fields)
 
 
 def mark_error(
     job_id: int, err: str, tip: str = "", result: dict[str, Any] | None = None,
-) -> None:
+) -> bool:
     """Record a failure. `tip` is the actionable sentence the UI leads with; the
     traceback stays in `error` behind a disclosure."""
     fields: dict[str, Any] = {
-        "status": JobStatus.error.value,
         "finished_at": datetime.now(UTC),
         "error": err,
         "message": "error",
@@ -378,7 +420,7 @@ def mark_error(
     }
     if result is not None:
         fields["result"] = result
-    update_job(job_id, **fields)
+    return set_job_status(job_id, JobStatus.error, **fields)
 
 
 def asset_ids_for_job(job_id: int) -> list[int]:
@@ -1368,16 +1410,6 @@ def find_recipe(key: str) -> Recipe | None:
 
 
 # ---- execution plans ---------------------------------------------------------------------
-def insert_plan(**fields: Any) -> ExecutionPlan:
-    with session() as s:
-        row = ExecutionPlan(**fields)
-        s.add(row)
-        s.commit()
-        s.refresh(row)
-        s.expunge(row)
-        return row
-
-
 def get_plan(plan_id: int) -> ExecutionPlan | None:
     with session() as s:
         row = s.get(ExecutionPlan, plan_id)

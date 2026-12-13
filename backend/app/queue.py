@@ -328,7 +328,24 @@ class JobQueue:
         return self._current
 
     def release_device(self, job_id: int) -> None:
-        """Remote generation finished; local finishing may continue while the next job submits."""
+        """Remote generation finished; local finishing may continue while the next job submits.
+
+        Handlers call this from their worker thread, and neither the lane's state
+        nor its asyncio.Event may be touched off the lane's loop: the release is
+        handed to that loop instead.
+        """
+        loop = self._task.get_loop() if self._task is not None else None
+        if loop is not None and not loop.is_closed():
+            try:
+                on_loop = asyncio.get_running_loop() is loop
+            except RuntimeError:
+                on_loop = False
+            if not on_loop:
+                loop.call_soon_threadsafe(self._release_device, job_id)
+                return
+        self._release_device(job_id)
+
+    def _release_device(self, job_id: int) -> None:
         if self.name != "remote" or self._device_job != job_id:
             return
         self._device_job = None
@@ -427,31 +444,46 @@ class JobQueue:
                     await asyncio.sleep(0)
                 else:
                     try:
-                        await self._execute(job_id, handler, kind)
+                        settled = await self._execute(job_id, handler, kind)
                     except Exception as e:  # never let one job kill the worker loop  # noqa: BLE001
-                        db.mark_error(job_id, f"worker error: {e}")
-                        hub.emit({"type": "job", "id": job_id, "kind": kind,
-                                  "status": JobStatus.error.value, "error": redact_text(str(e))})
-                    _notify_terminal(job_id)
+                        settled = self._fail(job_id, kind, e)
+                    if settled:
+                        _notify_terminal(job_id)
+
+    @staticmethod
+    def _fail(job_id: int, kind: str, e: Exception) -> bool:
+        if not db.mark_error(job_id, f"worker error: {e}"):
+            return False
+        hub.emit({"type": "job", "id": job_id, "kind": kind,
+                  "status": JobStatus.error.value, "error": redact_text(str(e))})
+        return True
 
     async def _execute_and_notify(self, job_id: int, handler: Handler, kind: str) -> None:
+        settled = False
         try:
-            await self._execute(job_id, handler, kind)
+            settled = await self._execute(job_id, handler, kind)
         except Exception as e:  # noqa: BLE001 — a remote overlap task must not kill the lane
-            db.mark_error(job_id, f"worker error: {e}")
-            hub.emit({"type": "job", "id": job_id, "kind": kind,
-                      "status": JobStatus.error.value, "error": redact_text(str(e))})
+            settled = self._fail(job_id, kind, e)
         finally:
             if self._device_job == job_id:
                 self._device_job = None
-            _notify_terminal(job_id)
+            if settled:
+                _notify_terminal(job_id)
             self._wake.set()
 
-    async def _execute(self, job_id: int, handler: Handler, kind: str) -> None:
+    async def _execute(self, job_id: int, handler: Handler, kind: str) -> bool:
+        """Run one job; True if this run settled it, False if it never started.
+
+        A job settled between being picked and starting (canceled while its
+        task was scheduled) is not started: its row is already final.
+        """
+        if not db.mark_running(job_id):
+            _CANCELLED.discard(job_id)
+            _SKIPPED.discard(job_id)
+            return False
         self._current = job_id
         self._inflight.add(job_id)
         notify.watcher.job_started()
-        db.mark_running(job_id)
         hub.emit({"type": "job", "id": job_id, "kind": kind, "status": JobStatus.running.value,
                   "progress": 0.0, "lane": self.name})
 
@@ -610,6 +642,7 @@ class JobQueue:
             notify.watcher.job_finished(
                 job_id=job_id, kind=kind,
                 status=job.status if job else JobStatus.error.value)
+        return True
 
 
 # ---- the two lanes --------------------------------------------------------
@@ -673,8 +706,8 @@ async def resume_queued() -> int:
             continue
         handler = get_handler(job.kind)
         if handler is None:
-            db.update_job(job.id, status=JobStatus.canceled.value,
-                          message=f"cannot resume: no handler for {job.kind}")
+            db.set_job_status(job.id, JobStatus.canceled,
+                              message=f"cannot resume: no handler for {job.kind}")
             continue
         await lane.submit(int(job.id), handler, job.kind)
         resumed += 1
@@ -710,9 +743,8 @@ def cancel(job_id: int) -> bool:
         _CANCELLED.add(job_id)
         return True
     job = db.get_job(job_id)
-    if job and job.status in (JobStatus.running.value, JobStatus.queued.value):
+    if job and db.set_job_status(job_id, JobStatus.canceled, message="canceled"):
         _CANCELLED.add(job_id)
-        db.update_job(job_id, status=JobStatus.canceled.value, message="canceled")
         hub.emit({"type": "job", "id": job_id, "status": JobStatus.canceled.value})
         # Nudge the lane so it drops the now-canceled entry from _pending and
         # _CANCELLED promptly instead of leaking until the next submit.

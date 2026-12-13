@@ -269,6 +269,42 @@ def test_exact_replay_reuses_the_plan(client, enqueued, local_ready):
     assert db.get_plan(copy_.plan_id).replay_of == original.plan_id
 
 
+def _plan_count() -> int:
+    from sqlmodel import func, select
+
+    from backend.app.models import ExecutionPlan
+
+    with db.session() as s:
+        return int(s.exec(select(func.count()).select_from(ExecutionPlan)).one())
+
+
+def test_a_submission_that_loses_its_request_id_leaves_no_plan(client, enqueued, local_ready,
+                                                                monkeypatch):
+    preset = _preset(client)
+    body = {"preset_id": preset["id"], "prompt": "a fox", "seed": 21, "request_id": _rid()}
+    first = client.post("/api/jobs", json=body).json()["job_id"]
+    # The duplicate commits between this request's check and its insert.
+    monkeypatch.setattr(db, "job_for_request", lambda request_id: None)
+    plans = _plan_count()
+    again = client.post("/api/jobs", json=body)
+    assert again.status_code == 200, again.text
+    assert again.json()["job_id"] == first and again.json()["duplicate"] is True
+    assert _plan_count() == plans
+
+
+def test_a_repeated_replay_request_leaves_no_plan(client, enqueued, local_ready):
+    preset = _preset(client)
+    job_id = client.post("/api/jobs", json={"preset_id": preset["id"], "prompt": "a fox",
+                                            "seed": 21, "request_id": _rid()}).json()["job_id"]
+    body = {"request_id": _rid()}
+    first = client.post(f"/api/jobs/{job_id}/replay", json=body).json()["job_id"]
+    plans = _plan_count()
+    again = client.post(f"/api/jobs/{job_id}/replay", json=body)
+    assert again.status_code == 200, again.text
+    assert again.json()["job_id"] == first
+    assert _plan_count() == plans
+
+
 def test_exact_replay_refuses_a_missing_resource_instead_of_substituting(
         client, enqueued, local_ready, monkeypatch):
     preset = _preset(client)
