@@ -155,6 +155,20 @@ def test_a_turn_dry_run_stores_and_queues_nothing(client, no_queue):
     assert sid in [row["id"] for row in listed]
 
 
+def test_a_first_turn_that_is_refused_or_previewed_leaves_no_session(client, no_queue):
+    def sessions_now() -> list[int]:
+        return [row["id"] for row in _ok("session", {"action": "list"})["sessions"]]
+
+    before = sessions_now()
+    preview = _ok("turn", {"body": {"dry_run": True, "text": "a lighthouse",
+                                    "intent": {"operation": "generate"}}})
+    assert preview["dry_run"] is True and preview["session_id"] is None
+    refused = _problem(_call("turn", {"body": {"text": "edit nothing",
+                                               "intent": {"operation": "edit"}}}))
+    assert refused["code"]
+    assert sessions_now() == before
+
+
 # ---- assets --------------------------------------------------------------------------------
 def test_import_then_annotate_and_trash(client):
     imported = _ok("import_asset", {"data_url": _png(mode="RGB", color=(9, 9, 9)),

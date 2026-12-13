@@ -130,7 +130,8 @@ out-of-range values are refused.
 true when `jobs` is empty, so an intent is enough. `dry_run: true` compiles
 and returns `{session_id, dry_run, state, compiled}`, storing and queueing
 nothing. Omit `session_id` to start a session; a `parent_id` needs its
-session. The answer waits up to 55 seconds and says `settled`.
+session. A session started this way is kept only when the turn is recorded,
+so a dry run or a refusal without `session_id` answers `session_id: null`. The answer waits up to 55 seconds and says `settled`.
 
 ### session
 

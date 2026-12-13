@@ -504,6 +504,18 @@ def create_session(title: str = "", *, client: str = "") -> dict[str, Any]:
         return {**_head(row), "turns": []}
 
 
+def discard_if_empty(session_id: int) -> bool:
+    """Delete a session that has no turns. A session started for a first turn
+    that was refused or only previewed would otherwise stay in the list."""
+    with db.session() as s:
+        row = s.get(WorkSession, session_id)
+        if row is None or _turns(s, session_id):
+            return False
+        s.delete(row)
+        s.commit()
+        return True
+
+
 def update_session(session_id: int, *, title: str | None = None, archived: bool | None = None,
                    head_turn_id: int | None = None) -> dict[str, Any]:
     with db.session() as s:

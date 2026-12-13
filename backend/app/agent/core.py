@@ -135,7 +135,7 @@ def asset_view(asset: AssetRead, *, full: bool = False) -> dict[str, Any]:
 def assets_by_id(ids: list[int], *, full: bool = False,
                  include_trashed: bool = False) -> list[dict[str, Any]]:
     """Asset views in the order given, each with its evaluation summary."""
-    from .. import db
+    from .. import db, evaluations
     from ..models import Asset
 
     if include_trashed:
@@ -144,7 +144,7 @@ def assets_by_id(ids: list[int], *, full: bool = False,
     else:
         rows = db.get_assets(ids)
     by_id = {int(r.id): r for r in rows if r.id is not None}
-    summaries = db.evaluation_summaries(list(by_id))
+    summaries = evaluations.summaries(list(by_id))
     return [asset_view(AssetRead.of(by_id[i], evaluation=summaries.get(i)), full=full)
             for i in ids if i in by_id]
 
@@ -681,10 +681,10 @@ async def session(action: str, session_id: int | None, body: dict[str, Any] | No
 def turn_view(view: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
     """A turn with its jobs, outputs (each with its evaluation summary) and the
     compiler's account. Compact unless `full`."""
-    from .. import db
+    from .. import evaluations
 
     outputs = [AssetRead.model_validate(a) for a in view.get("outputs") or []]
-    summaries = db.evaluation_summaries([int(a.id) for a in outputs])
+    summaries = evaluations.summaries([int(a.id) for a in outputs])
     keys: tuple[str, ...] = ("id", "session_id", "parent_id", "status", "text", "intent",
                              "state", "selected", "missing", "children")
     out: dict[str, Any] = {k: view[k] for k in keys if k in view}
@@ -701,8 +701,8 @@ def turn_view(view: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
 
 
 async def send_turn(session_id: int | None, body: dict[str, Any]) -> dict[str, Any]:
-    """Record a turn. Without `session_id` a session is started for it. A body
-    with no jobs and no `compile` is compiled."""
+    """Record a turn. Without `session_id` a session is started for it, and kept
+    only if the turn is recorded. A body with no jobs and no `compile` is compiled."""
     from .. import client_tag, sessions
     from ..routers.sessions import TurnCreate
 
@@ -710,6 +710,7 @@ async def send_turn(session_id: int | None, body: dict[str, Any]) -> dict[str, A
     if "compile" not in raw and not raw.get("jobs"):
         raw["compile"] = True
     turn = parse(TurnCreate, raw)
+    started = session_id is None
     if session_id is None:
         if turn.parent_id is not None:
             raise RequestError(400, "a parent_id needs its session_id", code="missing_input",
@@ -718,12 +719,19 @@ async def send_turn(session_id: int | None, body: dict[str, Any]) -> dict[str, A
         made = await asyncio.to_thread(sessions.create_session, title,
                                        client=client_tag.current())
         session_id = int(made["id"])
-    result = await sessions.create_turn(
-        session_id, parent_id=turn.parent_id, text=turn.text, intent=turn.intent,
-        state=turn.state, jobs=turn.jobs, request_id=turn.request_id,
-        client=client_tag.current(), compile=turn.compile, dry_run=turn.dry_run)
+    try:
+        result = await sessions.create_turn(
+            session_id, parent_id=turn.parent_id, text=turn.text, intent=turn.intent,
+            state=turn.state, jobs=turn.jobs, request_id=turn.request_id,
+            client=client_tag.current(), compile=turn.compile, dry_run=turn.dry_run)
+    except BaseException:
+        if started:
+            await asyncio.to_thread(sessions.discard_if_empty, session_id)
+        raise
     if result.get("dry_run"):
-        return _json({"session_id": session_id, **result})
+        if started:
+            await asyncio.to_thread(sessions.discard_if_empty, session_id)
+        return _json({"session_id": None if started else session_id, **result})
     return result
 
 
