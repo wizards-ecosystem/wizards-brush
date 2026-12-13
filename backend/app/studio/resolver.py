@@ -1105,7 +1105,11 @@ def _inputs(request: ResolveRequest, preset: contracts.PresetDefinition | None,
                        else "invalid_request")
         if spec.mask == "required" and mask is None:
             raise _bad(f"{kind} needs a mask: white marks what changes", "inputs.mask",
-                       code="missing_input")
+                       code="missing_input", suggestions=[
+                           "Pass inputs.mask, a mask asset id; the region_mask kind makes "
+                           "one for a named region such as face or hair.",
+                           "With no region in mind, use an edit kind: the prompt changes "
+                           "the whole image."])
         if spec.mask == "none" and mask is not None:
             raise _bad(f"{kind} does not take a mask", "inputs.mask")
         if mask is not None:

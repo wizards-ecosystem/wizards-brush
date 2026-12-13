@@ -160,5 +160,5 @@ async def read_resource(resource_id: str) -> dict[str, Any]:
     if row is None:
         raise RequestError(404, f"resource '{resource_id}' is not known here",
                            code="unknown_resource", field="resource_id",
-                           suggestions=["List resources with GET /api/resources."])
+                           suggestions=["List resources and pass one of their ids."])
     return catalogue.view(row)

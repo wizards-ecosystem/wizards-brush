@@ -63,7 +63,7 @@ def _missing(preset_id: str, revision: int | None = None) -> RequestError:
     what = f"revision {revision} of preset '{preset_id}'" if revision else f"preset '{preset_id}'"
     return RequestError(
         404, f"{what} was not found", code="unknown_preset", field="preset_id",
-        suggestions=["List presets with GET /api/studio/presets."],
+        suggestions=["List presets and pass one of their ids."],
     )
 
 

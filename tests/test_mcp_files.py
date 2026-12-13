@@ -361,6 +361,19 @@ def test_a_bad_shape_is_refused_by_name_and_stores_nothing(client, no_queue, loc
     assert _mask_ids() == masks
 
 
+def test_a_missing_mask_points_at_mcp_calls_not_routes(client, no_queue, local_ready):
+    target = _image(size=(32, 32))
+    turn = _problem(_call("turn", {"body": {"text": "x", "intent": {
+        "operation": "inpaint", "target": target}}}))
+    ran = _problem(_call("run", {"request": {"kind": "inpaint", "params": {"prompt": "x"},
+                                             "inputs": {"images": [target]}}}))
+    for body in (turn, ran):
+        hints = " ".join(body["suggestions"])
+        assert body["field"].endswith("mask") and "region_mask" in hints and "edit" in hints
+        assert "/api/" not in hints and " tool" not in hints
+    assert "{box: [" in turn["suggestions"][0]
+
+
 def test_a_refused_turn_discards_the_mask_it_drew(client, no_queue, local_ready):
     target = _image(size=(32, 32))
     masks = _mask_ids()

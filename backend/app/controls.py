@@ -199,14 +199,13 @@ _LORA_ITEM = {
          "properties": {"path": {"type": "string"}, "weight": {"type": "number"}},
          "required": ["path"]},
     ],
-    "description": "A LoRA path relative to the LoRA library (GET /api/loras).",
+    "description": "A LoRA path relative to the LoRA library.",
 }
 _FINISHING_ITEM = {
     "type": "object",
     "properties": {"processor": {"type": "string"}},
     "required": ["processor"],
-    "description": "A finishing step; see GET /api/variant-sets/capabilities for the "
-                   "processors and their options.",
+    "description": "A finishing step: a processor name and its options.",
 }
 
 

@@ -378,7 +378,7 @@ def update(set_id: int, raw: Any, *, base_revision: int, name: str | None = None
 def _missing(set_id: int) -> RequestError:
     return RequestError(404, f"reference set {set_id} does not exist", code="not_found",
                         field="reference_set",
-                        suggestions=["List reference sets with GET /api/reference-sets."])
+                        suggestions=["List reference sets and pass one of their ids."])
 
 
 def get(set_id: int, revision: int | None = None) -> dict[str, Any]:
