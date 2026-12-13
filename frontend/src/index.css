@@ -25,6 +25,32 @@
 
   --shadow-float: 0 24px 80px -34px rgb(0 0 0 / 0.92);
   --shadow-lift: 0 12px 30px -20px rgb(0 0 0 / 0.85);
+
+  /* Semantic foregrounds, by role rather than by opacity. `fg-subtle` replaces
+     white/40 and keeps 4.5:1 on every surface up to panel3; `fg-faint` replaces
+     white/28 and is for ornament and large text only. */
+  --color-fg: #f7f6f2;
+  --color-fg-muted: #c9c4ba;
+  --color-fg-subtle: #aaa69c;
+  --color-fg-faint: #8f8b83;
+  --color-on-accent: #17100d;
+
+  /* Type scale for small UI text, where the arbitrary 9-11 px sizes cluster.
+     Tailwind's own text-xs (12 px) and up continue the scale. */
+  --text-3xs: 0.625rem;
+  --text-3xs--line-height: 0.875rem;
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+
+  /* Radii by what is rounded, in place of the ad hoc 4-14 px values. */
+  --radius-control: 6px;
+  --radius-panel: 10px;
+  --radius-sheet: 14px;
+
+  /* Shell geometry. */
+  --spacing-rail: 76px;
+  --spacing-bar: 3.5rem;
+  --spacing-tabs: 2.75rem;
 }
 
 @custom-variant dark (&:where(.dark, .dark *));
@@ -317,6 +343,38 @@ button:not(:disabled) {
     content: "";
     @apply absolute -bottom-1.5 left-3 h-[3px] w-7 bg-accent;
     transform: skewX(-22deg);
+  }
+}
+
+@layer components {
+  .skip-link {
+    @apply fixed left-3 top-3 z-[70] bg-panel3 px-4 py-2 text-sm font-medium text-fg shadow-float;
+    border-radius: var(--radius-control);
+    transform: translateY(-200%);
+  }
+
+  .skip-link:focus {
+    transform: none;
+  }
+
+  /* A lazy page usually arrives within a frame or two; the spinner shows only
+     when it does not, so ordinary navigation never flashes a loader. */
+  .route-pending {
+    animation: atelier-fade var(--speed-ui) var(--ease-out) 350ms both;
+  }
+
+  .shell-tab {
+    @apply relative flex h-full shrink-0 items-center px-3 text-xs font-medium whitespace-nowrap text-fg-muted;
+    transition: color var(--speed-fast) ease;
+  }
+
+  .shell-tab:hover {
+    @apply text-fg;
+  }
+
+  .shell-tab[aria-current="page"] {
+    @apply text-fg;
+    box-shadow: inset 0 -2px 0 var(--color-accent);
   }
 }
 
