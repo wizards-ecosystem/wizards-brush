@@ -1693,6 +1693,8 @@ export interface ReferencePlanEntry {
 }
 
 export interface CompiledUnused {
+  /** The intent or state field that was not used, such as `state.settings.steps`. */
+  field?: string;
   reason: string;
   role?: string;
   asset_id?: number;
