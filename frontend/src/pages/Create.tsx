@@ -170,6 +170,12 @@ export function Create() {
   const [sending, setSending] = useState(false);
   const [sendProblem, setSendProblem] = useState<Problem | null>(null);
   const pendingSend = useRef<{ signature: string; requestId: string } | null>(null);
+  // The conversation on screen, read after an await: a send or retry that finishes once the
+  // person has moved to another conversation must not take them back.
+  const shown = useRef(sessionId);
+  useLayoutEffect(() => {
+    shown.current = sessionId;
+  }, [sessionId]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const [composer, updateComposer] = useDraft(sessionId != null ? String(sessionId) : NEW_DRAFT);
@@ -378,7 +384,10 @@ export function Create() {
         sid = created.id;
         writeDraft(String(sid), composer);
         writeDraft(NEW_DRAFT, emptyComposer());
-        setParams({ session: String(sid) }, { replace: true });
+        if (shown.current == null) {
+          shown.current = sid;
+          setParams({ session: String(sid) }, { replace: true });
+        }
       } else if (read && !read.title && !turns.length && request.text) {
         void api.updateSession(sid, { title: titleFrom(request.text) }).catch(() => {});
       }
@@ -393,9 +402,13 @@ export function Create() {
       });
       pendingSend.current = null;
       turnCache.set(turnKey(sid, view.id), view);
-      updateComposer((c) => ({ ...emptyComposer(), count: c.mode === "generate" ? c.count : 1 }));
-      setOverride(null);
-      setParams({ session: String(sid) }, { replace: turnParam == null });
+      if (shown.current === sid) {
+        updateComposer((c) => ({ ...emptyComposer(), count: c.mode === "generate" ? c.count : 1 }));
+        setOverride(null);
+        setParams({ session: String(sid) }, { replace: turnParam == null });
+      } else {
+        writeDraft(String(sid), emptyComposer());
+      }
       setSessionTick((n) => n + 1);
       reloadList();
     } catch (error) {
@@ -488,6 +501,7 @@ export function Create() {
         api
           .updateSession(sid, { head_turn_id: leaf })
           .then((next) => {
+            if (shown.current !== sid) return;
             setSession({ id: sid, read: next, missing: false });
             setOverride(null);
             setParams({ session: String(sid) });
@@ -514,8 +528,10 @@ export function Create() {
             request_id: newRequestId(),
           });
           turnCache.set(turnKey(sid, created.id), created);
-          setOverride(null);
-          setParams({ session: String(sid) });
+          if (shown.current === sid) {
+            setOverride(null);
+            setParams({ session: String(sid) });
+          }
           setSessionTick((n) => n + 1);
         } catch (error) {
           toast(`Couldn't retry: ${problemOf(error).problem.detail}`, "error");

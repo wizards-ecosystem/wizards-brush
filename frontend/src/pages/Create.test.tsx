@@ -533,6 +533,40 @@ describe("conditions", () => {
     expect(mocks.createTurn.mock.calls[1][1].request_id).toBe(mocks.createTurn.mock.calls[0][1].request_id);
   });
 
+  it("stays in the conversation the person moved to when a send or retry finishes later", async () => {
+    const other = { ...listItem, id: 6, title: "Lighthouses" };
+    serve([view(1, { status: "failed" })], 1);
+    mocks.sessions.mockResolvedValue({ sessions: [listItem, other], next_offset: null });
+    mocks.session.mockImplementation((id: number) =>
+      Promise.resolve(
+        id === 6 ? { ...read([], null, "Lighthouses"), id: 6 } : read([view(1, { status: "failed" })], 1),
+      ),
+    );
+    const answers: Array<(v: TurnView) => void> = [];
+    mocks.createTurn.mockImplementation(() => new Promise<TurnView>((resolve) => answers.push(resolve)));
+    const switchAway = async () => {
+      const nav = (await screen.findAllByRole("navigation", { name: "Conversations" }))[0];
+      await userEvent.click(await within(nav).findByRole("button", { name: /^Lighthouses/ }));
+      await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("session=6"));
+    };
+
+    renderAt("/?session=5");
+    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(answers).toHaveLength(1));
+    await switchAway();
+    await act(async () => answers[0](view(2)));
+    expect(screen.getByTestId("where")).toHaveTextContent("session=6");
+
+    const nav = (await screen.findAllByRole("navigation", { name: "Conversations" }))[0];
+    await userEvent.click(within(nav).getByRole("button", { name: /^Wren in Rain cape/ }));
+    await screen.findByRole("article", { name: /turn 1/ });
+    await userEvent.type(textbox(), "again{Enter}");
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await switchAway();
+    await act(async () => answers[1](view(3)));
+    expect(screen.getByTestId("where")).toHaveTextContent("session=6");
+  });
+
   it("lists conversations, renames inline and archives", async () => {
     serve([view(1)], 1);
     renderAt("/?session=5");
