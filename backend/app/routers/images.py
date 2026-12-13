@@ -438,14 +438,21 @@ _img2img_handler = _local_handler("img2img")
 _inpaint_handler = _local_handler("inpaint")
 
 
-async def maybe_fanout(kind: str, params: dict, handler) -> dict | None:
-    """Combinatorial toggle: queue one job per {a|b|c} combination (batch 1 each)."""
+def fanout_variants(params: dict) -> list[dict] | None:
+    """The per-job overrides of a combinatorial prompt, or None when it does not fan out."""
     if not params.get("combinatorial"):
         return None
     if count_variants(params.get("prompt", "")) <= 1:
         return None
-    variants = [{"prompt": v, "batch": 1, "combinatorial": False}
-                for v in expand_all(params.get("prompt", ""), cap=32)]
+    return [{"prompt": v, "batch": 1, "combinatorial": False}
+            for v in expand_all(params.get("prompt", ""), cap=32)]
+
+
+async def maybe_fanout(kind: str, params: dict, handler) -> dict | None:
+    """Combinatorial toggle: queue one job per {a|b|c} combination (batch 1 each)."""
+    variants = fanout_variants(params)
+    if variants is None:
+        return None
     return await submit_fanout(kind, params, handler, variants)
 
 

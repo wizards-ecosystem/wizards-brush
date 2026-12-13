@@ -21,6 +21,7 @@ value is a 400 that names it.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -491,15 +492,47 @@ async def _create_job(body: JobCreate) -> JobSubmission | DryRunResult | Prepare
                 code="missing_input", field="kind",
             )
         return await _plan_job(body)
+    request_id, prior = duplicate_of(body.request_id, dry_run=body.dry_run)
+    if prior is not None:
+        return prior
+    prepared = prepare_job(body, request_id)
+    if isinstance(prepared, DryRunResult):
+        return prepared
+    await _require_runnable(prepared.info)
+    if operations.executor(prepared.kind).fans_out:
+        fanned = await images.maybe_fanout(prepared.kind, prepared.params, prepared.handler)
+        if fanned:
+            return _submission(fanned, duplicate=False)
+    return _submission(await submit(prepared.kind, prepared.params, prepared.handler,
+                                    request_id=request_id), duplicate=False)
+
+
+@dataclass(frozen=True)
+class PreparedJob:
+    """A kind-form request validated and built into the params a job stores.
+
+    `kind` is what runs, which differs from the request's for `refine`.
+    `params` may still name a combinatorial prompt; see `fanout_children`.
+    """
+    kind: str
+    params: dict[str, Any]
+    handler: Callable
+    info: JobKindInfo
+
+
+def prepare_job(body: JobCreate, request_id: str | None = None) -> PreparedJob | DryRunResult:
+    """Judge a kind-form body strictly and build its params, creating no job.
+
+    With `dry_run` nothing is written and the dry-run answer comes back.
+    Otherwise the built params come back unqueued; a refine may have written
+    its mask file. Whether the kind can run right now is not asked here.
+    """
+    assert body.kind
     if body.inputs.references or body.inputs.reference_sets:
         name = "references" if body.inputs.references else "reference_sets"
         raise RequestError(400, f"inputs.{name} are for preset requests",
                            code="invalid_request", field=f"inputs.{name}")
     info = _require_known(body.kind)
-    request_id, prior = duplicate_of(body.request_id, dry_run=body.dry_run)
-    if prior is not None:
-        return prior
-
     if body.composition is not None and (body.kind in tools.TOOLS or body.kind == "refine"):
         raise RequestError(
             400, f"{body.kind} does not compose a prompt from styles",
@@ -515,13 +548,10 @@ async def _create_job(body: JobCreate) -> JobSubmission | DryRunResult | Prepare
         built = tool.build(source, clean)
         if body.dry_run:
             return _dry(body.kind, built, 1)
-        await _require_runnable(info)
-        result = await tools.submit_tool(body.kind, body.inputs.images[0], clean,
-                                         request_id=request_id)
-        return _submission(result, duplicate=False)
+        return PreparedJob(body.kind, built, _handler(body.kind), info)
 
     if body.kind == "refine":
-        return await _create_refine(body, info, request_id)
+        return _prepare_refine(body, info, request_id)
 
     from ..variant_sets.operations import registry_specs
 
@@ -541,12 +571,24 @@ async def _create_job(body: JobCreate) -> JobSubmission | DryRunResult | Prepare
         images.require_model_access(params)
     if body.dry_run:
         return _dry(body.kind, params, _would_queue(body.kind, params))
-    await _require_runnable(info)
-    handler = operations.handler(body.kind)
+    return PreparedJob(body.kind, params, _handler(body.kind), info)
+
+
+def fanout_children(prepared: PreparedJob) -> list[dict[str, Any]]:
+    """The params of every job `prepared` becomes: one per {a|b} combination
+    for a combinatorial prompt, otherwise just its own."""
+    if operations.executor(prepared.kind).fans_out:
+        variants = images.fanout_variants(prepared.params)
+        if variants:
+            return [{**prepared.params, **variant} for variant in variants]
+    return [dict(prepared.params)]
+
+
+def _handler(kind: str) -> Callable:
+    handler = operations.handler(kind)
     if handler is None:  # pragma: no cover — every catalogued kind has an executor
-        raise HTTPException(status_code=500, detail=f"no handler for {body.kind}")
-    fanned = await images.maybe_fanout(body.kind, params, handler) if row.fans_out else None
-    return _submission(fanned or await submit(body.kind, params, handler), duplicate=False)
+        raise HTTPException(status_code=500, detail=f"no handler for {kind}")
+    return handler
 
 
 def _composed(body: JobCreate, known: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -973,8 +1015,8 @@ async def dry_run_unsaved(
     return _dry(kind, built, _would_queue(kind, built))
 
 
-async def _create_refine(body: JobCreate, info: JobKindInfo,
-                         request_id: str | None) -> JobSubmission | DryRunResult:
+def _prepare_refine(body: JobCreate, info: JobKindInfo,
+                    request_id: str | None) -> PreparedJob | DryRunResult:
     """Facade: one sentence becomes an ordinary inpaint_remote or image_edit job."""
     from PIL import Image as PILImage
 
@@ -991,11 +1033,7 @@ async def _create_refine(body: JobCreate, info: JobKindInfo,
     kind, params = _plan_refine(source, raw, paths, dry_run=body.dry_run)
     if body.dry_run:
         return _dry(kind, params, 1)
-    await _require_runnable(info)
-    handler = operations.handler(kind)
-    if handler is None:
-        raise HTTPException(status_code=500, detail=f"no handler for {kind}")
-    return _submission(await submit(kind, params, handler), duplicate=False)
+    return PreparedJob(kind, params, _handler(kind), info)
 
 
 # ---- plans and replay -----------------------------------------------------------------------
