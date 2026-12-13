@@ -114,8 +114,11 @@ def test_a_hand_is_prompted_as_a_hand(monkeypatch):
     monkeypatch.setattr(detailer, "detect_regions",
                         lambda _img, targets=("face",): [b for t in targets for b in found[t]])
     prompts: list[str] = []
-    monkeypatch.setattr(local_image, "generate",
-                        lambda **kw: (prompts.append(kw["prompt"]), kw["image"])[1])
+    def generate(**kw):
+        prompts.append(kw["prompt"])
+        return kw["image"]
+
+    monkeypatch.setattr(local_image, "generate", generate)
     _out, count = detailer.refine(Image.new("RGB", (768, 768)), prompt="a knight",
                                   targets=("face", "hand"))
     assert count == 2
