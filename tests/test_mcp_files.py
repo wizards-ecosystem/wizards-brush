@@ -375,6 +375,23 @@ def test_a_turn_says_when_its_text_became_the_prompt(client, no_queue, local_rea
     assert "prompt_from_text" not in [d["code"] for d in given["decisions"]]
 
 
+def test_a_turn_finds_its_session_from_its_parent(client, no_queue, local_ready):
+    target = _image(size=(32, 32))
+    intent = {"operation": "inpaint", "target": target, "mask": {"box": [0, 0, 0.5, 0.5]}}
+    first = _ok("turn", {"wait": False, "body": {"text": "a red door", "intent": intent}})
+    sid = first["session_id"]
+    follow = _ok("turn", {"body": {"dry_run": True, "parent_id": first["id"],
+                                   "text": "a blue door", "intent": intent}})
+    assert follow["session_id"] == sid
+    other = _ok("session", {"action": "start", "body": {"title": "elsewhere"}})["id"]
+    clash = _problem(_call("turn", {"session_id": other, "body": {
+        "parent_id": first["id"], "text": "x", "intent": intent}}))
+    assert (clash["code"], clash["field"]) == ("invalid_request", "session_id")
+    missing = _problem(_call("turn", {"body": {"parent_id": 10**9, "text": "x",
+                                               "intent": intent}}))
+    assert (missing["code"], missing["field"]) == ("not_found", "parent_id")
+
+
 def test_a_missing_mask_points_at_mcp_calls_not_routes(client, no_queue, local_ready):
     target = _image(size=(32, 32))
     turn = _problem(_call("turn", {"body": {"text": "x", "intent": {

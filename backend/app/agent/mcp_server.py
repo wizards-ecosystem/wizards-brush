@@ -380,15 +380,16 @@ async def turn(
         "source says which. compile defaults to true when jobs is empty. mask: an asset id or "
         "{box | ellipse | polygon} in fractions."))],
     ctx: Context,
-    session_id: Annotated[int | None, Field(description="Omit to start a new session.")] = None,
+    session_id: Annotated[int | None, Field(description=(
+        "Omit: parent_id's session, else a new one."))] = None,
     wait: bool = True,
     full: bool = False,
     inline_images: bool = False,
 ) -> CallToolResult:
     """Make or edit images by describing the change. With parent_id a turn continues: its
     references and settings carry over ("six more, same character and outfit" is
-    {operation: variations, target, count: 6, keep: [identity, outfit]}). Answers with the
-    jobs, outputs and the compiler's account of its choices."""
+    {operation: variations, target, count: 6, keep: [identity, outfit]}). Answers with
+    jobs, outputs and the compiler's account."""
     sent = await core.send_turn(session_id, body)
     if sent.get("dry_run"):
         return _result(sent)

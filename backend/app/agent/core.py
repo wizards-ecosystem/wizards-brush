@@ -842,11 +842,18 @@ async def send_turn(session_id: int | None, body: dict[str, Any]) -> dict[str, A
     turn = parse(TurnCreate, raw)
     if session_id is None and turn.request_id:
         session_id = await asyncio.to_thread(sessions.session_of_request, turn.request_id)
+    if turn.parent_id is not None:
+        owner = await asyncio.to_thread(sessions.session_of_turn, turn.parent_id)
+        if owner is None:
+            raise RequestError(404, f"turn {turn.parent_id} does not exist", code="not_found",
+                               field="parent_id")
+        if session_id is not None and session_id != owner:
+            raise RequestError(400, f"turn {turn.parent_id} is in session {owner}, not "
+                                    f"{session_id}", code="invalid_request", field="session_id",
+                               suggestions=["Omit session_id: parent_id names the session."])
+        session_id = owner
     started = session_id is None
     if session_id is None:
-        if turn.parent_id is not None:
-            raise RequestError(400, "a parent_id needs its session_id", code="missing_input",
-                               field="session_id")
         title = " ".join(turn.text.split())[:120]
         made = await asyncio.to_thread(sessions.create_session, title,
                                        client=client_tag.current())

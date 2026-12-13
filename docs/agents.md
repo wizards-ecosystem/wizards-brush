@@ -32,7 +32,7 @@ discovery:
 ```
 
 ```json
-{"tool": "turn", "arguments": {"session_id": 3, "body": {
+{"tool": "turn", "arguments": {"body": {
   "parent_id": 41, "text": "Six more, same character and outfit",
   "intent": {"operation": "variations", "target": 907, "count": 6,
              "keep": ["identity", "outfit"]}}}}
@@ -40,7 +40,8 @@ discovery:
 
 The first call starts a session titled from the text. The second continues
 from turn 41, so its references and settings carry over; `target` is one of
-that turn's outputs. Each answer holds the jobs, the outputs so far and
+that turn's outputs. `parent_id` names the session, so `session_id` may be
+left out; a `session_id` that disagrees with it is refused. Each answer holds the jobs, the outputs so far and
 `compiled`, the compiler's account of its choices.
 
 The model is sent `intent.prompt` when there is one. Without it, the whole

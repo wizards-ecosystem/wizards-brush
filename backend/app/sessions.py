@@ -579,6 +579,12 @@ def get_turn(session_id: int, turn_id: int) -> dict[str, Any]:
     return turn_view(turn)
 
 
+def session_of_turn(turn_id: int) -> int | None:
+    with db.session() as s:
+        turn = s.get(Turn, turn_id)
+        return int(turn.session_id) if turn is not None else None
+
+
 def _by_request(request_id: str) -> Turn | None:
     with db.session() as s:
         return s.exec(select(Turn).where(Turn.request_id == request_id)).first()

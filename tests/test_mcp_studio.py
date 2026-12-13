@@ -136,9 +136,9 @@ def test_a_character_and_outfit_then_six_more_in_two_calls(client, no_queue):
     read = _ok("session", {"action": "read_turn", "session_id": first["session_id"],
                            "turn_id": second["id"]})
     assert read["compiled"] == second["compiled"]
-    assert _problem(_call("turn", {"body": {"parent_id": first["id"], "text": "x",
-                                            "intent": {"operation": "generate"}}})
-                    )["code"] == "missing_input"
+    implied = _ok("turn", {"wait": False, "body": {"parent_id": first["id"], "text": "x",
+                                                   "intent": {"operation": "generate"}}})
+    assert implied["session_id"] == first["session_id"]
 
 
 def test_a_turn_dry_run_stores_and_queues_nothing(client, no_queue):
