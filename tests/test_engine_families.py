@@ -12,7 +12,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
 
 from backend.app.config import settings
 from backend.app.engine import identify
@@ -86,13 +85,17 @@ def test_an_invalid_family_cannot_be_declared():
         Operation("upscale")
 
 
-def test_klein_has_no_image_to_image_and_can_edit_from_references():
+def test_klein_runs_image_to_image_from_latents_and_can_edit_from_references():
     klein = by_class("Flux2KleinPipeline")
     assert klein is not None and klein.id == "flux2"
-    assert not klein.can(Operation.IMAGE_TO_IMAGE)
+    assert klein.latent_start
+    assert klein.class_for(Operation.IMAGE_TO_IMAGE) == "Flux2KleinPipeline"
     assert klein.class_for(Operation.INPAINT) == "Flux2KleinInpaintPipeline"
     assert klein.class_for(Operation.REFERENCE_EDIT) == "Flux2KleinPipeline"
     assert klein.max_reference_images == 4
+    with pytest.raises(ValueError, match="latent-start"):
+        replace(klein, operations={Operation.TEXT_TO_IMAGE: "Flux2KleinPipeline",
+                                   Operation.REFERENCE_EDIT: "Flux2KleinPipeline"})
 
 
 @pytest.mark.parametrize(("class_name", "components"), [
@@ -204,7 +207,7 @@ def test_klein_task_classes_come_from_its_family(monkeypatch, tmp_path):
     base, img2img, inpaint = local_image.resolve_classes(KLEIN)
     sys.modules.pop("diffusers", None)
     assert base is classes["Flux2KleinPipeline"]
-    assert img2img is None
+    assert img2img is classes["Flux2KleinPipeline"]
     assert inpaint is classes["Flux2KleinInpaintPipeline"]
 
 
@@ -233,32 +236,34 @@ def _options(kind: str) -> list[str]:
     return control["options"]
 
 
-def test_klein_is_not_offered_for_image_to_image(klein_slot):
+def test_klein_is_offered_for_image_to_image(klein_slot):
     assert "klein" in _options("image_local")
     assert "klein" in _options("inpaint")
     assert "klein" in _options("outpaint")
-    assert "klein" not in _options("img2img")
-    assert "unavailable_reason" not in _entry("img2img")
+    assert "klein" in _options("img2img")
 
 
-def test_a_request_naming_klein_for_image_to_image_is_refused(klein_slot):
+def test_a_request_naming_klein_for_image_to_image_is_built(klein_slot):
     from backend.app.routers.images import common_params
 
-    with pytest.raises(HTTPException) as refused:
-        common_params({"prompt": "a cup", "model_variant": "klein"}, "img2img")
-    assert refused.value.status_code == 400
-    assert "FLUX.2 klein" in str(refused.value.detail)
-    assert "image-to-image" in str(refused.value.detail)
-    assert common_params({"prompt": "a cup", "model_variant": "klein"}, "inpaint")
+    params = common_params({"prompt": "a cup", "model_variant": "klein"}, "img2img")
+    assert params["model_variant"] == "klein"
 
 
-def test_a_persisted_klein_image_to_image_job_fails_before_loading(klein_slot, monkeypatch):
+def test_references_reach_only_a_latent_start_image_to_image(klein_slot, monkeypatch):
     from PIL import Image
 
     monkeypatch.setattr(local_image, "_model_locked", lambda *a, **k: pytest.fail("loaded"))
-    with pytest.raises(ValueError, match=r"no image-to-image pipeline for FLUX\.2 klein"):
+    image = Image.new("RGB", (8, 8))
+    with pytest.raises(ValueError, match="takes no reference images"):
+        local_image.generate(mode="img2img", prompt="a cup", seed=1, model="org/custom-sdxl",
+                             image=image, references=[image])
+    with pytest.raises(ValueError, match="at most 4 reference images"):
         local_image.generate(mode="img2img", prompt="a cup", seed=1, model=KLEIN,
-                             image=Image.new("RGB", (8, 8)))
+                             image=image, references=[image] * 5)
+    with pytest.raises(ValueError, match="does not use reference images"):
+        local_image.generate(mode="inpaint", prompt="a cup", seed=1, model=KLEIN,
+                             image=image, mask=image.convert("L"), references=[image])
 
 
 def test_flow_samplers_are_refused_for_sdxl(hub):
@@ -282,11 +287,11 @@ def test_the_sampler_picker_follows_the_models_scheduler_kind(monkeypatch):
         "sampler"] == "lcm"
 
 
-def test_a_studio_plan_does_not_route_klein_image_to_image_locally():
+def test_a_studio_plan_routes_klein_image_to_image_locally():
     from backend.app.studio.resolver import Slot, _serves
 
     slot = Slot(target="local", role="image", variant="klein", repo=KLEIN)
     ctx = SimpleNamespace(resource_for_repo=lambda repo: "hf:" + repo)
     model_id = "hf:" + KLEIN
     assert _serves(slot, "inpaint", "local", model_id, ctx)
-    assert not _serves(slot, "image_to_image", "local", model_id, ctx)
+    assert _serves(slot, "image_to_image", "local", model_id, ctx)

@@ -241,6 +241,17 @@ names the `model_variant` setting that would use it. Setting
 the reference images are still sent; `null` clears it. The stored job carries the adapter as an
 ordinary `loras` entry, so a rerun replays it.
 
+When an adapter is applied and the kind has finishing, the compiler also
+turns on face detail for small faces (`finish: custom`, `post_detail: true`,
+`detail_faces: small`, keeping an upscale the state asked for), so a
+full-body shot's face is re-rendered with the same model, adapter and
+identity references (`face_detail_on`). Faces already larger than about a
+ninth of the image's side are left as they are, and the output's `post`
+record counts both. `state.settings.face_detail: false` turns it off
+(`face_detail_off`); a finishing the state set that already details faces
+is left alone (`face_detail_as_set`), and `finish: photoreal` cannot carry a
+detail pass (`face_detail_not_applied`). See [Face detail](api.md#face-detail).
+
 #### A region without painting
 
 `intent.mask` takes a mask asset id or a shape, in fractions 0 to 1 of the

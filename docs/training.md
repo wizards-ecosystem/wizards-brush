@@ -171,7 +171,11 @@ once, not how often it is right.
   whose identity is the character applies the adapter when the job's model
   is the klein variant it is pinned to, and says so in `compiled.decisions`;
   `state.settings.character_adapters: false` turns that off. The model is
-  never switched to fit the adapter. Other routes (the generator forms,
+  never switched to fit the adapter. The same turn re-renders the image's
+  small faces with the adapter and the identity references
+  (`state.settings.face_detail: false` turns that off), which is where an
+  adapter's likeness is weakest: faces about 50-60 px wide at 768 px scored
+  0.52-0.55 where close shots scored 0.58-0.79 (measured 2026-12-13). Other routes (the generator forms,
   presets, Variant Sets) do not add it on their own; the attached file can
   be picked in the LoRA picker like any other adapter, and its sidecar
   recommends the measured scale.

@@ -122,6 +122,10 @@ class FamilySpec:
     # counts; the others use the classic `> 1` rule.
     cfg_above: float = 1.0
     shared_encoder: EncoderModel | None = None
+    # diffusers has no image-to-image pipeline for the family: image_to_image
+    # runs its text-to-image class from the encoded init image at the
+    # strength's sigma (generators/latent_start.py).
+    latent_start: bool = False
 
     def __post_init__(self) -> None:
         if not self.pipeline_classes:
@@ -132,6 +136,9 @@ class FamilySpec:
             raise ValueError(f"{self.id}: {self.large_text_encoder} is not one of its encoders")
         if self.max_reference_images is not None and Operation.REFERENCE_EDIT not in self.operations:
             raise ValueError(f"{self.id}: a reference limit without reference_edit")
+        if self.latent_start and (self.operations.get(Operation.IMAGE_TO_IMAGE)
+                                  != self.operations[Operation.TEXT_TO_IMAGE]):
+            raise ValueError(f"{self.id}: latent-start image_to_image runs the text-to-image class")
         object.__setattr__(self, "operations", MappingProxyType(
             {Operation(k): v for k, v in self.operations.items()}))
 
@@ -168,6 +175,7 @@ FAMILIES: tuple[FamilySpec, ...] = (
         pipeline_classes=("Flux2KleinPipeline",),
         operations={
             Operation.TEXT_TO_IMAGE: "Flux2KleinPipeline",
+            Operation.IMAGE_TO_IMAGE: "Flux2KleinPipeline",
             Operation.INPAINT: "Flux2KleinInpaintPipeline",
             Operation.REFERENCE_EDIT: "Flux2KleinPipeline",
         },
@@ -179,6 +187,7 @@ FAMILIES: tuple[FamilySpec, ...] = (
         # for [klein] (docs.bfl.ai/flux_2/flux2_overview, model comparison table).
         max_reference_images=4,
         shared_encoder=QWEN3,
+        latent_start=True,
     ),
     FamilySpec(
         id="flux", label="FLUX.1",

@@ -107,6 +107,16 @@ def detail_model(src_meta: dict) -> tuple[str, bool]:
     return (src_model if same_model else settings.local_image_model), same_model
 
 
+def identity_assets(src_meta: dict) -> list[int]:
+    """The asset ids a source image's reference plan sent as identity, in order."""
+    plan = src_meta.get("reference_plan")
+    if not isinstance(plan, list):
+        return []
+    return [int(e["asset_id"]) for e in plan
+            if isinstance(e, dict) and e.get("role") == "identity"
+            and isinstance(e.get("asset_id"), int)]
+
+
 def _detail_handler(job_id: int, p: dict, cb: ProgressCb) -> dict:
     from ..generators import detailer
 
@@ -114,30 +124,45 @@ def _detail_handler(job_id: int, p: dict, cb: ProgressCb) -> dict:
     src_meta = p.get("src_meta", {})
     warnings: list[str] = []
     model, same_model = detail_model(src_meta)
+    loras = list(src_meta.get("loras") or [])
+    identity = [Image.open(path).convert("RGB") for path in p.get("identity_paths") or []]
+    model, switched = detailer.choose_model(
+        model if same_model else None, default=model, adapters=loras,
+        identity=bool(identity or identity_assets(src_meta)))
+    if switched:
+        warnings.append(switched)
     src = _src_image(p)
     denoise = as_float(p.get("denoise"), 0.35, 0.1, 0.9)
     targets = tuple(p.get("targets") or ["face"])
-    img, n = detailer.refine(
+    faces = str(p.get("detail_faces") or "all")
+    detail = detailer.refine(
         src,
         prompt=p.get("prompt", ""), negative=str(src_meta.get("negative_prompt", "")),
         denoise=denoise,
         targets=targets,
         seed=int(src_meta.get("seed", 0) or 0),
         model=model,
-        loras=list(src_meta.get("loras") or []) if same_model else [],
+        loras=loras if same_model else [],
         sampler=str(src_meta.get("sampler") or "default") if same_model else "default",
+        references=identity if same_model else [], faces=faces,
         warnings=warnings,
         progress_cb=cb,
     )
-    if n == 0:
+    if detail.refined == 0:
+        if detail.skipped_large:
+            raise RuntimeError(
+                f"every detected face ({detail.skipped_large}) is already large enough; "
+                "nothing to refine. Send detail_faces \"all\" to re-render them anyway")
         raise RuntimeError("no faces/hands detected — nothing to refine")
-    aid = persist_image(img, job_id=job_id, generator="detail",
+    aid = persist_image(detail.image, job_id=job_id, generator="detail",
                         meta=derivative_meta(
                             src_meta, operations="detail", input_size=src.size,
-                            output_size=img.size,
+                            output_size=detail.image.size,
                             details={
-                                "regions": n, "denoise": denoise, "targets": list(targets),
-                                "model": model,
+                                **detail.record(), "denoise": denoise,
+                                "targets": list(targets), "faces": faces, "model": model,
+                                "adapters": [str(a.get("path") if isinstance(a, dict) else a)
+                                             for a in loras] if same_model else [],
                                 "source_asset_id": p.get("source_asset_id"),
                             },
                         ) | ({"warnings": warnings} if warnings else {}), tag="detailed")
@@ -303,10 +328,17 @@ def _face_params(a: Asset, raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def _detail_params(a: Asset, raw: dict[str, Any]) -> dict[str, Any]:
+    from ..generators.detailer import DETAIL_FACES
+
     targets = [t for t in (raw.get("targets") or ["face"]) if t in ("face", "hand")]
+    faces = raw.get("detail_faces", "all")
+    identity = [asset.path for asset_id in identity_assets(a.meta)
+                if (asset := db.get_asset(asset_id)) is not None]
     return {**_source(a), "prompt": str(raw.get("prompt") or "")[:MAX_PROMPT],
             "denoise": as_float(raw.get("denoise"), 0.35, 0.1, 0.9),
-            "targets": targets or ["face"]}
+            "targets": targets or ["face"],
+            "detail_faces": faces if faces in DETAIL_FACES else "all",
+            **({"identity_paths": identity} if identity else {})}
 
 
 def _interpolate_params(a: Asset, raw: dict[str, Any]) -> dict[str, Any]:
@@ -385,12 +417,16 @@ TOOLS: dict[str, Tool] = {t.kind: t for t in (
          _upscale_params),
     Tool("face_restore", "Face restore", "GFPGAN over every detected face.",
          (), _face_params),
-    Tool("detail", "Detail", "Re-render detected faces or hands with a masked low-denoise pass.",
+    Tool("detail", "Detail",
+         "Re-render detected faces or hands at low denoise with the image's own model, "
+         "adapters and identity references, blended back through a face-tight mask.",
          ({"name": "prompt", "label": "Prompt", "type": "textarea", "default": ""},
           {"name": "denoise", "label": "Denoise", "type": "slider", "default": 0.35,
            "min": 0.1, "max": 0.9, "step": 0.05},
           {"name": "targets", "label": "Targets", "type": "multiselect", "default": ["face"],
-           "options": ["face", "hand"]}),
+           "options": ["face", "hand"]},
+          {"name": "detail_faces", "label": "Faces", "type": "select", "default": "all",
+           "options": ["all", "small"]}),
          _detail_params),
     Tool("matte", "Background matte",
          "Cut the subject out onto transparency, or save it (or its surroundings) as a mask.",

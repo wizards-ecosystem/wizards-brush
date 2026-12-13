@@ -66,7 +66,8 @@ def test_a_zero_sized_image_does_not_divide_by_zero():
 def test_refine_uses_the_selected_models_recipe(monkeypatch):
     from backend.app.generators import detailer, local_image
 
-    monkeypatch.setattr(detailer, "detect_regions", lambda *_a, **_kw: [box(200, 200, 100, 100)])
+    monkeypatch.setattr(detailer, "find_regions",
+                        lambda *_a, **_kw: [detailer.Region(box(200, 200, 100, 100), "face")])
     captured = {}
 
     def fake_generate(**kwargs):
@@ -74,11 +75,11 @@ def test_refine_uses_the_selected_models_recipe(monkeypatch):
         return kwargs["image"]
 
     monkeypatch.setattr(local_image, "generate", fake_generate)
-    _out, count = detailer.refine(
+    detail = detailer.refine(
         Image.new("RGB", (768, 768)), prompt="portrait", negative="blurry",
         model="custom/sdxl", steps=30, guidance=3.5,
     )
-    assert count == 1
+    assert detail.refined == 1
     assert captured["steps"] == 30
     assert captured["guidance"] == 3.5
     assert captured["negative_prompt"] == "blurry"
@@ -88,8 +89,9 @@ def test_refine_uses_the_selected_models_recipe(monkeypatch):
 def test_refine_keeps_the_jobs_adapters_and_sampler(monkeypatch):
     from backend.app.generators import detailer, local_image
 
-    monkeypatch.setattr(detailer, "detect_regions",
-                        lambda *_a, **_kw: [box(100, 100, 100, 100), box(400, 400, 100, 100)])
+    monkeypatch.setattr(detailer, "find_regions", lambda *_a, **_kw: [
+        detailer.Region(box(100, 100, 100, 100), "face"),
+        detailer.Region(box(400, 400, 100, 100), "face")])
     captured = {}
 
     def generate(**kw):
@@ -111,17 +113,17 @@ def test_a_hand_is_prompted_as_a_hand(monkeypatch):
     from backend.app.generators import detailer, local_image
 
     found = {"face": [box(100, 100, 120, 120)], "hand": [box(400, 400, 110, 110)]}
-    monkeypatch.setattr(detailer, "detect_regions",
-                        lambda _img, targets=("face",): [b for t in targets for b in found[t]])
+    monkeypatch.setattr(detailer, "find_regions", lambda _img, targets=("face",): [
+        detailer.Region(b, t) for t in targets for b in found[t]])
     prompts: list[str] = []
     def generate(**kw):
         prompts.append(kw["prompt"])
         return kw["image"]
 
     monkeypatch.setattr(local_image, "generate", generate)
-    _out, count = detailer.refine(Image.new("RGB", (768, 768)), prompt="a knight",
-                                  targets=("face", "hand"))
-    assert count == 2
+    detail = detailer.refine(Image.new("RGB", (768, 768)), prompt="a knight",
+                             model="custom/sdxl", targets=("face", "hand"))
+    assert detail.refined == 2
     assert sorted(prompts) == ["highly detailed face, a knight", "highly detailed hand, a knight"]
 
 
