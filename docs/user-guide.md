@@ -8,8 +8,8 @@ core controls; Full controls exposes the model-specific surface.
 
 The rail on the left (the bar at the bottom on a phone) has four places:
 
-- **Create** is where images are made. It opens on the Studio; its tabs hold
-  **All processes** (every classic generator form, with X/Y grids, wildcards
+- **Create** is where images are made. It opens on a conversation (below); its
+  tabs hold the preset-first **Studio**, **All processes** (every classic generator form, with X/Y grids, wildcards
   and prompt history), **Tools** and **Canvas**.
 - **Library** holds everything you have made. Its **Trash** tab shows deleted
   items, which you can restore or purge.
@@ -30,8 +30,8 @@ place.
 ## Make a first image
 
 1. Open **Create -> All processes** and choose **New image** under **From a
-   description**. The Studio, the first tab of Create, does the same from a
-   preset.
+   description**. The **Studio** tab of Create does the same from a preset,
+   and a conversation (below) does it from a sentence.
 2. Write what should be visible, including subject, setting, light, and medium.
 3. Keep the default size and quality for the first run.
 4. Submit the job, then follow its stage and preview in **Activity**.
@@ -40,6 +40,37 @@ place.
 A seed makes a workflow repeatable only when the model and effective settings
 also match. Reuse from the asset inspector restores the recorded values; values
 that no longer exist are surfaced rather than silently substituted.
+
+## Conversations
+
+**Create** opens on your most recent conversation, with the list of
+conversations on the left (behind the clock button on a phone). Each one keeps
+every turn you made, and you can reopen it months later and carry on.
+
+- **Start from a character.** With no conversation open, your saved
+  characters are offered as starts; **Use in Create** on a character or outfit
+  does the same. The character and outfit then appear as chips above the text
+  box and stay with the conversation until you remove or replace them. **Add
+  reference** binds a character, outfit, style or scene you saved, or pictures
+  from the library, to a role.
+- **Describe and send.** Your words are the prompt. Enter sends; Shift+Enter
+  starts a new line. Before you send, one line under the box says what will
+  run (how many images, where, with which model and references), and anything
+  the app would refuse is shown beside the control it concerns.
+- **Edit and variations.** Every image has **Select**, **Edit this** and
+  **More like this**. Editing changes that image as your words say. More like
+  this makes new images that keep what you tick (character and outfit by
+  default) and choose how many; your words are kept with the turn but the
+  model is given the prompt that made the image, unless you write a new
+  description.
+- **Branching.** **Continue from here** on an earlier turn makes your next
+  message a new branch from it; nothing later is lost. Where a turn has other
+  versions, **1 of 2** switches between them. A failed turn has **Retry**,
+  which tries it again as another version.
+- **How this was made.** Every turn has this disclosure: where it ran and why,
+  the prompt and what the model was finally told, the pictures it saw in
+  order with their roles, each decision taken, and anything that was not used
+  and why.
 
 ## Start from an image
 

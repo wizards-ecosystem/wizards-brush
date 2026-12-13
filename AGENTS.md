@@ -292,6 +292,17 @@
   `revision`; a 409 never overwrites. Reference health is worded from the identity report
   with numbers behind a disclosure. `lib/characterHandoff.ts` is the one shape passed to
   Create in router state. Generic sets keep the older page at `/characters/sets`
+- `frontend/src/pages/Create.tsx` + `components/create/` - the conversation workspace at
+  `/` (the Studio moved to `/create/studio`; a Studio hand-over sent to `/` is passed on by
+  `App.tsx` `CreateHome`). `lib/intent.ts` `assembleTurn` is **the one place** a turn's
+  `{text, intent, state}` is built from composer state and the inherited state: only real
+  changes are sent, clears as `null`, a replaced role leaves `keep`, and a variations turn's
+  model text is `intent.prompt` (its `text` is never sent to the model). A planner fills the
+  same `Composer`. Turns are created with `compile: true`; the dry run is debounced and
+  aborted when stale, and `refusalSlot(field)` puts a refusal beside its control. The
+  thread mounts the newest `THREAD_PAGE` turns, each reading its whole turn once through
+  `useTurnView` (statuses as one string, so progress never re-renders a turn; tiles are
+  reserved at the final shape so arrivals do not move the page). URLs: `?session=&turn=`
 - **Subscribe narrowly.** A component that draws one job or one preview uses
   `store/selectors.ts` (`useJob`, `usePreview`, `useActiveJobIds`, `useJobsById`), never
   the whole `jobs` or `previews` map: both are replaced on every event and preview frame.
