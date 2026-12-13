@@ -69,10 +69,11 @@ export function SystemConnection() {
           description="Connect the Remote GPU lane used for image and video jobs."
         >
           <p className="text-xs leading-relaxed text-muted">
-            Run the published worker image{" "}
+            A remote session is another install of this app started as a session host: the published image{" "}
             <code className="technical text-accent">ghcr.io/wizards-ecosystem/wizards-brush-remote-gpu</code>{" "}
-            on GPU hardware you operate, or let Start GPU rent it for you. Enter its public HTTPS URL below.
-            The shared secret from <code className="technical">.env</code> is sent with every request. See the{" "}
+            on GPU hardware you operate, or one Start GPU starts for you. Enter its URL below. The shared
+            secret is the host's <code className="technical">API_TOKEN</code> and is sent with every request.
+            See the{" "}
             <a
               className="text-accent underline hover:text-ink"
               href="https://github.com/wizards-ecosystem/wizards-brush/blob/main/docs/remote-gpu.md"
@@ -89,7 +90,7 @@ export function SystemConnection() {
               <input
                 id="remote-gpu-url"
                 className="input"
-                placeholder="https://….trycloudflare.com"
+                placeholder="https://host.example"
                 value={shownUrl}
                 disabled={!data}
                 onChange={(event) => setUrl(event.target.value)}
