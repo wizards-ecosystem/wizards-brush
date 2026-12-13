@@ -27,70 +27,70 @@ class Shot:
     prompt: str
 
 
-_KEEP = ("Keep her face, hair and features exactly as in the reference image. "
+_KEEP = ("Keep the face, hair and features exactly as in the reference image. "
          "Photograph, natural skin texture.")
 
 SHOTS: tuple[Shot, ...] = (
     Shot("front_studio", "close_up",
-         "Close-up portrait of the same woman looking straight at the camera, neutral "
+         "Close-up portrait of the same person looking straight at the camera, neutral "
          "expression, plain grey studio background, soft even light."),
     Shot("three_quarter_smile", "close_up",
-         "Close-up of the same woman turned three-quarters to the left, smiling, warm "
+         "Close-up of the same person turned three-quarters to the left, smiling, warm "
          "window light, blurred living room behind her."),
     Shot("profile_left", "close_up",
-         "Head-and-shoulders side profile of the same woman facing left, white wall "
+         "Head-and-shoulders side profile of the same person facing left, white wall "
          "behind her, hard afternoon sunlight."),
     Shot("laughing_outdoor", "close_up",
-         "Close-up of the same woman laughing outdoors in a park, wearing a red knit "
+         "Close-up of the same person laughing outdoors in a park, wearing a red knit "
          "sweater, overcast daylight."),
     Shot("serious_night", "close_up",
-         "Head-and-shoulders portrait of the same woman with a serious expression at "
+         "Head-and-shoulders portrait of the same person with a serious expression at "
          "night on a city street, neon signs, cool blue light."),
     Shot("glasses_library", "close_up",
-         "Close-up of the same woman wearing round glasses in a library, reading lamp "
+         "Close-up of the same person wearing round glasses in a library, reading lamp "
          "light, bookshelves behind her."),
     Shot("half_cafe", "half_body",
-         "Waist-up photo of the same woman sitting in a cafe wearing a denim jacket, "
+         "Waist-up photo of the same person sitting in a cafe wearing a denim jacket, "
          "holding a cup, morning light."),
     Shot("half_office", "half_body",
-         "Waist-up photo of the same woman in a navy blazer standing in a modern "
+         "Waist-up photo of the same person in a navy blazer standing in a modern "
          "office, looking at the camera, fluorescent light."),
     Shot("half_beach", "half_body",
-         "Waist-up photo of the same woman on a beach at sunset wearing a white linen "
-         "shirt, golden backlight, wind in her hair."),
+         "Waist-up photo of the same person on a beach at sunset wearing a white linen "
+         "shirt, golden backlight, wind in their hair."),
     Shot("half_kitchen", "half_body",
-         "Half-body photo of the same woman cooking in a kitchen wearing a green apron "
+         "Half-body photo of the same person cooking in a kitchen wearing a green apron "
          "over a grey t-shirt, looking down at a pan."),
     Shot("half_snow", "half_body",
-         "Waist-up photo of the same woman in a black winter coat and scarf on a snowy "
-         "street, cold daylight, looking over her shoulder."),
+         "Waist-up photo of the same person in a black winter coat and scarf on a snowy "
+         "street, cold daylight, looking over their shoulder."),
     Shot("half_rain", "half_body",
-         "Waist-up photo of the same woman holding a transparent umbrella in the rain, "
+         "Waist-up photo of the same person holding a transparent umbrella in the rain, "
          "yellow raincoat, evening street lights."),
     Shot("full_street", "full_body",
-         "Full-body photo of the same woman walking on a city sidewalk in jeans, white "
+         "Full-body photo of the same person walking on a city sidewalk in jeans, white "
          "sneakers and a beige trench coat, daylight."),
     Shot("full_park", "full_body",
-         "Full-body photo of the same woman standing in a park in a blue summer dress, "
+         "Full-body photo of the same person standing in a park in a blue linen shirt and shorts, "
          "trees behind her, bright sun."),
     Shot("full_studio", "full_body",
-         "Full-body photo of the same woman standing against a white studio backdrop "
+         "Full-body photo of the same person standing against a white studio backdrop "
          "in a black turtleneck and grey trousers, even studio light."),
     Shot("full_stairs", "full_body",
-         "Full-body photo of the same woman sitting on stone steps in a hoodie and "
+         "Full-body photo of the same person sitting on stone steps in a hoodie and "
          "cargo pants, shade, relaxed pose."),
     Shot("full_hiking", "full_body",
-         "Full-body photo of the same woman hiking on a mountain trail with a "
+         "Full-body photo of the same person hiking on a mountain trail with a "
          "backpack, outdoor gear, cloudy sky."),
     Shot("full_gallery", "full_body",
-         "Full-body photo of the same woman in an elegant burgundy evening dress in an "
+         "Full-body photo of the same person in elegant burgundy evening wear in an "
          "art gallery, spotlights."),
 )
 
 
 EDITS: tuple[Shot, ...] = (
     Shot("sweater", "close_up",
-         "Change only her clothing to a dark green wool sweater. Keep the pose, framing, "
+         "Change only the clothing to a dark green wool sweater. Keep the pose, framing, "
          "expression and background."),
     Shot("street", "close_up",
          "Change only the background to a city street at dusk with soft bokeh lights. Keep "
@@ -99,7 +99,7 @@ EDITS: tuple[Shot, ...] = (
          "Change only the lighting to warm golden-hour sunlight from the side. Keep the "
          "pose, framing, clothing and background."),
     Shot("denim", "close_up",
-         "Change only her clothing to a denim jacket over a white t-shirt. Keep the pose, "
+         "Change only the clothing to a denim jacket over a white t-shirt. Keep the pose, "
          "framing, expression and background."),
     Shot("forest", "close_up",
          "Change only the background to a green forest in soft daylight. Keep the pose, "

@@ -13,6 +13,7 @@ Diffusers are imported inside the functions.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from PIL import Image
@@ -28,7 +29,8 @@ def _from(repo: str, revision: str | None) -> dict[str, Any]:
             "local_files_only": True}
 
 
-def encode_images(repo: str, revision: str | None, images: list[Image.Image]) -> list[Any]:
+def encode_images(repo: str, revision: str | None, images: list[Image.Image],
+                  tick: Callable[[int], object] = lambda done: None) -> list[Any]:
     """Normalised, patchified latents (1, 128, h/16, w/16) per image, on the CPU."""
     import numpy as np
     import torch
@@ -50,12 +52,14 @@ def encode_images(repo: str, revision: str | None, images: list[Image.Image]) ->
                 latents = latents.view(b, c, h // 2, 2, w // 2, 2).permute(0, 1, 3, 5, 2, 4)
                 latents = latents.reshape(b, c * 4, h // 2, w // 2)
                 out.append(((latents - mean) / std).to(torch.bfloat16).cpu())
+                tick(len(out))
     finally:
         del vae
     return out
 
 
-def encode_prompts(repo: str, revision: str | None, prompts: list[str]) -> list[Any]:
+def encode_prompts(repo: str, revision: str | None, prompts: list[str],
+                   tick: Callable[[int], object] = lambda done: None) -> list[Any]:
     """Prompt embeddings (1, 512, 7680) per prompt, on the CPU."""
     import torch
     from diffusers import Flux2KleinPipeline
@@ -73,6 +77,7 @@ def encode_prompts(repo: str, revision: str | None, prompts: list[str]) -> list[
                     encoder, tokenizer, prompt, dtype=torch.bfloat16, device=torch.device("cuda"),
                     max_sequence_length=MAX_TOKENS, hidden_states_layers=list(TEXT_LAYERS))
                 out.append(embeds.cpu())
+                tick(len(out))
     finally:
         del encoder
     return out

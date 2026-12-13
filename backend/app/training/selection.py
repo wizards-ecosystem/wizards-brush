@@ -7,9 +7,14 @@ checkpoint is a candidate only while its probes still follow their prompts:
 the framings must still order by face size (close-up > half body > full body)
 at least as often as the model without an adapter manages, or half the time,
 and the renders for different prompts must still differ from each other by at
-least half as much as the baseline's do. Among candidates, the highest mean
-held-out likeness wins; a tie goes to the earlier step. These are automated
-estimates, labelled as such wherever they are shown.
+least half as much as the baseline's do, and they must not resemble one
+training photo much more than the held-out set (`copy_gap`). Among candidates,
+the highest mean held-out likeness wins; a tie goes to the earlier step.
+
+Choosing the best of several noisy means favours whichever drew lucky
+probes, so the choice is then confirmed on fresh seeds: the adapter and the
+baseline render the same prompts again and the paired gain decides. These are
+automated estimates, labelled as such wherever they are shown.
 """
 from __future__ import annotations
 
@@ -18,6 +23,14 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 ORDER = ("close_up", "half_body", "full_body")
+# A checkpoint whose probes sit this much closer to one training photo than to
+# the held-out set, beyond what the baseline shows, is reproducing photos.
+COPY_GAP_MARGIN = 0.15
+# The confirmation must raise held-out likeness by at least this much on
+# average, with a paired t statistic of at least `MIN_T` over fresh seeds.
+MIN_GAIN = 0.05
+MIN_T = 2.0
+T_CAP = 99.0
 
 
 def _mean(values: Sequence[float]) -> float | None:
@@ -72,6 +85,10 @@ def guard(summary: Mapping[str, Any], baseline: Mapping[str, Any]) -> list[str]:
     need = min(float(base_order), 0.5) if base_order is not None else 0.5
     if order is not None and order + 1e-9 < need:
         reasons.append(f"framing followed the prompt in {order:.0%} of seeds (needs {need:.0%})")
+    gap, base_gap = summary.get("copy_gap"), baseline.get("copy_gap")
+    if gap is not None and gap - max(0.0, float(base_gap or 0.0)) > COPY_GAP_MARGIN:
+        reasons.append(f"probes resemble one training photo more than the held-out set "
+                       f"(copy gap {gap:.3f}, baseline {float(base_gap or 0.0):.3f})")
     distinct, base_distinct = summary.get("distinct"), baseline.get("distinct")
     if distinct is not None and base_distinct and distinct < 0.5 * float(base_distinct):
         reasons.append(f"probes for different prompts are too alike ({distinct:.1f} bits apart, "
@@ -98,3 +115,28 @@ def choose_scale(scales: Mapping[float, Mapping[str, Any]],
     eligible = [(float(s["likeness"]), -abs(scale - 1.0), scale) for scale, s in scales.items()
                 if not guard(s, baseline) and s.get("likeness") is not None]
     return max(eligible)[2] if eligible else None
+
+
+def confirm(adapter: Sequence[Mapping[str, Any]], baseline: Sequence[Mapping[str, Any]], *,
+            min_gain: float = MIN_GAIN, min_t: float = MIN_T) -> dict[str, Any]:
+    """Whether fresh probes with the adapter beat the same probes without it.
+
+    Probes pair by (framing, seed); a pair counts when both found a face. It
+    passes when at least half the probes pair, the mean gain is `min_gain` or
+    more and the paired t statistic is `min_t` or more.
+    """
+    before = {(r.get("framing"), r.get("seed")): r.get("likeness") for r in baseline}
+    gains = [float(r["likeness"]) - float(b) for r in adapter
+             if r.get("likeness") is not None
+             and (b := before.get((r.get("framing"), r.get("seed")))) is not None]
+    out: dict[str, Any] = {"probes": len(adapter), "pairs": len(gains), "gain": None,
+                           "t": None, "min_gain": min_gain, "min_t": min_t, "passes": False}
+    if len(gains) < 2:
+        return out
+    mean = math.fsum(gains) / len(gains)
+    spread = math.sqrt(math.fsum((g - mean) ** 2 for g in gains) / (len(gains) - 1))
+    t = (mean / (spread / math.sqrt(len(gains))) if spread > 0
+         else math.copysign(T_CAP, mean) if mean else 0.0)
+    out.update(gain=round(mean, 4), t=round(max(-T_CAP, min(T_CAP, t)), 2),
+               passes=len(gains) * 2 >= len(adapter) and mean >= min_gain and t >= min_t)
+    return out

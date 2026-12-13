@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Make a character profile from one portrait, with synthetic images only.
 
-    OUTPUT_DIR=.runtime/tmp/pack/output python scripts/character_pack.py \\
+    python scripts/character_pack.py --library .runtime/tmp/pack/output \\
         --source portrait.png --name "Synthetic character" --report pack.json
 
 Each shot in `training.bootstrap.SHOTS` is rendered by FLUX.2 klein reference
 editing from the source, and the renders that pass are varied by
 `bootstrap.EDITS`. Renders whose face matches the source at the face identity
 bound become entries of a new character reference set, after the
-source itself; the report lists every render with its score. Use it with a
-scratch OUTPUT_DIR: the images and the set are written into that library.
+source itself; the report lists every render with its score. The images and
+the set are written into the scratch library named by --library, never into
+the app's own output folder.
 """
 from __future__ import annotations
 
@@ -30,6 +31,8 @@ KLEIN = "black-forest-labs/FLUX.2-klein-4B"
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--library", required=True, type=Path,
+                        help="a scratch library folder inside the checkout")
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--name", default="Synthetic character")
     parser.add_argument("--report", required=True, type=Path)
@@ -38,6 +41,15 @@ def main() -> int:
     parser.add_argument("--steps", type=int, default=4)
     parser.add_argument("--quality", default="Standard")
     args = parser.parse_args()
+    library = args.library.resolve()
+    live = {(ROOT / "output").resolve()}
+    if os.environ.get("OUTPUT_DIR"):
+        live.add((ROOT / os.environ["OUTPUT_DIR"]).resolve())
+    if library in live:
+        print("Refusing to write into the app's own library; name a scratch folder.",
+              file=sys.stderr)
+        return 2
+    os.environ["OUTPUT_DIR"] = str(library)
 
     from backend.app import db, references
     from backend.app.generators import identity, local_image
@@ -46,9 +58,6 @@ def main() -> int:
     from backend.app.training import bootstrap, memory
     from backend.app.utils.io import save_image
 
-    if "OUTPUT_DIR" not in os.environ:
-        print("Set OUTPUT_DIR to a scratch library first.", file=sys.stderr)
-        return 2
     db.init_db()
     source = identity.as_rgb(Image.open(args.source))
     timings: list[float] = []

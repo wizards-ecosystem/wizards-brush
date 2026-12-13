@@ -3,7 +3,8 @@
 `plan` is a dry run that writes nothing. Creating a run freezes the plan and
 queues one `adapter_train` job; the run's progress is that job's progress and
 it is canceled through the ordinary job cancel. Resuming queues a new job for
-the same run, which continues from what the run saved.
+the same run, which continues from what the run saved. Deleting a run removes
+its files and its adapter.
 """
 from __future__ import annotations
 
@@ -13,10 +14,11 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..training import families, runs, service
+from ..training import families, retention, runs, service
 from .common import error_responses, normalize_request_id, submit
 
 router = APIRouter(tags=["training"])
+_CREATING = asyncio.Lock()
 
 
 class TrainingPlanRequest(BaseModel):
@@ -63,10 +65,11 @@ async def create_training(set_id: int, body: TrainingCreateRequest) -> dict[str,
     request_id = normalize_request_id(body.request_id)
     if request_id and (existing := await asyncio.to_thread(runs.by_request, request_id)):
         return {**runs.view(existing), "duplicate": True}
-    row = await asyncio.to_thread(service.create, set_id, body.settings, body.revision,
-                                  request_id=request_id, caption_overrides=body.captions)
-    assert row.id is not None
-    await _queue(row.id)
+    async with _CREATING:
+        row = await asyncio.to_thread(service.create, set_id, body.settings, body.revision,
+                                      request_id=request_id, caption_overrides=body.captions)
+        assert row.id is not None
+        await _queue(row.id)
     return {**runs.view(runs.require(row.id)), "duplicate": False}
 
 
@@ -85,6 +88,16 @@ async def read_training(run_id: int) -> dict[str, Any]:
 @router.post("/training-runs/{run_id}/resume", responses=error_responses(404, 409))
 async def resume_training(run_id: int) -> dict[str, Any]:
     """Queue a new job for an unfinished run; it continues from its last checkpoint."""
-    await asyncio.to_thread(service.resumable, run_id)
-    await _queue(run_id)
+    async with _CREATING:
+        await asyncio.to_thread(service.resumable, run_id)
+        await _queue(run_id)
     return runs.view(runs.require(run_id))
+
+
+@router.delete("/training-runs/{run_id}", responses=error_responses(404, 409))
+async def delete_training(run_id: int, detach: bool = False) -> dict[str, Any]:
+    """Delete a run with its files and its adapter. An adapter attached to a
+    character is refused (409 `attached`) unless `detach=true`, which first
+    removes it from the character as a new revision."""
+    async with _CREATING:
+        return await asyncio.to_thread(retention.delete, run_id, detach=detach)

@@ -1021,6 +1021,7 @@ POST /api/reference-sets/7/training
 
 GET /api/training-runs/3
 POST /api/training-runs/3/resume
+DELETE /api/training-runs/3?detach=false
 ```
 
 `plan` is a dry run and writes nothing. It reads the set's `identity` entries
@@ -1028,8 +1029,10 @@ and reports, per asset, whether it trains, is held out for evaluation (never
 trained on) or is rejected, with the reason: no face, more than one face, a
 near duplicate of an earlier entry, a face that disagrees with the rest of the
 set, or too small (an image that would need enlarging more than 2x for the
-chosen resolution). Training needs at least 10 usable references, of which
-about a fifth are held out across the framings present. `"captions": true`
+chosen resolution). About a fifth of the rest is held out across the framings
+present, and references whose faces are near-identical (one photograph
+re-exported or cropped) stay together on one side. Training needs at least 8
+references to train and 2 to hold out. `"captions": true`
 also writes the captions now (Florence-2 on the CPU, seconds per image);
 otherwise the run writes them before training. Captions describe clothing,
 setting and light, drop hair, eye, skin and age words, and name the person
@@ -1056,11 +1059,21 @@ when an unfinished run has no live job (after a restart). `evaluation` holds
 every probe score, labelled `automated estimate`: the held-out face likeness
 of the model without the adapter (`baseline`), of each checkpoint at scale 1,
 and of the chosen checkpoint at 0.75, 1 and 1.25. A checkpoint whose probes
-stop following their prompts (framing or variety) is not chosen, and loss is
-never used to choose. When the chosen adapter beats the baseline it is copied
-into the LoRA library (`trained/`), registered as a resource, and added to the
+stop following their prompts (framing or variety) or mostly reproduce one
+training photo is not chosen, and loss is never used to choose. The choice is
+then confirmed on fresh seeds against the baseline (`evaluation.confirmation`:
+paired `gain`, `t`, `passes`). When it passes, the adapter is copied into the
+LoRA library (`trained/`), registered as a resource, and added to the
 profile's `adapters` with its family, trigger and measured scale as a new
-revision of the set; otherwise the run fails and nothing is attached.
+revision of the set; otherwise the run fails and nothing is attached. The job
+holds the local GPU for the whole run, so other local jobs wait.
+
+A finished run keeps only its attached adapter; its crops, caches, probes and
+checkpoints are deleted. `DELETE /api/training-runs/{id}` removes a run with
+its files and adapter, answering `409 attached` (naming the character) while
+the adapter is on a profile unless `detach=true`. Purging a reference photo
+removes the working files of the runs planned from it; such a run answers
+`409 files_removed` to resume.
 `GET /api/training-runs?reference_set=7` lists a set's runs.
 
 ## Canvas

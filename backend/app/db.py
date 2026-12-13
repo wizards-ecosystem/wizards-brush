@@ -609,16 +609,20 @@ def purge_deleted(ids: list[int] | None = None, older_than_days: int | None = No
         for a in rows:
             _unlink_asset_files(a)
             s.delete(a)
+        purged = [int(a.id or 0) for a in rows]
         if rows:
-            gone = [a.id for a in rows]
             s.execute(sa_delete(FaceEmbedding).where(
-                FaceEmbedding.asset_id.in_(gone)))  # type: ignore[attr-defined]
-            s.execute(sa_delete(Evaluation).where(col(Evaluation.asset_id).in_(gone)))
+                FaceEmbedding.asset_id.in_(purged)))  # type: ignore[attr-defined]
+            s.execute(sa_delete(Evaluation).where(col(Evaluation.asset_id).in_(purged)))
             s.execute(sa_delete(Correction).where(or_(
-                col(Correction.root_asset_id).in_(gone), col(Correction.asset_id).in_(gone),
-                col(Correction.output_asset_id).in_(gone))))
+                col(Correction.root_asset_id).in_(purged), col(Correction.asset_id).in_(purged),
+                col(Correction.output_asset_id).in_(purged))))
         s.commit()
-        return len(rows)
+    if purged:
+        from .training import retention
+
+        retention.on_assets_purged(purged)
+    return len(purged)
 
 
 def count_deleted() -> int:

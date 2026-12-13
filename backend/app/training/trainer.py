@@ -60,6 +60,30 @@ def _cache_key(samples: Sequence[Sample]) -> str:
     return hashlib.sha256(joined.encode()).hexdigest()
 
 
+def encode(module: Any, repo: str, revision: str | None, samples: Sequence[Sample],
+           progress: Progress, release: Callable[[], None]) -> tuple[list[Any], list[Any]]:
+    """Latents, then prompt embeddings, one model at a time. `progress` is called
+    after every item, so a cancel raised there stops the phase within one image
+    or caption; `release` runs after each model either way."""
+    total = len(samples)
+    progress(0.0, f"encoding {total} images")
+    images = [s.load() for s in samples]
+    try:
+        latents = module.encode_images(
+            repo, revision, images,
+            lambda done: progress(0.5 * done / total, f"encoded image {done}/{total}"))
+    finally:
+        del images
+        release()
+    try:
+        embeds = module.encode_prompts(
+            repo, revision, [s.caption for s in samples],
+            lambda done: progress(0.5 + 0.5 * done / total, f"encoded caption {done}/{total}"))
+    finally:
+        release()
+    return latents, embeds
+
+
 def cache(family: TrainFamily, repo: str, revision: str | None, samples: Sequence[Sample],
           path: Path, progress: Progress) -> dict[str, Any]:
     """Latents and prompt embeddings for every sample, written to `path` once.
@@ -77,14 +101,7 @@ def cache(family: TrainFamily, repo: str, revision: str | None, samples: Sequenc
     module = conditioning(family)
     started = time.monotonic()
     torch.cuda.reset_peak_memory_stats()
-    progress(0.0, f"encoding {len(samples)} images")
-    images = [s.load() for s in samples]
-    latents = module.encode_images(repo, revision, images)
-    del images
-    _free()
-    progress(0.5, f"encoding {len(samples)} captions")
-    embeds = module.encode_prompts(repo, revision, [s.caption for s in samples])
-    _free()
+    latents, embeds = encode(module, repo, revision, samples, progress, _free)
     tensors: dict[str, Any] = {}
     for index, (lat, emb) in enumerate(zip(latents, embeds, strict=True)):
         tensors[f"latents.{index}"] = lat.contiguous()

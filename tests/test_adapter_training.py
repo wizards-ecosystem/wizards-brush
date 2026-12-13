@@ -41,19 +41,22 @@ from backend.app.training import (
     trainer,
 )
 
-DIM = 8
+DIM = 32
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _vector(i: int, wobble: float = 0.05) -> tuple[float, ...]:
+def _vector(i: int, wobble: float = 0.4) -> tuple[float, ...]:
+    """One person's face: cosine about 0.86 between different `i`."""
     v = [0.0] * DIM
     v[0] = 1.0
-    v[1 + i % (DIM - 1)] = wobble * (1 + i % 3)
+    v[1 + i % (DIM - 2)] = wobble
     return identity_eval.unit(v)
 
 
 def _other() -> tuple[float, ...]:
-    return identity_eval.unit([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0])
+    v = [0.0] * DIM
+    v[DIM - 1] = 1.0
+    return identity_eval.unit(v)
 
 
 # ---- pure planning ------------------------------------------------------------------------------
@@ -104,6 +107,24 @@ def test_the_split_is_deterministic_seeded_and_covers_every_framing():
         assert item.crop is None and item.bucket is None
 
 
+def test_one_photograph_never_lands_on_both_sides_of_the_split():
+    photo = _pattern((1, 2, 3), 1, size=(1024, 1024))
+    crop = photo.crop((100, 60, 924, 884)).resize((1024, 1024))
+    assert dataset.hamming(dataset.dhash(photo), dataset.dhash(crop)) > \
+        dataset.NEAR_DUPLICATE_BITS, "the crop is not caught as a near duplicate"
+    same_face = identity_eval.unit([*_vector(30)[:-1], 0.05])
+    refs = [_ref(i) for i in range(1, 11)]
+    refs.append(_ref(50, dhash=dataset.dhash(photo), vector=_vector(30), content="orig"))
+    refs.append(_ref(51, dhash=dataset.dhash(crop), vector=same_face, content="crop"))
+    assert sorted(len(g) for g in dataset.same_photo_groups(refs)) == [1] * 10 + [2]
+    together = 0
+    for seed in range(64):
+        roles = {i.asset_id: i.role for i in dataset.plan(refs, resolution=768, seed=seed).items}
+        assert roles[50] == roles[51] != "rejected"
+        together += roles[50] == "holdout"
+    assert together, "the pair is still held out, as a pair, for some seeds"
+
+
 def test_crops_fit_a_bucket_and_small_images_are_reported_not_hidden():
     refs = [_ref(i) for i in range(1, 12)]
     refs.append(_ref(30, size=(500, 500), face=(200.0, 100.0, 120.0, 120.0)))
@@ -133,7 +154,7 @@ def test_the_crop_keeps_the_face_in_frame():
 
 def test_too_few_usable_references_is_a_problem_naming_the_minimum():
     planned = dataset.plan([_ref(i) for i in range(1, 7)], resolution=768, seed=0)
-    assert planned.problems and "at least 10" in planned.problems[0]
+    assert planned.problems and "at least 8 to train" in planned.problems[0]
     assert not planned.holdout
 
 
@@ -194,6 +215,48 @@ def test_a_summary_counts_passing_probes_and_the_copy_gap():
     s = _summary(0.4)
     assert s["passing"] == 6 and s["framing_order"] == 1.0
     assert s["copy_gap"] == pytest.approx(0.1)
+
+
+def test_a_checkpoint_that_reproduces_training_photos_is_not_chosen():
+    baseline = {**_summary(0.1), "copy_gap": 0.05}
+    copying = [{**p, "train_similarity": 0.8}
+               for p in [_probe(f, seed, 0.45, s, b) for seed in (11, 22) for f, s, b in
+                         zip(selection.ORDER, (0.3, 0.12, 0.05), (0, 2 ** 40 - 1, 2 ** 64 - 1),
+                             strict=True)]]
+    step, reasons = selection.choose({250: selection.summarize(copying, 0.363),
+                                      500: _summary(0.40)}, baseline)
+    assert step == 500 and "resemble one training photo" in reasons[250][0]
+
+
+def _null_trial(rng: random.Random, sd: float) -> bool:
+    """One run of an adapter that changes nothing: every probe likeness is noise."""
+    shares = {"close_up": 0.3, "half_body": 0.12, "full_body": 0.05}
+    bits = {"close_up": 0, "half_body": 2 ** 40 - 1, "full_body": 2 ** 64 - 1}
+
+    def draw(seeds):
+        return [{"framing": f, "seed": s, "likeness": rng.gauss(0.5, sd), "train_similarity": 0.5,
+                 "face_share": shares[f], "dhash": bits[f]} for f in shares for s in seeds]
+
+    base = selection.summarize(draw(families.PROBE_SEEDS), 0.363)
+    steps = {step: selection.summarize(draw(families.PROBE_SEEDS), 0.363)
+             for step in (250, 500, 750, 1000)}
+    chosen, _ = selection.choose(steps, base)
+    if chosen is None:
+        return False
+    scales = {1.0: steps[chosen], 0.75: selection.summarize(draw(families.PROBE_SEEDS), 0.363),
+              1.25: selection.summarize(draw(families.PROBE_SEEDS), 0.363)}
+    if selection.choose_scale(scales, base) is None:
+        return False
+    return bool(selection.confirm(draw(families.CONFIRM_SEEDS),
+                                  draw(families.CONFIRM_SEEDS))["passes"])
+
+
+@pytest.mark.parametrize("sd", [0.05, 0.1, 0.2])
+def test_the_attach_gate_rarely_passes_an_adapter_that_changes_nothing(sd):
+    rng = random.Random(0)
+    trials = 2000
+    rate = sum(_null_trial(rng, sd) for _ in range(trials)) / trials
+    assert rate < 0.05, rate
 
 
 def test_scale_ties_go_to_the_scale_nearest_one():
@@ -295,6 +358,7 @@ def offline(monkeypatch):
     monkeypatch.setattr(service, "target_model", lambda family: ("acme/klein-4b", "r1"))
     monkeypatch.setattr(service, "_card_gb", lambda: 16.0)
     monkeypatch.setattr(service, "_base_cached", lambda family: True)
+    monkeypatch.setattr(service, "_target_cached", lambda family, repo, revision: True)
 
 
 def _captions(ids: list[int]) -> dict[int, str]:
@@ -332,7 +396,7 @@ def test_a_set_that_cannot_train_is_refused_with_the_reason(client, faces, offli
                            json={"settings": {"steps": 100}})
     assert response.status_code == 400
     assert response.json()["code"] == "not_trainable"
-    assert "at least 10" in response.json()["detail"]
+    assert "at least 8 to train" in response.json()["detail"]
 
 
 def test_settings_are_strict(client, faces, offline):
@@ -397,6 +461,7 @@ class Fakes:
         self.cancel_at: tuple[str, int] | None = None
         self.renders: dict[str, int] = {}
         self.trained_from: list[int] = []
+        self.freed: list[bool] = []
 
     def cache(self, family, repo, revision, samples, path, progress):
         assert samples and all(s.caption.startswith("zq") for s in samples)
@@ -422,7 +487,7 @@ class Fakes:
                                {"seconds_per_step": 1.0, "peak_vram_gb": 9.0, "peak_rss_gb": 6.0})
 
     def render(self, prompt, seed, adapter, scale):
-        key = f"{adapter}@{scale}"
+        key = f"{adapter}@{scale}" + ("/confirm" if seed in families.CONFIRM_SEEDS else "")
         self.renders[key] = self.renders.get(key, 0) + 1
         if self.cancel_at == ("probe", sum(self.renders.values())):
             self.cancel_at = None
@@ -449,7 +514,7 @@ def fakes(monkeypatch, offline):
 
     made = Fakes({(50, 1.0): 0.42, (100, 1.0): 0.47, (100, 0.75): 0.44, (100, 1.25): 0.48})
     monkeypatch.setattr(job, "_ensure_base", lambda family, progress: None)
-    monkeypatch.setattr(local_image, "free_all", lambda reason="": None)
+    monkeypatch.setattr(local_image, "_free", lambda: made.freed.append(True))
     monkeypatch.setattr(trainer, "cache", made.cache)
     monkeypatch.setattr(trainer, "train", made.train)
     monkeypatch.setattr(probes, "render_with", lambda target: made.render)
@@ -489,9 +554,17 @@ def test_a_canceled_run_resumes_where_it_stopped_and_attaches(client, faces, fak
     result = _call(row)
     assert fakes.trained_from == [0, 50, 100]
     assert fakes.renders["None@0.0"] == 6, "the baseline is not rendered again on resume"
+    assert fakes.renders["None@0.0/confirm"] == 12
+    assert fakes.renders[f"{storage.checkpoint_library_path(row.token, 100)}@1.25/confirm"] == 12
+    assert fakes.freed, "the real free_all ran before training"
     done = runs.require(int(row.id))
     assert done.status == "done" and done.chosen_step == 100 and done.adapter_scale == 1.25
     assert result["attached_revision"] == before["revision"] + 1
+    confirmation = done.evaluation["confirmation"]
+    assert confirmation["passes"] and confirmation["pairs"] == 12
+    assert confirmation["gain"] == pytest.approx(0.38)
+    assert not storage.run_dir(row.token).exists(), "a done run keeps no working files"
+    assert not storage.checkpoint_dir(row.token).exists()
 
     head = references.get(set_id)
     assert head["revision"] == before["revision"] + 1
@@ -536,6 +609,134 @@ def test_an_adapter_no_better_than_the_baseline_is_not_attached(client, faces, f
     assert failed.status == "failed" and "did not raise held-out face likeness" in failed.error
     assert failed.resource_id is None
     assert references.get(set_id)["revision"] == before
+    assert storage.checkpoint_dir(row.token).is_dir(), "an unfinished run keeps what resume needs"
+
+
+def test_free_all_is_called_with_a_reason_the_real_function_takes():
+    import inspect
+
+    from backend.app.generators import local_image
+
+    assert "reason" in inspect.signature(local_image.free_all).parameters
+
+
+def test_deleting_a_run_refuses_an_attached_adapter_unless_detached(client, faces, fakes):
+    set_id, ids = _character(faces)
+    row = _run(set_id, ids)
+    _call(row)
+    done = runs.require(int(row.id))
+    trained = settings.loras_dir / str(adapters.for_profile(set_id, "flux2")[0]["path"])
+    refused = client.delete(f"/api/training-runs/{row.id}")
+    assert refused.status_code == 409 and refused.json()["code"] == "attached"
+    assert "Mira" in refused.json()["detail"] and trained.is_file()
+    head = references.get(set_id)["revision"]
+    response = client.delete(f"/api/training-runs/{row.id}", params={"detach": "true"})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"deleted": row.id, "detached": True}
+    after = references.get(set_id)
+    assert after["revision"] == head + 1
+    assert not (after["definition"].get("profile") or {}).get("adapters")
+    assert not trained.exists() and not trained.with_suffix(".json").exists()
+    assert runs.get(int(row.id)) is None
+    assert client.get(f"/api/training-runs/{done.id}").status_code == 404
+
+
+def test_deleting_an_unfinished_run_removes_its_files(client, faces, fakes):
+    set_id, ids = _character(faces)
+    row = _run(set_id, ids)
+    fakes.cancel_at = ("train", 100)
+    with pytest.raises(CancelledJob):
+        _call(row)
+    assert storage.run_dir(row.token).is_dir() and storage.checkpoint_dir(row.token).is_dir()
+    assert client.delete(f"/api/training-runs/{row.id}").status_code == 200
+    assert not storage.run_dir(row.token).exists()
+    assert not storage.checkpoint_dir(row.token).exists()
+
+
+def test_purging_a_reference_photo_removes_the_runs_files(client, faces, fakes):
+    set_id, ids = _character(faces)
+    row = _run(set_id, ids)
+    fakes.cancel_at = ("train", 100)
+    with pytest.raises(CancelledJob):
+        _call(row)
+    held = next(i["asset_id"] for i in row.manifest["items"] if i["role"] == "holdout")
+    db.delete_assets([held])
+    assert storage.run_dir(row.token).is_dir(), "trash alone keeps the files"
+    db.purge_deleted([held])
+    assert not storage.run_dir(row.token).exists()
+    assert not storage.checkpoint_dir(row.token).exists()
+    gone = runs.require(int(row.id))
+    assert gone.metrics["files_removed"] == "a reference photo was purged"
+    response = client.post(f"/api/training-runs/{row.id}/resume")
+    assert response.status_code == 409 and response.json()["code"] == "files_removed"
+
+
+def test_a_crop_interrupted_mid_write_is_not_reused(client, faces, fakes, monkeypatch):
+    set_id, ids = _character(faces)
+    row = _run(set_id, ids)
+    real_save = Image.Image.save
+
+    def dies(self, fp, *args, **kwargs):
+        Path(fp).write_bytes(b"\x89PNG truncated")
+        raise OSError("killed")
+
+    monkeypatch.setattr(Image.Image, "save", dies)
+    with pytest.raises(OSError):
+        _call(row)
+    assert not list(storage.dataset_dir(row.token).glob("*.png"))
+    monkeypatch.setattr(Image.Image, "save", real_save)
+    _call(row)
+    assert runs.require(int(row.id)).status == "done"
+
+
+def test_caching_stops_within_one_item_of_a_cancel():
+    seen: list[str] = []
+
+    class Module:
+        def encode_images(self, repo, revision, images, tick):
+            for done in range(1, len(images) + 1):
+                seen.append(f"image {done}")
+                tick(done)
+            return list(images)
+
+        def encode_prompts(self, repo, revision, prompts, tick):
+            seen.append("prompts")
+            return list(prompts)
+
+    def progress(frac, message):
+        if message == "encoded image 2/5":
+            raise CancelledJob()
+
+    released: list[bool] = []
+    samples = [trainer.Sample(str(i), "c", lambda: Image.new("RGB", (8, 8))) for i in range(5)]
+    with pytest.raises(CancelledJob):
+        trainer.encode(Module(), "repo", None, samples, progress, lambda: released.append(True))
+    assert seen == ["image 1", "image 2"] and released == [True]
+
+
+def test_a_target_model_that_is_not_downloaded_is_refused_before_the_gpu(
+        client, faces, offline, monkeypatch):
+    monkeypatch.setattr(service, "_target_cached", lambda family, repo, revision: False)
+    set_id, _ = _character(faces)
+    body = client.post(f"/api/reference-sets/{set_id}/training/plan", json={}).json()
+    assert not body["ready"]
+    assert any("is not downloaded here" in p for p in body["problems"])
+
+
+def test_the_pack_script_refuses_the_apps_own_library(tmp_path):
+    import sys
+
+    found = subprocess.run([sys.executable, str(ROOT / "scripts" / "character_pack.py"),
+                            "--library", str(ROOT / "output"), "--source", str(tmp_path / "x.png"),
+                            "--report", str(tmp_path / "r.json")],
+                           capture_output=True, text=True, cwd=ROOT)
+    assert found.returncode == 2 and "Refusing" in found.stderr
+    missing = subprocess.run([sys.executable, str(ROOT / "scripts" / "character_pack.py"),
+                              "--source", "x.png", "--report", "r.json"],
+                             capture_output=True, text=True, cwd=ROOT)
+    assert missing.returncode == 2 and "--library" in missing.stderr
+    assert not any("woman" in s.prompt or " her " in s.prompt
+                   for s in (*bootstrap.SHOTS, *bootstrap.EDITS))
 
 
 def test_a_changed_reference_fails_the_run_before_any_gpu_work(client, faces, fakes):

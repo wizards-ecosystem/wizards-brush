@@ -61,8 +61,9 @@ def measure(image: Image.Image, holdout: Sequence[Any], train: Sequence[Any]) ->
     return out
 
 
-def _key(step: int | None, scale: float) -> str:
-    return "baseline" if step is None else f"{step}@{scale:g}"
+def _key(step: int | None, scale: float, confirm: bool = False) -> str:
+    key = "baseline" if step is None else f"{step}@{scale:g}"
+    return f"confirm-{key}" if confirm else key
 
 
 def _jpeg(image: Image.Image) -> bytes:
@@ -75,8 +76,9 @@ def _jpeg(image: Image.Image) -> bytes:
 
 def evaluate(run_id: int, render: Render, holdout: Sequence[Any], train: Sequence[Any],
              progress: Progress, *, bound: float = SAME_PERSON_MIN) -> dict[str, Any]:
-    """Baseline, every checkpoint at scale 1, then the best checkpoint at the
-    other scales. Returns the evaluation as stored on the run."""
+    """Baseline, every checkpoint at scale 1, the best checkpoint at the other
+    scales, then the chosen (step, scale) and the baseline again on fresh
+    seeds to confirm. Returns the evaluation as stored on the run."""
     row = runs.require(run_id)
     trigger = row.manifest.get("trigger", "")
     noun = row.manifest.get("class_word") or "person"
@@ -85,21 +87,23 @@ def evaluate(run_id: int, render: Render, holdout: Sequence[Any], train: Sequenc
     evaluation = dict(row.evaluation)
     results: dict[str, list[dict[str, Any]]] = dict(evaluation.get("results", {}))
     planned = 1 + len(steps) + len(families.PROBE_SCALES) - 1
-    total = planned * len(prompts) * len(families.PROBE_SEEDS)
+    total = len(prompts) * (planned * len(families.PROBE_SEEDS)
+                            + 2 * len(families.CONFIRM_SEEDS))
     probe_dir = storage.probe_dir(row.token)
     probe_dir.mkdir(parents=True, exist_ok=True)
 
     def done_count() -> int:
         return sum(len(v) for v in results.values())
 
-    def run_set(step: int | None, scale: float) -> dict[str, Any]:
-        key = _key(step, scale)
-        if len(results.get(key, [])) < len(prompts) * len(families.PROBE_SEEDS):
+    def run_set(step: int | None, scale: float, confirm: bool = False) -> dict[str, Any]:
+        key = _key(step, scale, confirm)
+        seeds = families.CONFIRM_SEEDS if confirm else families.PROBE_SEEDS
+        if len(results.get(key, [])) < len(prompts) * len(seeds):
             items: list[dict[str, Any]] = []
             adapter = (storage.checkpoint_library_path(row.token, step)
                        if step is not None else None)
             for framing, prompt in prompts:
-                for seed in families.PROBE_SEEDS:
+                for seed in seeds:
                     image = render(prompt, seed, adapter, scale)
                     image.save(probe_dir / f"{key.replace('@', '_')}-{framing}-{seed}.jpg",
                                quality=88)
@@ -121,6 +125,17 @@ def evaluate(run_id: int, render: Render, holdout: Sequence[Any], train: Sequenc
         scales = {scale: (summaries[chosen] if scale == 1.0 else run_set(chosen, scale))
                   for scale in families.PROBE_SCALES}
     scale = selection.choose_scale(scales, baseline) if scales else None
+    confirmation: dict[str, Any] = {}
+    if chosen is not None and scale is not None:
+        run_set(None, 0.0, confirm=True)
+        run_set(chosen, scale, confirm=True)
+        confirmation = {
+            "seeds": list(families.CONFIRM_SEEDS),
+            "baseline": selection.summarize(results[_key(None, 0.0, True)], bound),
+            "adapter": selection.summarize(results[_key(chosen, scale, True)], bound),
+            **selection.confirm(results[_key(chosen, scale, True)],
+                                results[_key(None, 0.0, True)]),
+        }
     evaluation.update({
         "prompts": [{"framing": f, "prompt": p} for f, p in prompts],
         "seeds": list(families.PROBE_SEEDS), "size": list(families.PROBE_SIZE),
@@ -128,7 +143,7 @@ def evaluate(run_id: int, render: Render, holdout: Sequence[Any], train: Sequenc
         "checkpoints": [{"step": step, "scale": 1.0, **summaries[step],
                          "rejected": reasons.get(step, [])} for step in steps],
         "scales": [{"scale": s, **summary} for s, summary in sorted(scales.items())],
-        "chosen_step": chosen, "chosen_scale": scale,
+        "chosen_step": chosen, "chosen_scale": scale, "confirmation": confirmation,
     })
     runs.update(run_id, evaluation_json=evaluation, chosen_step=chosen, adapter_scale=scale)
     return evaluation

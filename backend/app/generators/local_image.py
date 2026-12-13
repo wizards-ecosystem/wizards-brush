@@ -122,7 +122,7 @@ def resolve_model(variant: str | None) -> str:
     return variants.resolve(variant)
 
 
-def free_all(reason: str = "a memory failure") -> None:
+def free_all(reason: str = "") -> None:
     """Drop every resident pipeline and release the GPU allocator's cache.
 
     Called after an out-of-memory failure. Without it the next job inherits a
@@ -139,7 +139,7 @@ def free_all(reason: str = "a memory failure") -> None:
         _STATE.clear()
         _CONTROLNET.clear()
         _free()
-    logger.info("released resident pipelines: %s", reason)
+    logger.info("released resident pipelines%s", f": {reason}" if reason else "")
 
 
 def resident_model() -> str | None:

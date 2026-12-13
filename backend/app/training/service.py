@@ -88,12 +88,21 @@ def _card_gb() -> float | None:
     return _device_info()[1]
 
 
-def _base_cached(family: TrainFamily) -> bool:
+def _cached(repo: str, revision: str | None, names: tuple[str, ...]) -> bool:
     from huggingface_hub import try_to_load_from_cache
 
     return all(isinstance(try_to_load_from_cache(
-        family.base_repo, name, cache_dir=str(app_settings.hf_hub_path),
-        revision=family.base_revision), str) for name in family.base_files)
+        repo, name, cache_dir=str(app_settings.hf_hub_path), revision=revision or None), str)
+        for name in names)
+
+
+def _base_cached(family: TrainFamily) -> bool:
+    return _cached(family.base_repo, family.base_revision, family.base_files)
+
+
+def _target_cached(family: TrainFamily, repo: str, revision: str) -> bool:
+    """Whether the files the cache phase loads from the target model are here."""
+    return _cached(repo, revision, family.target_files)
 
 
 def build(set_id: int, settings: Settings, revision: int | None = None,
@@ -110,6 +119,10 @@ def build(set_id: int, settings: Settings, revision: int | None = None,
     if not repo:
         problems.append(f"the {family.label} model is not configured here; set "
                         "LOCAL_IMAGE_MODEL_KLEIN to apply a trained adapter")
+    elif not _target_cached(family, repo, target_revision):
+        problems.append(f"the target model {repo} is not downloaded here; generate one "
+                        f"image with {family.label} first so its text encoder and VAE are "
+                        "available")
     fit = families.fit(family, settings, _card_gb())
     if not fit["fits"]:
         problems.append(f"{settings.resolution} px at rank {settings.rank} needs about "
@@ -193,6 +206,10 @@ def resumable(run_id: int) -> TrainingRun:
     if row.status == "done":
         raise RequestError(409, f"training run {run_id} is finished", code="finished",
                            field="run_id")
+    if row.metrics.get("files_removed"):
+        raise RequestError(409, f"training run {run_id} cannot resume: its files were removed "
+                                f"({row.metrics['files_removed']})", code="files_removed",
+                           field="run_id", suggestions=["Plan a new run."])
     if runs.busy_for_set(row.set_id) is not None:
         raise RequestError(409, f"a training run for reference set {row.set_id} is already "
                                 "queued or running", code="busy", field="run_id")

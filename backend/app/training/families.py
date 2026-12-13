@@ -33,6 +33,7 @@ class TrainFamily:
     base_revision: str
     base_files: tuple[str, ...]
     target_variant: str
+    target_files: tuple[str, ...]
     module: str
     lora_targets: tuple[str, ...]
     bucket_multiple: int
@@ -78,6 +79,12 @@ FAMILIES: tuple[TrainFamily, ...] = (
         base_files=("model_index.json", "scheduler/scheduler_config.json",
                     "transformer/config.json", "transformer/diffusion_pytorch_model.safetensors"),
         target_variant="klein",
+        target_files=("model_index.json", "vae/config.json",
+                      "vae/diffusion_pytorch_model.safetensors", "text_encoder/config.json",
+                      "text_encoder/model.safetensors.index.json",
+                      "text_encoder/model-00001-of-00002.safetensors",
+                      "text_encoder/model-00002-of-00002.safetensors",
+                      "tokenizer/tokenizer_config.json", "tokenizer/tokenizer.json"),
         module="training.flux2",
         lora_targets=_FLUX2_KLEIN_TARGETS,
         bucket_multiple=16,
@@ -126,6 +133,7 @@ class Settings(BaseModel):
 
 PROBE_SCALES = (0.75, 1.0, 1.25)
 PROBE_SEEDS = (11, 22)
+CONFIRM_SEEDS = (33, 44, 55, 66)
 PROBE_SIZE = (832, 1216)
 PROBE_STEPS = 4
 
@@ -173,7 +181,8 @@ def minutes(family: TrainFamily, settings: Settings, train_images: int) -> float
     estimate = family.estimate(settings.resolution, settings.rank)
     if estimate is None:
         return None
-    probes = len(PROBE_SEEDS) * 3 * (1 + len(settings.checkpoints()) + len(PROBE_SCALES) - 1)
+    probes = (len(PROBE_SEEDS) * 3 * (1 + len(settings.checkpoints()) + len(PROBE_SCALES) - 1)
+              + 2 * 3 * len(CONFIRM_SEEDS))
     seconds = (family.cache_seconds + train_images * 2.0
                + settings.steps * estimate.seconds_per_step
                + probes * family.seconds_per_probe)

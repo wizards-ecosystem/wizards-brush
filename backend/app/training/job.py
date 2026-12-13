@@ -9,6 +9,7 @@ checkpoints probed through the ordinary local generation path.
 """
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -19,7 +20,7 @@ from PIL import Image
 from .. import db, log, profiles
 from ..config import settings as app_settings
 from ..utils import hashing
-from . import adapters, captions, families, probes, runs, storage, trainer
+from . import adapters, captions, families, probes, retention, runs, storage, trainer
 from .families import Settings, TrainFamily
 
 logger = log.get("training")
@@ -83,9 +84,11 @@ def _samples(token: str, manifest: dict[str, Any],
         bucket = (int(item["bucket"][0]), int(item["bucket"][1]))
         target = out_dir / f"{item['asset_id']}.png"
         if not target.is_file():
+            partial = target.with_suffix(".tmp")
             with Image.open(paths[int(item["asset_id"])]) as image:
                 image.convert("RGB").crop((x, y, x + w, y + h)).resize(
-                    bucket, Image.Resampling.LANCZOS).save(target)
+                    bucket, Image.Resampling.LANCZOS).save(partial, format="PNG")
+            os.replace(partial, target)
 
         def load(path: Path = target) -> Image.Image:
             with Image.open(path) as image:
@@ -127,6 +130,9 @@ def run_training(job_id: int, params: dict[str, Any], progress_cb: Progress) -> 
     row = runs.require(run_id)
     if row.status == "done":
         return {"run_id": run_id, "resource": row.resource_id}
+    if row.metrics.get("files_removed"):
+        raise RuntimeError(f"this run's files were removed ({row.metrics['files_removed']}); "
+                           "plan a new run")
     family = families.get(row.family)
     if family is None:
         raise RuntimeError(f"no trainable family {row.family!r} in this build")
@@ -143,8 +149,10 @@ def run_training(job_id: int, params: dict[str, Any], progress_cb: Progress) -> 
         holdout, train = _vectors(manifest, "holdout"), _vectors(manifest, "train")
         if not holdout:
             raise RuntimeError("no held-out reference has a usable face to score against")
+        progress_cb(0.03, "waiting for the GPU; training holds it for the whole run, so "
+                          "other local jobs wait until it finishes or is canceled")
         with GPU_LOCK:
-            local_image.free_all("training needs the whole GPU")
+            local_image.free_all(reason="training needs the whole GPU")
             row = _phase(run_id, "caching")
             cached = trainer.cache(family, row.target_model, row.target_revision or None,
                                    samples, storage.cache_dir(row.token) / "cache.safetensors",
@@ -174,6 +182,7 @@ def run_training(job_id: int, params: dict[str, Any], progress_cb: Progress) -> 
             float(runs.require(run_id).metrics.get("wall_seconds", 0.0))
             + time.monotonic() - started, 1))
         runs.advance(run_id, "done")
+        retention.prune_finished(row.token)
         return {"run_id": run_id, **attached}
     except CancelledJob:
         _stop(run_id, "canceled", "", started)

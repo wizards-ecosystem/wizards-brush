@@ -7,6 +7,9 @@ and why, then places a crop of each training image in an aspect bucket. The
 same inputs and seed always give the same plan. `gather` reads those facts
 from the library.
 
+References whose faces are near-identical are one photograph for the split:
+they are all trained on or all held out.
+
 Rejections: an unreadable image, a face count other than one usable face, an
 identity outlier by the reference-agreement rule in `identity_eval`, and an
 exact or near duplicate of an earlier entry (earlier entries are canonical).
@@ -30,6 +33,10 @@ NEAR_DUPLICATE_BITS = 6
 # A crop smaller than its bucket is enlarged up to this factor (and reported);
 # beyond it the image is too small to teach anything at that resolution.
 MAX_UPSCALE = 2.0
+# Faces this close are taken to be one photograph (a re-export or a tighter
+# crop) and are kept on one side of the split. A conservative estimate, not a
+# calibrated threshold: different photos of one person score well below it.
+SAME_PHOTO_COSINE = 0.97
 MIN_TRAIN = 8
 MIN_HOLDOUT = 2
 # Face height as a share of image height: above the first a close-up, above
@@ -137,19 +144,44 @@ def _order_key(seed: int, content_hash: str, asset_id: int) -> str:
     return hashlib.sha256(f"{seed}:{content_hash or asset_id}".encode()).hexdigest()
 
 
-def _holdout(items: list[Item], count: int, seed: int) -> set[int]:
-    """`count` asset ids, taken in turn from each framing so the evaluation
-    covers every framing the set has, each framing in a seeded order."""
-    groups: dict[str, list[Item]] = {f: [] for f in FRAMINGS}
-    for item in items:
-        groups[item.framing or "full_body"].append(item)
-    for group in groups.values():
-        group.sort(key=lambda i: _order_key(seed, i.content_hash, i.asset_id))
+def same_photo_groups(refs: Sequence[Reference]) -> list[list[int]]:
+    """Asset ids grouped where faces are near-identical (`SAME_PHOTO_COSINE`),
+    in first-seen order. Embeddings are only read, never stored."""
+    vectors = [identity_eval.unit(r.embedding) for r in refs]
+    parent = list(range(len(refs)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(len(refs)):
+        for j in range(i + 1, len(refs)):
+            if identity_eval.dot(vectors[i], vectors[j]) >= SAME_PHOTO_COSINE:
+                parent[root(j)] = root(i)
+    groups: dict[int, list[int]] = {}
+    for i, ref in enumerate(refs):
+        groups.setdefault(root(i), []).append(ref.asset_id)
+    return list(groups.values())
+
+
+def _holdout(items: dict[int, Item], groups: list[list[int]], count: int,
+             seed: int) -> set[int]:
+    """At least `count` asset ids, taken a whole same-photo group at a time and
+    in turn from each framing, so the evaluation covers every framing the set
+    has and no photograph sits on both sides of the split."""
+    by_framing: dict[str, list[list[int]]] = {f: [] for f in FRAMINGS}
+    for group in groups:
+        lead = items[group[0]]
+        by_framing[lead.framing or "full_body"].append(group)
+    for bucket in by_framing.values():
+        bucket.sort(key=lambda g: _order_key(seed, items[g[0]].content_hash, g[0]))
     chosen: list[int] = []
-    while len(chosen) < count and any(groups.values()):
-        for framing in sorted(FRAMINGS, key=lambda f: -len(groups[f])):
-            if groups[framing] and len(chosen) < count:
-                chosen.append(groups[framing].pop(0).asset_id)
+    while len(chosen) < count and any(by_framing.values()):
+        for framing in sorted(FRAMINGS, key=lambda f: -len(by_framing[f])):
+            if by_framing[framing] and len(chosen) < count:
+                chosen += by_framing[framing].pop(0)
     return set(chosen)
 
 
@@ -244,13 +276,14 @@ def plan(refs: Sequence[Reference], *, resolution: int, seed: int,
     eligible = [items[r.asset_id] for r in kept]
     count = max(MIN_HOLDOUT, round(len(eligible) * holdout_share))
     problems: list[str] = []
-    if len(eligible) - count < MIN_TRAIN:
+    held_out = _holdout(items, same_photo_groups(kept), count, seed) if kept else set()
+    if len(eligible) - len(held_out) < MIN_TRAIN or len(held_out) < MIN_HOLDOUT:
         problems.append(
-            f"{len(eligible)} usable references leave {max(0, len(eligible) - count)} to train "
-            f"after holding out {count}; training needs at least {MIN_TRAIN + MIN_HOLDOUT} "
-            "usable references")
+            f"{len(eligible)} usable references leave {max(0, len(eligible) - len(held_out))} "
+            f"to train after holding out {len(held_out)}; training needs at least "
+            f"{MIN_TRAIN} to train and {MIN_HOLDOUT} distinct photographs to hold out")
     else:
-        for asset_id in _holdout(eligible, count, seed):
+        for asset_id in held_out:
             held = items[asset_id]
             held.role, held.crop, held.bucket, held.upscale = "holdout", None, None, None
     for item in items.values():

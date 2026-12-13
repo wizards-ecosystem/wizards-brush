@@ -4,8 +4,8 @@ adapters a profile offers to a model family.
 Attaching copies the chosen checkpoint into the library's `trained/` folder
 with a sidecar naming the model variant it was measured on and the measured
 scale, registers it as a resource by content hash, and appends an `AdapterRef`
-to the character as a new reference-set revision. Nothing is attached when no
-checkpoint raised held-out likeness above the model without an adapter.
+to the character as a new reference-set revision. Nothing is attached unless
+the chosen adapter beat the model without one on fresh confirmation probes.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from .. import references
 from ..modelprobe import compatible
 from ..problems import RequestError
 from ..resources import catalogue
-from . import families, runs, storage
+from . import families, runs, selection, storage
 
 
 class NotAttached(RuntimeError):
@@ -40,15 +40,13 @@ def attach(run_id: int) -> dict[str, Any]:
     if family is None or row.chosen_step is None or row.adapter_scale is None:
         raise NotAttached("no checkpoint passed the probe checks, so no adapter was attached; "
                           "see the run's evaluation")
-    chosen = next((c for c in evaluation.get("scales", [])
-                   if c.get("scale") == row.adapter_scale), None)
-    baseline = (evaluation.get("baseline") or {}).get("likeness")
-    if chosen is None or baseline is None or chosen.get("likeness") is None \
-            or chosen["likeness"] <= baseline:
+    confirmation = evaluation.get("confirmation") or {}
+    if not confirmation.get("passes"):
         raise NotAttached(
-            "the best checkpoint did not raise held-out face likeness above the model without "
-            f"an adapter ({(chosen or {}).get('likeness')} against {baseline}), so it was not "
-            "attached")
+            "on fresh probe seeds the chosen adapter did not raise held-out face likeness "
+            f"enough over the model without it (mean gain {confirmation.get('gain')}, "
+            f"needs {selection.MIN_GAIN}; paired t {confirmation.get('t')}, needs "
+            f"{selection.MIN_T}), so it was not attached")
     source = storage.checkpoint_file(row.token, row.chosen_step)
     found = references.get(row.set_id)
     stem = _file_stem(found["name"], row.token)
