@@ -156,6 +156,10 @@ JSON body of the matching HTTP route, checked by the same model, so the
 [HTTP guide](api.md) documents every field. None of the tools starts or rents
 hardware, changes the routing policy (whether Auto may use a remote worker is
 the person's choice in Settings), or changes a secret or the network exposure.
+That policy governs preset requests to `run`. A turn runs on this machine
+when it can and otherwise on a connected Remote GPU, whatever the policy;
+`capabilities` `remote_gpu.routing` says both, and `state.settings.backend`
+pins a turn to one.
 
 Each tool carries MCP annotations for its most consequential action.
 `capabilities`, `search_assets` and `fetch_asset` are read-only. `job`

@@ -23,6 +23,7 @@ from backend.app import db
 from backend.app.agent import mcp_server
 from backend.app.routers import common, job_api
 from backend.app.routers.common import persist_image
+from backend.app.studio import targets
 
 _TOOLS = {
     "capabilities", "turn", "session", "run", "job",
@@ -106,6 +107,9 @@ def test_capabilities_name_what_runs_and_a_kind_schema_matches_http(client):
     assert {"characters", "outfits", "styles", "scenes", "reference_sets"} <= set(body)
     assert body["limits"]["wait_seconds"] == 60.0
     assert "schema" not in body["intent"]
+    routing = body["remote_gpu"]["routing"]
+    assert "else the Remote GPU" in routing["turn"] and "auto_may_use_remote" not in routing
+    assert set(routing["run_preset"]) == set(targets.DEFAULT_POLICY)
     with_schema = _call("capabilities", {"intent_schema": True}).structured_content
     assert "intent" in with_schema["intent"]["schema"]
     described = _call("capabilities", {"kind": "image_local"}).structured_content

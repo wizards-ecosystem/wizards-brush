@@ -236,7 +236,11 @@ async def capabilities(kind: str | None = None, *, intent_schema: bool = False) 
         "operations": operations,
         "remote_gpu": {"connected": bool(remote.get("connected")),
                        "reason": job_api.remote_blocker(remote),
-                       "routing": targets.policy()},
+                       "routing": {
+                           "turn": "This machine when it can run the operation, else the "
+                                   "Remote GPU if connected; state.settings.backend pins one.",
+                           "run_kind": "The kind names where it runs.",
+                           "run_preset": targets.policy()}},
         "local_gpu": local_backend.gpu_state(),
         "intent": intent,
         "characters": saved["character"], "outfits": saved["outfit"],
