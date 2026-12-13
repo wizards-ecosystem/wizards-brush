@@ -266,6 +266,28 @@ def test_an_asked_backend_is_used_or_refused_never_swapped():
     assert (wrong.code, wrong.field) == ("invalid_option", "state.settings.backend")
 
 
+def test_remote_without_a_remote_executor_uses_the_session_host():
+    hosting = Context(unavailable=lambda kind: None, controls=lambda kind: CONTROLS[kind],
+                      host_runs=lambda kind: kind in ("upscale", "image_edit_local"))
+    compiled = _compile({"operation": "upscale", "target": 40},
+                        {"settings": {"backend": "remote"}}, context=hosting)
+    assert compiled.backend == "remote"
+    assert compiled.jobs == [{"kind": "upscale", "inputs": {"images": [40]},
+                              "params": {"device": "remote"}}]
+    assert compiled.decisions[-1] == {
+        "code": "device_remote",
+        "message": "The Remote GPU worker has no executor for upscale, so upscale runs on the "
+                   "connected session host with device remote."}
+    offline = Context(unavailable=lambda kind: "not connected" if kind == "image_edit" else None,
+                      controls=lambda kind: CONTROLS[kind], host_runs=hosting.host_runs)
+    edited = _compile({"operation": "edit", "target": 40}, {"settings": {"backend": "remote"}},
+                      text="red jacket", context=offline)
+    assert edited.jobs[0]["kind"] == "image_edit_local"
+    assert edited.jobs[0]["params"]["device"] == "remote"
+    local = _compile({"operation": "upscale", "target": 40}, context=hosting)
+    assert "device" not in local.jobs[0]["params"] and "device_remote" not in _codes(local)
+
+
 def test_a_kind_without_batch_makes_one_job_per_image():
     state = {"references": {"identity": CHARACTER}, "settings": {"backend": "remote"}}
     random_seeds = _compile({"operation": "generate", "count": 3}, state, text="x")

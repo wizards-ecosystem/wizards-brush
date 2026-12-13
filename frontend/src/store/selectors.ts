@@ -74,7 +74,7 @@ export function useJobsById(ids: readonly number[]): Array<Job | undefined> {
 export function useRunningJobId(lane: "local GPU" | "Remote GPU"): number | undefined {
   return useStore((s) => {
     for (const job of Object.values(s.jobs)) {
-      if (job.status === "running" && laneOf(job.kind, s.specs) === lane) return job.id;
+      if (job.status === "running" && laneOf(job.kind, s.specs, job.params) === lane) return job.id;
     }
     return undefined;
   });

@@ -282,7 +282,7 @@ async def prepare_jobs(entries: Sequence[TurnJob]) -> tuple[list[dict[str, Any]]
             raise _at(index, error) from None
     for index, entry in enumerate(entries):
         try:
-            await job_api.require_runnable(entry.kind)
+            await job_api.require_runnable(entry.kind, entry.params.get("device"))
         except HTTPException as error:
             raise _at(index, error) from None
     planned: list[dict[str, Any]] = []
@@ -687,10 +687,13 @@ async def _compile(intent: Intent, change: StateChange, carried: State, parent: 
     def controls(kind: str) -> list[str]:
         return list(job_api.kind_contract(kind)[0])
 
+    from .remote import client
+
     context = intents.Context(unavailable=unavailable, controls=controls,
                               target_prompt=_asset_prompt,
                               ancestor_prompt=_nearest_prompt(parent),
-                              character=_character_adapters, model=_local_model)
+                              character=_character_adapters, model=_local_model,
+                              host_runs=client.can_run)
     compiled = intents.compile(intent, carried, context, text=text, change=change)
     return compiled, [TurnJob.model_validate(job) for job in compiled.jobs]
 

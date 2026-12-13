@@ -99,6 +99,7 @@ class Context:
         lambda _set, _revision: None)
     model: Callable[[str, Mapping[str, Any]], dict[str, Any] | None] = (
         lambda _kind, _params: None)
+    host_runs: Callable[[str], bool] = lambda _kind: False
 
 
 @dataclass
@@ -296,12 +297,21 @@ class _Build:
                                field="state.settings.backend", valid_options=["local", "remote"])
         if asked is not None:
             row = executor(op, asked)
+            if row is None and asked == "remote" and (hosted := self.on_host(
+                    op, f"The Remote GPU worker has no executor for {self.intent.operation}"
+            )) is not None:
+                return hosted, "remote", (f"state.settings.backend asks for {_NAMES['remote']}; "
+                                          f"the session host runs {hosted.kind}.")
             if row is None:
                 other = "remote" if asked == "local" else "local"
                 raise _bad(f"{_NAMES[asked].capitalize()} has no executor for "
                            f"{self.intent.operation}", "state.settings.backend", "no_executor",
                            [f"Set state.settings.backend to {other}, or clear it with null."])
             why = self.context.unavailable(row.kind)
+            if why and asked == "remote" and (hosted := self.on_host(
+                    op, f"The Remote GPU worker cannot run {row.kind} now ({why})")) is not None:
+                return hosted, "remote", (f"state.settings.backend asks for {_NAMES['remote']}; "
+                                          f"the session host runs {hosted.kind}.")
             if why:
                 raise RequestError(
                     503, f"state.settings.backend asks for {_NAMES[asked]}, which cannot run "
@@ -322,12 +332,28 @@ class _Build:
             return remote, "remote", (f"No backend was asked for, and {_NAMES['local']} "
                                       f"cannot run this ({local_why}), so {_NAMES['remote']} "
                                       f"runs {remote.kind}.")
+        if (hosted := self.on_host(op, f"{_NAMES['local'].capitalize()} cannot run this "
+                                       f"({local_why}) and {_NAMES['remote']} has no "
+                                       f"usable executor ({remote_why})")) is not None:
+            return hosted, "remote", (f"No backend was asked for, and {_NAMES['local']} cannot "
+                                      f"run this ({local_why}), so the session host runs "
+                                      f"{hosted.kind}.")
         raise RequestError(
             503, f"Nothing can run {self.intent.operation} now. {_NAMES['local'].capitalize()}:"
                  f" {local_why} {_NAMES['remote'].capitalize()}: {remote_why}",
             code="unavailable", field="intent.operation",
             suggestions=["Start the Remote GPU worker or configure the local model, then "
                          "retry."])
+
+    def on_host(self, op: str, why: str) -> operations.Executor | None:
+        """The local executor for `op` when the connected session host runs it."""
+        local = executor(op, "local")
+        if local is None or not local.host_runnable or not self.context.host_runs(local.kind):
+            return None
+        self.decide("device_remote",
+                    f"{why}, so {local.kind} runs on the connected session host with "
+                    "device remote.")
+        return local
 
     # ---- what it says ------------------------------------------------------------------
     def prompt(self, takes_prompt: bool) -> tuple[str, str]:
@@ -420,6 +446,8 @@ def compile(intent: Intent, state: State, context: Context, *, text: str = "",
     known = set(context.controls(row.kind))
     prompt, source = build.prompt("prompt" in known)
     params = build.settings(row.kind, known)
+    if row.backend != backend:
+        params["device"] = backend
     if prompt:
         params["prompt"] = prompt
     inputs: dict[str, Any] = {}

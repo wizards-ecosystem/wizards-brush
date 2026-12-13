@@ -418,6 +418,9 @@ TUNING_HINTS = {
                      "first use while the weights download).",
     "speed_mode": "Lightning distill LoRA: 4 steps, CFG 1, negative ignored. ~5-10x faster, "
                   "slightly less detail. Needs a Remote GPU worker with the LoRA loaded.",
+    "device": "local = this machine's GPU · remote = the connected session host, another "
+              "Brush install running the same code. Inputs and adapters are uploaded to it, "
+              "and its outputs are saved here.",
     "engine": "wan = photoreal humans and motion · hunyuan = physics/dynamics · "
               "ltx = the only open-weights family with synced audio. Switching "
               "engines downloads and loads the other model on the Remote GPU (minutes, "

@@ -719,9 +719,31 @@ def registry() -> list[dict]:
     return [_with_aliases(_with_executor(entry), processors) for entry in _entries()]
 
 
+DEVICE_CONTROL = {
+    "name": "device", "label": "Run on", "type": "segmented", "default": "local",
+    "options": ["local", "remote"], "hint_key": "device", "tier": "basic",
+}
+
+
+def device_controls(kind: str) -> list[dict]:
+    """The `device` picker for a local kind the connected session host can run.
+
+    Absent otherwise: the job API still accepts `device` and refuses `remote`
+    with a 503 naming why, but a form offers only a choice that can be taken.
+    """
+    from ..remote import client
+
+    row = operations.find(kind)
+    if row is None or not row.host_runnable or not client.can_run(kind):
+        return []
+    return [DEVICE_CONTROL]
+
+
 def _with_executor(entry: dict) -> dict:
     """The facts the operation registry owns, stated in the form the UI reads."""
     row = operations.executor(str(entry["kind"]))
+    if device := device_controls(row.kind):
+        entry = {**entry, "controls": [*entry.get("controls", []), *device]}
     facts: dict = {"output": row.output, "needs_image": row.inputs.min_images > 0,
                    "needs_remote": row.backend == "remote"}
     if row.inputs.mask == "required":
