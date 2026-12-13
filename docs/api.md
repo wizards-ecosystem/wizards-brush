@@ -1305,10 +1305,11 @@ never blocks generation and never uses the GPU. Each result is tier
 **What is estimated.** `identity` runs only when the job's params carry
 `identity_ref`: `{"reference_set": id, "revision": n}` compares the face with a
 character set through its profile score, and `{"asset_ids": [...]}` compares it
-with the first asset's face. It fails below the threshold and records the
-threshold and its source (`profile` or `general`, OpenCV's published SFace
-bound of 0.363). It is tier `estimate`: a learned similarity, not a
-measurement. `face_identity` from a validation spec is an estimate too.
+with the first asset's face. It is the same judgement an edit embeds in its
+output's `identity` metadata. Below the threshold it warns (an estimate never
+fails an image), and it records the threshold and its source (`profile`,
+`request` or `general`, OpenCV's published SFace bound of 0.363). It is tier
+`estimate`: a learned similarity, not a measurement. `face_identity` from a validation spec is an estimate too.
 
 **What is not assessed.** Hands, anatomy, skin texture and text legibility.
 No licensed, validated detector for malformed hands or anatomy exists, and

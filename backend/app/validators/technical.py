@@ -15,10 +15,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import HTTPException
 from PIL import Image, ImageMath
 
-from . import Region, Result, Status, ValidationContext, register
+from . import Region, Result, ValidationContext, register
 
 # Below this many pixels across, a face spans fewer than 8x8 latent cells of an
 # SD-family VAE (downsampling factor 8), so eyes and mouth get one or two cells
@@ -303,80 +302,46 @@ def check_near_duplicate(ctx: ValidationContext) -> Result | None:
                   threshold=DUPLICATE_BITS)
 
 
-def _against_set(ctx: ValidationContext, ref: dict[str, Any], rgb: Image.Image) -> Result:
-    from .. import profiles
-
-    set_id = int(ref["reference_set"])
-    revision = int(ref["revision"]) if ref.get("revision") is not None else None
-    if ctx.asset_id is not None:
-        found = profiles.score(set_id, [ctx.asset_id], revision)
-        row = found["scores"][0]
-    else:
-        found = profiles.score_image(set_id, revision, rgb)
-        row = found
-    bound = found["threshold"]
-    details = {"reference_set": found["id"], "revision": found["revision"],
-               "threshold_source": bound["source"], "status": row.get("status"),
-               "nearest_reference": row.get("nearest_reference")}
-    similarity = row.get("similarity")
-    if similarity is None:
-        return Result("identity", "warn", f"no scoreable face ({row.get('status')})", details,
-                      available=False, method=profiles.MODEL_ID)
-    status: Status = "warn" if similarity + 1e-9 < bound["value"] else "pass"
-    verb = "below" if status == "warn" else "at or above"
-    return Result("identity", status,
-                  f"similarity to {found['name']} {similarity:.3f} is {verb} "
-                  f"{bound['value']:.3f} ({bound['source']} threshold)", details,
-                  score=float(similarity), threshold=float(bound["value"]),
-                  method=profiles.MODEL_ID)
-
-
-def _against_asset(ref_id: int, rgb: Image.Image) -> Result:
+def _first_identity_image(ref: dict[str, Any]) -> Image.Image | None:
     from .. import db
-    from ..generators import identity
 
-    method = f"{identity.SFACE_ID}+{identity.YUNET_ID}/compare-1"
-    asset = db.get_asset(ref_id)
-    details: dict[str, Any] = {"reference_asset": ref_id, "threshold_source": "general",
-                               "note": "OpenCV's published SFace same-person cosine, not "
-                                       "calibrated for any character."}
+    ids = ref.get("asset_ids") or []
+    asset = db.get_asset(int(ids[0])) if ids else None
     if asset is None or asset.kind != "image":
-        return Result("identity", "warn", f"reference asset {ref_id} is not a live image",
-                      details, available=False, method=method)
-    with Image.open(asset.path) as img:
-        img.load()
-        reference = identity.as_rgb(img)
-    similarity = identity.compare(reference, rgb)
-    if similarity is None:
-        return Result("identity", "warn", "no face on the reference or the output", details,
-                      available=False, method=method)
-    bound = identity.SAME_PERSON_MIN
-    status: Status = "warn" if similarity + 1e-9 < bound else "pass"
-    return Result("identity", status,
-                  f"similarity to asset {ref_id} {similarity:.3f} "
-                  f"{'below' if status == 'warn' else 'at or above'} {bound}", details,
-                  score=float(similarity), threshold=bound, method=method)
+        return None
+    try:
+        with Image.open(asset.path) as img:
+            img.load()
+            return img.copy()
+    except OSError:
+        return None
 
 
 def check_identity(ctx: ValidationContext) -> Result | None:
+    """The job's `identity_ref`, judged by `profiles.judge`: the same record
+    the edit handlers embed, so a stored row and an output's metadata agree."""
     ref = ctx.params.get("identity_ref")
     rgb = _rgb(ctx)
     if not isinstance(ref, dict) or rgb is None:
         return None
-    try:
-        if ref.get("reference_set") is not None:
-            return _against_set(ctx, ref, rgb)
-        ids = ref.get("asset_ids") or []
-        if ids:
-            return _against_asset(int(ids[0]), rgb)
-    except HTTPException as error:
-        return Result("identity", "warn", f"identity could not run: {error.detail}",
+    from .. import profiles
+
+    by_set = ref.get("reference_set") is not None
+    if not by_set and not ref.get("asset_ids"):
+        return Result("identity", "warn", "identity_ref names no reference set or asset",
                       {"identity_ref": ref}, available=False)
-    except (OSError, RuntimeError, ValueError, TypeError) as error:
-        return Result("identity", "warn", f"identity could not run: {error}",
-                      {"identity_ref": ref}, available=False)
-    return Result("identity", "warn", "identity_ref names no reference set or asset",
-                  {"identity_ref": ref}, available=False)
+    minimum = ctx.params.get("face_identity_min")
+    record = profiles.judge(rgb, ref, source=None if by_set else _first_identity_image(ref),
+                            minimum=float(minimum) if minimum is not None else None)
+    if "similarity" not in record:
+        return Result("identity", "warn", profiles.identity_warning(record) or "", record,
+                      available=False, method=profiles.MODEL_ID)
+    verb = "at or above" if record["passes"] else "below"
+    return Result("identity", "pass" if record["passes"] else "warn",
+                  f"face similarity {record['similarity']:.3f} is {verb} "
+                  f"{record['threshold']:.3f} ({record['threshold_source']} threshold)",
+                  record, score=float(record["similarity"]),
+                  threshold=float(record["threshold"]), method=profiles.MODEL_ID)
 
 
 register("faces", check_faces, default=True, method=FACES_METHOD,

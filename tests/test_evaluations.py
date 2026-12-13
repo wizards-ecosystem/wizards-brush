@@ -197,22 +197,21 @@ def test_identity_against_assets_warns_below_the_general_bound(client, monkeypat
     assert again.status == "pass" and again.score == pytest.approx(0.8)
 
 
-def test_identity_against_a_reference_set_uses_the_profile_score(client, monkeypatch):
+def test_identity_against_a_reference_set_uses_the_profile_judgement(client, monkeypatch):
     job = _job({"prompt": "x", "identity_ref": {"reference_set": 4, "revision": 2}})
     out = _asset(_scene(11), "id-set", job_id=job)
     seen: dict[str, object] = {}
 
-    def score(set_id, asset_ids, revision=None):
-        seen.update(set_id=set_id, asset_ids=list(asset_ids), revision=revision)
+    def score_image(set_id, revision, image):
+        seen.update(set_id=set_id, revision=revision)
         return {"id": set_id, "name": "Ada", "revision": revision,
                 "threshold": {"value": 0.5, "source": "profile"},
-                "scores": [{"asset_id": asset_ids[0], "status": "ok", "similarity": 0.41,
-                            "nearest_reference": 99}]}
+                "status": "ok", "similarity": 0.41, "near_copy": None}
 
-    monkeypatch.setattr(profiles, "score", score)
+    monkeypatch.setattr(profiles, "score_image", score_image)
     row = next(r for r in evaluations.evaluate_asset(out, source="request", checks=["identity"])
                if r.check == "identity")
-    assert seen == {"set_id": 4, "asset_ids": [out], "revision": 2}
+    assert seen == {"set_id": 4, "revision": 2}
     assert row.status == "warn" and row.threshold == 0.5
     assert row.details["threshold_source"] == "profile" and row.measured_by == profiles.MODEL_ID
 
