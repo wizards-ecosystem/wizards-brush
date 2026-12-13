@@ -1075,7 +1075,7 @@ exist and decode.
 | `min_transparent_fraction`, `max_transparent_fraction` | Share of transparent pixels |
 | `safe_margin` | Clear pixels between visible content and every edge |
 | `unmasked_match` | Unmasked source pixels must equal the output (needs the source image and original hard mask) |
-| `face_identity_min` | Minimum OpenCV SFace cosine vs the first source face (0–1) |
+| `face_identity_min` | Minimum OpenCV SFace cosine between the landmark-aligned strongest faces of the source and the output (0–1; OpenCV's general same-person bound is 0.363) |
 
 An output that fails a check is kept, and its item is marked `invalid` with the
 reasons.

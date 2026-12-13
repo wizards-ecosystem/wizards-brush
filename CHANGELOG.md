@@ -6,6 +6,18 @@ contributors know which user-facing changes need release notes.
 
 ## Unreleased
 
+### Fixed
+
+- Face identity scores meant nothing: SFace was fed an unaligned box crop
+  scaled to [-1, 1] instead of OpenCV's landmark-aligned crop in 0-255, so
+  every face, and a plain grey square, scored around 0.9 against every other
+  and the identity lock effectively could not fail. Faces are now aligned on
+  YuNet's five landmarks and embedded through `FaceRecognizerSF`, close
+  portraits YuNet missed at full resolution are found on a reduced copy, and
+  the default `face_identity_min` is OpenCV's published SFace bound, 0.363
+  (was 0.32). Identity now needs OpenCV; without it the check reports that it
+  could not run. Scores recorded before this change are on the old scale.
+
 ### Changed
 
 - FastAPI 0.159.1, filelock 4.2.4, setuptools 84.2.1 (the torch override is

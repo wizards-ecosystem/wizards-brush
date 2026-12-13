@@ -16,6 +16,7 @@ from ..engine.families import Operation, SchedulerKind
 from ..engine.identify import family_key, for_model, refusal
 from ..generators import schedulers
 from ..generators.base import batch_for, dims_for, dims_for_ratio
+from ..generators.identity import SAME_PERSON_MIN
 from ..loras import sanitize as sanitize_loras
 from ..models import JobKind
 from ..outpaint import DEFAULT_PCT, DIRECTIONS, MAX_PCT, MIN_PCT, OUTPAINT_STRENGTH
@@ -260,7 +261,7 @@ def common_params(p: dict, kind: str) -> dict:
         if pid not in (None, "", 0, "0"):
             result["parent_asset_id"] = as_int(pid, 0, 1, 2**31 - 1)
         if p.get("face_identity_min") is not None:
-            result["face_identity_min"] = as_float(p.get("face_identity_min"), 0.32, 0.0, 1.0)
+            result["face_identity_min"] = as_float(p.get("face_identity_min"), SAME_PERSON_MIN, 0.0, 1.0)
     return result
 
 
@@ -685,7 +686,7 @@ async def gen_remote(payload: str = Form(...)) -> dict:
 
 
 # ---- Remote GPU image editing (Qwen-Image-Edit, 1-3 input images) -----------
-_FACE_IDENTITY_MIN = 0.32
+_FACE_IDENTITY_MIN = SAME_PERSON_MIN
 _TRANSPARENT_INVARIANT = TRANSPARENT_BG_INVARIANT
 
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..generators.identity import SAME_PERSON_MIN
 from ..validators import cutout_spec
 from . import store
 
@@ -41,7 +42,7 @@ PORTRAIT_PACK = {
             },
             "mask": None,
             "finishing": [],
-            "validation": {"unmasked_match": True, "face_identity_min": 0.32},
+            "validation": {"unmasked_match": True, "face_identity_min": SAME_PERSON_MIN},
         },
         {
             "name": "Hair",
@@ -55,7 +56,7 @@ PORTRAIT_PACK = {
                 "region": "hair",
             },
             "finishing": [],
-            "validation": {"unmasked_match": True, "face_identity_min": 0.32},
+            "validation": {"unmasked_match": True, "face_identity_min": SAME_PERSON_MIN},
         },
     ],
 }
