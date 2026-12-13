@@ -1,6 +1,7 @@
 /** Every in-app URL, built in one place so a moved page is one edit. */
 export const paths = {
   create: "/",
+  studio: "/create/studio",
   processes: "/create/processes",
   process: (id: string) => `/create/process/${id}`,
   tools: "/create/tools",
@@ -60,6 +61,12 @@ export const LEGACY_REDIRECTS: Array<{ from: string; to: (params: Record<string,
   { from: "/resources", to: () => paths.models },
   { from: "/diagnosis", to: () => paths.diagnosis },
 ];
+
+/** Navigation state that prefills the Studio. It used to be handed to "/", where
+ *  the Studio lived; the conversation workspace there passes it on. */
+export function isStudioPrefill(state: unknown): boolean {
+  return typeof (state as { presetId?: unknown } | null)?.presetId === "string";
+}
 
 /** Settings sections that moved to Models and hardware, by their old anchor. */
 export const MOVED_SETTINGS_ANCHORS = new Set(["connections", "routing", "models"]);

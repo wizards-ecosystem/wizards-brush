@@ -77,8 +77,27 @@ describe("routes", () => {
     );
   });
 
+  it("passes a Studio hand-over sent to the old Studio address on to the Studio", async () => {
+    visit({ pathname: "/", state: { presetId: "custom/ink", revision: 2 } });
+    expect(await screen.findByTestId("page")).toHaveTextContent("Studio");
+    expect(screen.getByTestId("where")).toHaveTextContent("/create/studio");
+    expect(screen.getByTestId("where")).toHaveAttribute(
+      "data-state",
+      JSON.stringify({ presetId: "custom/ink", revision: 2 }),
+    );
+  });
+
+  it("keeps a character hand-over on Create", async () => {
+    const state = { characterHandoff: { version: 1, character: { id: 7, revision: 2, name: "Wren" } } };
+    visit({ pathname: "/", state });
+    expect(await screen.findByTestId("page")).toHaveTextContent("Create");
+    expect(screen.getByTestId("where")).toHaveAttribute("data-state", JSON.stringify(state));
+  });
+
   it.each([
-    ["/", "Studio"],
+    ["/", "Create"],
+    ["/?session=12&turn=40", "Create"],
+    ["/create/studio", "Studio"],
     ["/library", "Gallery"],
     ["/characters", "Characters"],
     ["/characters/sets", "ReferenceSets"],

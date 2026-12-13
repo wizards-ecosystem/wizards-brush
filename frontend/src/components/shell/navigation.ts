@@ -72,7 +72,8 @@ export function isTabCurrent(tab: SectionTab, pathname: string): boolean {
 }
 
 export const CREATE_TABS: readonly SectionTab[] = [
-  { to: paths.create, label: "Studio", end: true },
+  { to: paths.create, label: "Create", end: true },
+  { to: paths.studio, label: "Studio" },
   { to: paths.processes, label: "All processes", owns: ["/create/process", "/create/grid"] },
   { to: paths.tools, label: "Tools" },
   { to: paths.canvas, label: "Canvas" },

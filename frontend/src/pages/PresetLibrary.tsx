@@ -235,7 +235,7 @@ export function PresetLibrary() {
                   <Button
                     size="sm"
                     onClick={() =>
-                      navigate("/", { state: { presetId: current.id, revision: current.revision } })
+                      navigate(paths.studio, { state: { presetId: current.id, revision: current.revision } })
                     }
                   >
                     Open in Studio

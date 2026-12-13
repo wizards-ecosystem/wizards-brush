@@ -4,9 +4,10 @@ import { Layout } from "./components/Layout";
 import { COLLECTION_TABS, CREATE_TABS, LIBRARY_TABS, SYSTEM_TABS } from "./components/shell/navigation";
 import { SectionLayout } from "./components/shell/SectionLayout";
 import { lazyPage } from "./routes/lazyPage";
-import { LEGACY_REDIRECTS } from "./routes/paths";
+import { LEGACY_REDIRECTS, isStudioPrefill, paths } from "./routes/paths";
 import { useStore } from "./store/useStore";
 
+const Create = lazyPage(() => import("./pages/Create"), "Create");
 const Studio = lazyPage(() => import("./pages/Studio"), "Studio");
 const Dashboard = lazyPage(() => import("./pages/Dashboard"), "Dashboard");
 const GeneratorView = lazyPage(() => import("./pages/GeneratorView"), "GeneratorView");
@@ -37,12 +38,21 @@ function LegacyRedirect({ to }: { to: (params: Record<string, string>) => string
   return <Navigate replace to={{ pathname: to(params), search, hash }} state={state} />;
 }
 
+/** Create's home. A Studio hand-over sent to "/", where the Studio used to be, goes on to it. */
+function CreateHome() {
+  const { search, state } = useLocation();
+  if (isStudioPrefill(state))
+    return <Navigate replace to={{ pathname: paths.studio, search }} state={state} />;
+  return <Create />;
+}
+
 export function AppRoutes() {
   return (
     <Routes>
       <Route element={<Layout />}>
         <Route element={<SectionLayout label="Create" tabs={CREATE_TABS} />}>
-          <Route index element={<Studio />} />
+          <Route index element={<CreateHome />} />
+          <Route path="/create/studio" element={<Studio />} />
           <Route path="/create/processes" element={<Dashboard />} />
           <Route path="/create/process/:id" element={<GeneratorView />} />
           <Route path="/create/tools" element={<Tools />} />
