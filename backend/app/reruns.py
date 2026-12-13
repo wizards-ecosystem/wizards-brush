@@ -8,7 +8,8 @@ A retry is a replacement attempt, so once its new job has been accepted the
 failed row is moved out of the live queue ledger. Generate more keeps the
 source row: it is a creative branch, not a correction of a failure. The row is
 superseded only after the submit succeeds, so a transient enqueue error never
-hides the useful failure diagnosis.
+hides the useful failure diagnosis. A retry of a conversation turn's job joins
+that turn's group, so its output appears in the conversation.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from . import db, operations
+from . import db, operations, sessions
 from .models import JobStatus
 from .queue import hub
 
@@ -45,7 +46,7 @@ async def rerun(job_id: int, *, reseed: bool = False) -> dict[str, Any]:
                 raise HTTPException(status_code=error.status, detail=error.detail) from None
             if redirected is not None:
                 if db.supersede_failed_job(
-                        job_id, f"superseded by retry #{redirected['job_id']}"):
+                        job_id, f"{db.SUPERSEDED}{redirected['job_id']}"):
                     _announce_superseded(job_id, job.kind)
                 return redirected
     params = dict(job.params)
@@ -59,10 +60,16 @@ async def rerun(job_id: int, *, reseed: bool = False) -> dict[str, Any]:
             f"to {current_model}. This rerun follows the saved slot name. Cancel and Edit the "
             "queued job if that is not what you want."
         )
-    result = await submit(job.kind, params, handler)
+    group_id = request_id = None
+    if not reseed and job.group_id and job.group_id.startswith(sessions.GROUP_PREFIX):
+        group_id, request_id = job.group_id, f"{job.group_id}-retry-{job_id}"
+        earlier = db.job_for_request(request_id)
+        if earlier is not None:
+            return {"job_id": int(earlier.id or 0), "duplicate": True}
+    result = await submit(job.kind, params, handler, group_id=group_id, request_id=request_id)
     if model_warning:
         result["model_warning"] = model_warning
-    if not reseed and db.supersede_failed_job(job_id, f"superseded by retry #{result['job_id']}"):
+    if not reseed and db.supersede_failed_job(job_id, f"{db.SUPERSEDED}{result['job_id']}"):
         _announce_superseded(job_id, job.kind)
         result["replaced_job_id"] = job_id
     return result

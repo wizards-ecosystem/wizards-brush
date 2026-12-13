@@ -191,6 +191,33 @@ def test_an_interrupted_submission_completes_without_duplicates(client, enqueued
     assert len(enqueued) == 3, "only the missing job was created again"
 
 
+def test_a_retry_stays_in_its_turn_and_the_turn_follows_it(client, enqueued):
+    sid = _session(client)
+    source = _image()
+    turn = _ok(_turn(client, sid, jobs=[_edit(source)]))
+    [failed] = turn["jobs"]
+    _finish(failed["id"], JobStatus.error)
+    assert _ok(client.get(f"/api/sessions/{sid}/turns/{turn['id']}"))["status"] == "failed"
+
+    retry = _ok(client.post(f"/api/jobs/{failed['id']}/rerun"))
+    row = db.get_job(retry["job_id"])
+    assert row.group_id == turn["group_id"]
+    assert row.request_id.startswith(turn["group_id"])
+    assert db.get_job(failed["id"]).status == JobStatus.canceled
+    view = _ok(client.get(f"/api/sessions/{sid}/turns/{turn['id']}"))
+    assert view["status"] == "queued"
+    assert {j["id"] for j in view["jobs"]} == {failed["id"], row.id}
+    assert _ok(client.post(f"/api/jobs/{failed['id']}/rerun"))["job_id"] == row.id
+
+    _finish(row.id, JobStatus.done)
+    _output(row.id)
+    view = _ok(client.get(f"/api/sessions/{sid}/turns/{turn['id']}"))
+    assert view["status"] == "done"
+    summary = next(t for t in _ok(client.get(f"/api/sessions/{sid}"))["turns"]
+                   if t["id"] == turn["id"])
+    assert summary["status"] == "done"
+
+
 # ---- state ------------------------------------------------------------------------------------
 def test_state_inherits_replaces_and_clears(client, enqueued):
     sid = _session(client)

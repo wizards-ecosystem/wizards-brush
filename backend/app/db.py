@@ -389,10 +389,17 @@ def set_job_status(job_id: int, to: JobStatus, **fields: Any) -> bool:
     return _transition(job_id, to, _ENTERED_FROM[to], fields)
 
 
+SUPERSEDED = "superseded by retry #"
+
+
 def supersede_failed_job(job_id: int, message: str) -> bool:
     """Retire a failed job whose Retry has been accepted (error -> canceled)."""
     return _transition(job_id, JobStatus.canceled, frozenset({JobStatus.error}),
                        {"message": message})
+
+
+def is_superseded(job: Job) -> bool:
+    return job.status == JobStatus.canceled.value and job.message.startswith(SUPERSEDED)
 
 
 def mark_running(job_id: int) -> bool:

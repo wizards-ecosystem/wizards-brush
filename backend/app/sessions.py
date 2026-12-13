@@ -363,6 +363,11 @@ def _planned_count(turn: Turn) -> int:
     return sum(len(p.get("children") or []) for p in turn.planned_jobs)
 
 
+def _status(jobs: Sequence[Job], turn: Turn) -> TurnStatus:
+    """A turn's status, leaving out failed jobs whose retry replaced them."""
+    return turn_status([j.status for j in jobs if not db.is_superseded(j)], _planned_count(turn))
+
+
 def _outputs(job_ids: Sequence[int]) -> list[Asset]:
     """Every asset the jobs made, trashed ones included, oldest first."""
     if not job_ids:
@@ -404,7 +409,7 @@ def turn_view(turn: Turn, *, duplicate: bool | None = None) -> dict[str, Any]:
     view: dict[str, Any] = {
         "id": turn.id, "session_id": turn.session_id, "parent_id": turn.parent_id,
         "text": turn.text, "intent": intent, "state": turn.state, "group_id": turn.group_id,
-        "status": turn_status([j.status for j in jobs], _planned_count(turn)),
+        "status": _status(jobs, turn),
         "jobs": [JobRead.of(j).model_dump(mode="json") for j in jobs],
         "outputs": [AssetRead.of(a).model_dump(mode="json") for a in live],
         "selected": turn.selected, "missing": missing, "children": children,
@@ -420,7 +425,7 @@ def turn_view(turn: Turn, *, duplicate: bool | None = None) -> dict[str, Any]:
 def _summary(turn: Turn, jobs: list[Job], children: list[int]) -> dict[str, Any]:
     return {"id": turn.id, "parent_id": turn.parent_id, "text": turn.text,
             "operation": turn.intent.get("operation"),
-            "status": turn_status([j.status for j in jobs], _planned_count(turn)),
+            "status": _status(jobs, turn),
             "jobs": len(jobs), "selected": turn.selected, "children": children,
             "created_at": turn.created_at}
 
