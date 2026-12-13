@@ -46,7 +46,6 @@ const editSpec = {
   kind: "image_edit",
   title: "Image Edit (Remote GPU)",
   subtitle: "",
-  endpoint: "/api/generate/image/edit",
   output: "image",
   needs_image: true,
   needs_remote: true,

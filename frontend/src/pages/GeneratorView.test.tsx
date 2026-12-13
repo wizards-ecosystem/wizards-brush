@@ -4,8 +4,21 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GeneratorView } from "./GeneratorView";
 
+const { MockApiError } = vi.hoisted(() => ({
+  MockApiError: class MockApiError extends Error {
+    field?: string;
+    suggestions?: string[];
+    constructor(message: string, field?: string, suggestions?: string[]) {
+      super(message);
+      this.field = field;
+      this.suggestions = suggestions;
+    }
+  },
+}));
+
 const mocks = vi.hoisted(() => ({
-  generate: vi.fn(),
+  createJob: vi.fn(),
+  importAsset: vi.fn(),
   history: vi.fn(),
   wildcards: vi.fn(),
   saveRecipe: vi.fn(),
@@ -17,8 +30,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../api/client", () => ({
   authHeaders: () => ({}),
+  ApiError: MockApiError,
   api: {
-    generate: mocks.generate,
+    createJob: mocks.createJob,
+    importAsset: mocks.importAsset,
     history: mocks.history,
     wildcards: mocks.wildcards,
     saveRecipe: mocks.saveRecipe,
@@ -37,7 +52,6 @@ vi.mock("../store/useStore", () => ({
               kind: "image_local",
               title: "Local Image",
               subtitle: "Local image process",
-              endpoint: "/api/generate/image-local",
               output: "image",
               needs_image: false,
               needs_remote: false,
@@ -45,6 +59,14 @@ vi.mock("../store/useStore", () => ({
               controls: [
                 { name: "prompt", label: "Prompt", type: "textarea", default: "" },
                 { name: "batch", label: "Batch", type: "number", default: 1, min: 1, max: 4 },
+                {
+                  name: "seed_mode",
+                  label: "Batch seed mode",
+                  type: "select",
+                  default: "increment",
+                  options: ["increment", "fixed"],
+                  section: "Advanced",
+                },
               ],
             }
           : undefined,
@@ -75,7 +97,7 @@ describe("GeneratorView workstation", () => {
     vi.clearAllMocks();
     mocks.history.mockResolvedValue([]);
     mocks.wildcards.mockResolvedValue([]);
-    mocks.generate.mockResolvedValue({ job_id: 42 });
+    mocks.createJob.mockResolvedValue({ job_id: 42, job_ids: [42], group_id: null, duplicate: false });
     mocks.unavailableReason = "";
   });
 
@@ -87,16 +109,14 @@ describe("GeneratorView workstation", () => {
     await user.type(screen.getByLabelText("Prompt"), "A careful studio portrait");
     await user.keyboard("{Control>}{Enter}{/Control}");
 
-    await waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1));
-    expect(mocks.generate).toHaveBeenCalledWith(
-      "/api/generate/image-local",
-      expect.objectContaining({
-        prompt: "A careful studio portrait",
-        batch: 1,
-        request_id: expect.stringMatching(/^[A-Za-z0-9_-]{16,128}$/),
-      }),
-      expect.any(Object),
-    );
+    await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1));
+    expect(mocks.createJob).toHaveBeenCalledWith({
+      kind: "image_local",
+      params: { batch: 1, seed_mode: "increment" },
+      composition: { subject: "A careful studio portrait", styles: [] },
+      request_id: expect.stringMatching(/^[A-Za-z0-9_-]{16,128}$/),
+    });
+    expect(mocks.importAsset).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Session" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("A clear session canvas")).toBeInTheDocument();
   });
@@ -108,7 +128,7 @@ describe("GeneratorView workstation", () => {
     await user.type(screen.getByLabelText("Prompt"), "A glass teapot");
     await user.click(screen.getByRole("button", { name: "Copy as" }));
     expect(screen.getByRole("menuitem", { name: "MCP call" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "OpenAI SDK" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "OpenAI SDK" })).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("menuitem", { name: "API request" })).toHaveFocus());
     await user.keyboard("{ArrowDown}");
     expect(screen.getByRole("menuitem", { name: "MCP call" })).toHaveFocus();
@@ -122,15 +142,10 @@ describe("GeneratorView workstation", () => {
     expect(text).toContain("curl -X POST http://localhost:3000/api/jobs");
     const body = JSON.parse(text.slice(text.indexOf("-d '") + 4, text.lastIndexOf("'")));
     // Only the generator's own settings: the strict API refuses anything else.
-    expect(body).toEqual({ kind: "image_local", params: { prompt: "A glass teapot", batch: 1 } });
-
-    await user.click(screen.getByRole("button", { name: "Copy as" }));
-    await user.click(screen.getByRole("menuitem", { name: "OpenAI SDK" }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
-    const snippet: string = writeText.mock.calls[1][0];
-    expect(snippet).toContain("client.images.generate(");
-    expect(snippet).toContain('model="local/turbo"');
-    expect(snippet).toContain("A glass teapot");
+    expect(body).toEqual({
+      kind: "image_local",
+      params: { prompt: "A glass teapot", batch: 1, seed_mode: "increment" },
+    });
   });
 
   it("keeps the sticky submission action and exposes validation state", () => {
@@ -141,8 +156,8 @@ describe("GeneratorView workstation", () => {
   });
 
   it("admits only one request from a same-frame double click", async () => {
-    let finish!: (value: { job_id: number }) => void;
-    mocks.generate.mockReturnValueOnce(
+    let finish!: (value: { job_id: number; job_ids: number[] }) => void;
+    mocks.createJob.mockReturnValueOnce(
       new Promise((resolve) => {
         finish = resolve;
       }),
@@ -150,8 +165,8 @@ describe("GeneratorView workstation", () => {
     const user = userEvent.setup();
     renderGenerator();
     await user.dblClick(screen.getByRole("button", { name: "Generate" }));
-    expect(mocks.generate).toHaveBeenCalledTimes(1);
-    finish({ job_id: 42 });
+    expect(mocks.createJob).toHaveBeenCalledTimes(1);
+    finish({ job_id: 42, job_ids: [42] });
     await waitFor(() => expect(screen.getByRole("button", { name: "Generate" })).toBeEnabled());
   });
 
@@ -198,6 +213,45 @@ describe("GeneratorView workstation", () => {
       ),
     );
     expect(mocks.toast).toHaveBeenCalledWith("Saved recipe Studio cup", "success");
+  });
+
+  it("shows a refusal beside the control it names and clears it on change", async () => {
+    mocks.createJob.mockRejectedValueOnce(
+      new MockApiError("batch 4 is more than this machine runs in one job; the most is 2", "batch", [
+        "Use batch 2 or less.",
+      ]),
+    );
+    const user = userEvent.setup();
+    renderGenerator();
+    await user.type(screen.getByLabelText("Prompt"), "A cup");
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("the most is 2 Use batch 2 or less.");
+    expect(alert.closest("fieldset")).toContainElement(screen.getByLabelText("Batch"));
+    expect(mocks.toast).not.toHaveBeenCalled();
+    await user.clear(screen.getByLabelText("Batch"));
+    await user.type(screen.getByLabelText("Batch"), "2");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("opens Full controls and Advanced to show a refused advanced setting", async () => {
+    mocks.createJob.mockRejectedValueOnce(
+      new MockApiError("seed_mode must be one of increment, fixed", "seed_mode"),
+    );
+    const user = userEvent.setup();
+    renderGenerator();
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("seed_mode must be one of");
+    expect(screen.getByLabelText("Batch seed mode")).toBeInTheDocument();
+  });
+
+  it("puts a refusal that names no control above Generate", async () => {
+    mocks.createJob.mockRejectedValueOnce(new MockApiError("The Remote GPU is not connected", "kind"));
+    const user = userEvent.setup();
+    renderGenerator();
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The Remote GPU is not connected");
+    expect(mocks.toast).toHaveBeenCalledWith("Failed: Error: The Remote GPU is not connected", "error");
   });
 
   it("clears legacy prompt drafts without touching unrelated preferences", () => {

@@ -80,10 +80,6 @@ Authorization: Bearer <token>
 A present header is checked on its own. A wrong bearer token does not fall
 through to the browser session cookie.
 
-`/api/openai/v1` is the OpenAI image API (`GET /models`, `POST /images/generations`,
-`POST /images/edits`). It uses this same token and the same Host, Origin and
-Fetch-Metadata checks. A refused image call returns
-`{"error": {"message", "type", "param", "code"}}` instead of `detail`.
 A missing token is still `{"detail": "unauthorized"}`, because that check
 runs before the route. See [Agents](agents.md).
 
@@ -122,8 +118,13 @@ See [network security](network-security.md) for LAN, TLS and CORS details.
   never revealed. The stored records keep the real paths.
 - **Strict settings.** `POST /api/jobs`, saved recipes and Variant Set recipes
   refuse an unknown setting name or a value outside its control's range, and
-  name it. The UI's multipart routes clamp instead, because a form cannot send
-  such a value.
+  name it. A value the model would run differently is refused as well, with
+  the value that would run in `suggestions`: a Wan frame count that is not 4k+1
+  (`out_of_range`, the two nearest counts), a Custom width or height the model
+  would snap or cap, a `batch` above what this card runs, and a LoRA that would
+  be dropped (missing from the library, not an adapter, a weight outside -2..2,
+  more than four, or listed twice). The UI uses this path too, and shows a
+  refusal beside the control it names.
 - **Idempotency.** `POST /api/jobs`, `POST /api/recipes/{key}/run` and
   `POST /api/variant-sets` accept a `request_id`: 16 to 128 characters from
   `A-Z a-z 0-9 _ -`. Sending the same id again returns the original submission
@@ -746,7 +747,7 @@ every preview. The plan holds:
 - `settings` with each value's origin in `provenance` (`registry_default`,
   `dependent_default`, `preset`, `override`, `runtime`);
 - `effective_params`: exactly what the job will store. They come from the same
-  builders the form routes use, and every value the builder changed is listed
+  builders `POST /api/jobs` uses, and every value the builder changed is listed
   in `normalized`: quality overriding steps, an aspect overriding a size,
   batch capped by the pixel budget, speed-mode recipes;
 - inputs with content hashes, the seed and per-item seeds, ordered finishing
@@ -1708,9 +1709,7 @@ tag:
 | `variant-sets` | Sets and variant recipes |
 | `recipes` | Saved generation recipes |
 | `assets` | Import, search, download, export |
-| `tools` | Per-tool routes |
-| `images`, `videos` | The UI's multipart routes |
-| `openai` | OpenAI-compatible image generation and edits (`/api/openai/v1`) |
+| `tools` | Library maintenance (`/api/tools/enrich-all`); tools are job kinds |
 | `evaluations` | Evaluations and corrections of assets |
 | `references` | Reference sets |
 | `training` | Character adapter training runs |
@@ -1720,7 +1719,8 @@ tag:
 | `resources`, `targets` | Models and adapters, imports, routing policy |
 | `system`, `settings`, `library`, `collections`, `loras`, `wildcards`, `grid` | Supporting routes |
 
-The multipart routes (`/api/generate/...`, `/api/tools/...`) remain supported.
-They are what the UI posts, and they take a `payload` JSON field plus file
-uploads. For programs, `POST /api/jobs` covers the same kinds with asset ids
-and strict validation.
+`POST /api/jobs` is the only way to queue a generator or tool. The multipart
+routes (`/api/generate/image/...`, `/api/generate/video/...` and the per-tool
+`/api/tools/...` routes) were removed: import the file with
+`POST /api/assets/import`, then name its id in `inputs`. The CHANGELOG maps
+each removed route to its kind. `/api/generate/grid` remains for X/Y grids.

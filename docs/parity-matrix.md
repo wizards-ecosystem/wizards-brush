@@ -8,10 +8,10 @@ named in the last column pin the MCP side.
 
 | Capability | UI | HTTP | MCP | Pinned by |
 | --- | --- | --- | --- | --- |
-| Text to image | Supported (generator form) | Supported (`POST /api/jobs` kind or preset form) | Supported (`turn` with a generate intent; `run` with a kind or preset request) | `test_mcp_server.py`, `test_mcp_studio.py` |
+| Text to image | Supported (generator form, submitted as `POST /api/jobs`) | Supported (`POST /api/jobs` kind or preset form) | Supported (`turn` with a generate intent; `run` with a kind or preset request) | `test_mcp_server.py`, `test_mcp_studio.py` |
 | Reference / image editing | Supported (Image Edit, Studio reference roles) | Supported (`image_edit`, preset `references`, `inputs.reference_sets`) | Supported (`turn` with references by role; `run` with `inputs.images`, `inputs.references` or `inputs.reference_sets`) | `test_mcp_studio.py`, `test_reference_sets.py` |
 | Inpaint / outpaint | Supported | Supported | Supported (`turn` with `mask`; `run` with kinds `inpaint`, `inpaint_remote`, `outpaint` and `inputs.mask`) | `test_job_api.py` |
-| Mask import / creation | Supported (mask painter, set mask upload) | Supported (`POST /api/assets/import` role `mask`, `POST /api/variant-sets/masks`) | Supported (`import_asset` with `role: "mask"`; `region_mask` and `matte` kinds through `run`) | `test_mcp_studio.py` |
+| Mask import / creation | Supported (mask painter and mask upload, imported as `mask` assets; set mask upload) | Supported (`POST /api/assets/import` role `mask`, `POST /api/variant-sets/masks`) | Supported (`import_asset` with `role: "mask"`; `region_mask` and `matte` kinds through `run`) | `test_mcp_studio.py` |
 | Refine | Supported (asset viewer) | Supported (kind `refine`) | Supported (`run` with kind `refine`) | `test_job_api.py` |
 | Ordered finishing, upscale, background removal | Supported (finishing editor, Tools) | Supported (`finish_steps`, preset `finish`, tool kinds) | Supported (`finish_steps` in `params`, preset `finish`, tool kinds through `run`) | `test_resolver.py` |
 | Video generation and video tools | Supported | Supported | Supported (`run` with the video kinds; `inputs.last_frame` for FLF2V) | `test_api.py` |

@@ -129,6 +129,58 @@ contributors know which user-facing changes need release notes.
   The resources `brush://kinds[/{kind}]`, `brush://jobs/{id}` and
   `brush://recipes[/{key}]` are gone; `brush://assets/{id}` stays. See
   [the agents guide](docs/agents.md).
+- The generator forms and tools in the UI submit through `POST /api/jobs`. A
+  file uploaded to a form is imported into the library first (a mask as a
+  `mask` asset), so uploads now appear in the library, keep their transparency,
+  and are imported once however often they are reused. A mask must match its
+  image's size and must not be empty. A refused setting is shown beside its
+  control.
+- `POST /api/jobs` refuses a value the model would run differently instead of
+  changing it: a Wan frame count that is not 4k+1, a Custom size the model
+  would snap or cap, a batch above the card's limit, and a LoRA that would be
+  dropped. The refusal names the field and suggests the value that would run.
+  Seeds are checked against 0..2^32-1, with -1 meaning random. Speed mode
+  still sets its steps, guidance and quality, and the stored params record them.
+- Corrections run their tool through `POST /api/jobs`, so a proposal is
+  validated like any other request.
+
+### Removed
+
+- The OpenAI-compatible image routes (`/api/openai/v1`), the
+  `OPENAI_COMPAT_TIMEOUT` setting and the "OpenAI SDK" entry under **Copy as**.
+  Agents use MCP or `POST /api/jobs`. Jobs those routes created keep their
+  `openai` client label.
+- The multipart generate routes and the per-tool routes. Import a file with
+  `POST /api/assets/import`, then queue the kind below with
+  `POST /api/jobs` and the asset id in `inputs`. Jobs stored by the removed
+  routes still rerun.
+
+  | Removed route | `POST /api/jobs` |
+  | --- | --- |
+  | `POST /api/generate/image/local` | `kind: "image_local"` |
+  | `POST /api/generate/image/img2img` | `kind: "img2img"`, `inputs.images: [id]` |
+  | `POST /api/generate/image/inpaint` | `kind: "inpaint"`, `inputs.images: [id]`, `inputs.mask: id` |
+  | `POST /api/generate/image/outpaint` | `kind: "outpaint"`, `inputs.images: [id]` |
+  | `POST /api/generate/image/remote`, `POST /api/generate/image/colab` | `kind: "image_colab"` |
+  | `POST /api/generate/image/edit` | `kind: "image_edit"`, `inputs.images`: one to three ids |
+  | `POST /api/generate/image/edit-local` | `kind: "image_edit_local"`, `inputs.images: [id]` |
+  | `POST /api/generate/image/inpaint-remote` | `kind: "inpaint_remote"` with `inputs.mask`; without a mask, `kind: "refine"` with a region, or `kind: "image_edit"` with `input_fidelity: "high"` |
+  | `POST /api/generate/image/control` | `kind: "control_local"`, `inputs.images: [id]` |
+  | `POST /api/generate/video/t2v` | `kind: "t2v"` |
+  | `POST /api/generate/video/i2v` | `kind: "i2v"`, `inputs.images: [id]`, `inputs.last_frame: id` |
+  | `POST /api/generate/video/long` | `kind: "long_video"` |
+  | `POST /api/tools/upscale` | `kind: "upscale"`, `inputs.images: [id]` |
+  | `POST /api/tools/face-restore` | `kind: "face_restore"`, `inputs.images: [id]` |
+  | `POST /api/tools/detail` | `kind: "detail"`, `inputs.images: [id]` |
+  | `POST /api/tools/interpolate` | `kind: "interpolate"`, `inputs.images: [id]` |
+  | `POST /api/tools/extend-video` | `kind: "extend_video"`, `inputs.images: [id]` |
+  | `POST /api/tools/matte` | `kind: "matte"`, `inputs.images: [id]` |
+  | `POST /api/tools/region-mask` | `kind: "region_mask"`, `inputs.images: [id]` |
+
+  The tool routes snapped `scale`, `factor` and frame counts and filtered
+  targets; the job API names an invalid value instead. `/api/generate/grid` and
+  `/api/tools/enrich-all` remain. `GET /api/models` entries no longer carry an
+  `endpoint`.
 
 ## [0.2.1] - 2026-10-25
 

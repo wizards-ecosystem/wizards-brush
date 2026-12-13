@@ -11,7 +11,8 @@ import { GeneratorView } from "./GeneratorView";
  * late source, a mask painted on the previous image).
  */
 const mocks = vi.hoisted(() => ({
-  generate: vi.fn(),
+  createJob: vi.fn(),
+  importAsset: vi.fn(),
   history: vi.fn(),
   wildcards: vi.fn(),
   saveRecipe: vi.fn(),
@@ -21,8 +22,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../api/client", () => ({
   authHeaders: () => ({}),
   isAbort: (error: unknown) => (error as { name?: string } | null)?.name === "AbortError",
+  ApiError: class ApiError extends Error {},
   api: {
-    generate: mocks.generate,
+    createJob: mocks.createJob,
+    importAsset: mocks.importAsset,
     history: mocks.history,
     wildcards: mocks.wildcards,
     saveRecipe: mocks.saveRecipe,
@@ -89,7 +92,6 @@ const specs: Record<string, unknown> = {
     kind: "image_local",
     title: "Local Image",
     subtitle: "",
-    endpoint: "/api/generate/image/local",
     output: "image",
     needs_image: false,
     needs_remote: false,
@@ -100,7 +102,6 @@ const specs: Record<string, unknown> = {
     kind: "img2img",
     title: "Img2Img",
     subtitle: "",
-    endpoint: "/api/generate/image/img2img",
     output: "image",
     needs_image: true,
     needs_remote: false,
@@ -111,7 +112,6 @@ const specs: Record<string, unknown> = {
     kind: "inpaint",
     title: "Inpaint",
     subtitle: "",
-    endpoint: "/api/generate/image/inpaint",
     output: "image",
     needs_image: true,
     needs_mask: true,
@@ -171,7 +171,8 @@ describe("authoring state", () => {
     vi.clearAllMocks();
     mocks.history.mockResolvedValue([]);
     mocks.wildcards.mockResolvedValue([]);
-    mocks.generate.mockResolvedValue({ job_id: 1 });
+    mocks.createJob.mockResolvedValue({ job_id: 1, job_ids: [1] });
+    mocks.importAsset.mockImplementation(async (file: File) => ({ id: file.name.length }));
     mocks.saveRecipe.mockResolvedValue({ name: "x", slug: "x" });
   });
   afterEach(() => vi.unstubAllGlobals());
@@ -187,8 +188,8 @@ describe("authoring state", () => {
     renderAt("/g/image_local");
     expect(screen.queryByText(/Updated stale saved settings/)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Generate" }));
-    await waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1));
-    expect(mocks.generate.mock.calls[0][1].finish_steps).toEqual(chain);
+    await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1));
+    expect(mocks.createJob.mock.calls[0][0].params.finish_steps).toEqual(chain);
   });
 
   it("recalls a finishing chain from history with its order and values", async () => {
@@ -212,8 +213,8 @@ describe("authoring state", () => {
     await user.click(screen.getByRole("button", { name: "Recall a recent prompt" }));
     await user.click(await screen.findByRole("button", { name: "a lamp" }));
     await user.click(screen.getByRole("button", { name: "Generate" }));
-    await waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1));
-    expect(mocks.generate.mock.calls[0][1].finish_steps).toEqual(chain);
+    await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1));
+    expect(mocks.createJob.mock.calls[0][0].params.finish_steps).toEqual(chain);
   });
 
   it("Ctrl+Enter inside the Save recipe dialog never submits the generator behind it", async () => {
@@ -223,12 +224,12 @@ describe("authoring state", () => {
     await user.click(screen.getByRole("button", { name: "Save as recipe" }));
     await user.type(screen.getByLabelText("Name"), "Teapot");
     await user.keyboard("{Control>}{Enter}{/Control}");
-    expect(mocks.generate).not.toHaveBeenCalled();
+    expect(mocks.createJob).not.toHaveBeenCalled();
     // The shortcut still works from the form itself.
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await user.click(screen.getByLabelText("Prompt"));
     await user.keyboard("{Control>}{Enter}{/Control}");
-    await waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1));
   });
 
   it("Ctrl+Enter from outside the compose panel does nothing", async () => {
@@ -237,7 +238,59 @@ describe("authoring state", () => {
     await user.type(screen.getByLabelText("Prompt"), "a teapot");
     (document.activeElement as HTMLElement | null)?.blur();
     await user.keyboard("{Control>}{Enter}{/Control}");
-    expect(mocks.generate).not.toHaveBeenCalled();
+    expect(mocks.createJob).not.toHaveBeenCalled();
+  });
+
+  it("sends the typed subject and the selected styles for the server to compose", async () => {
+    const user = userEvent.setup();
+    renderAt("/g/image_local", { prefillValues: { prompt: "a fox", style_ids: ["watercolor"] } });
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+    await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1));
+    const body = mocks.createJob.mock.calls[0][0];
+    expect(body.composition).toEqual({
+      subject: "a fox",
+      styles: [{ id: "watercolor", text: "soft watercolour washes" }],
+    });
+    expect(body.params).not.toHaveProperty("prompt");
+    expect(body.params).not.toHaveProperty("style_ids");
+  });
+
+  it("names a gallery source by its asset id instead of importing a copy", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: true, blob: async () => new Blob(["a"], { type: "image/png" }) })),
+    );
+    const user = userEvent.setup();
+    renderAt("/g/img2img", { fromAsset: { url: "/a", filename: "a.png", asset_id: 31 } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Generate" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+    await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1));
+    expect(mocks.importAsset).not.toHaveBeenCalled();
+    expect(mocks.createJob.mock.calls[0][0].inputs).toEqual({ images: [31] });
+  });
+
+  it("imports an uploaded image and a painted mask once, then names them by id", async () => {
+    mocks.importAsset.mockImplementation(async (_file: File, options: { role: string }) => ({
+      id: options.role === "mask" ? 8 : 7,
+    }));
+    const user = userEvent.setup();
+    const { container } = renderAt("/g/inpaint");
+    const input = container.querySelector('input[type="file"][accept="image/*"]') as HTMLInputElement;
+    await user.upload(input, new File(["a"], "a.png", { type: "image/png" }));
+    await user.click(screen.getByRole("button", { name: "Paint mask" }));
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+    await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1));
+    expect(mocks.createJob.mock.calls[0][0]).toMatchObject({
+      kind: "inpaint",
+      inputs: { images: [7], mask: 8 },
+    });
+    expect(mocks.importAsset.mock.calls.map((call) => call[1])).toEqual([
+      { role: "source" },
+      { role: "mask" },
+    ]);
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+    await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(2));
+    expect(mocks.importAsset).toHaveBeenCalledTimes(2);
   });
 
   it("saves the selected style text with the raw subject", async () => {
@@ -272,8 +325,10 @@ describe("authoring state", () => {
     await act(async () => pending["/b"](new Blob(["b"], { type: "image/png" })));
     await act(async () => pending["/a"]?.(new Blob(["a"], { type: "image/png" })));
     await user.click(screen.getByRole("button", { name: "Generate" }));
-    await waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1));
-    expect(mocks.generate.mock.calls[0][2].image.name).toBe("b.png");
+    await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1));
+    expect(mocks.importAsset).toHaveBeenCalledTimes(1);
+    expect(mocks.importAsset.mock.calls[0][0].name).toBe("b.png");
+    expect(mocks.importAsset.mock.calls[0][1]).toEqual({ role: "source" });
     expect(mocks.toast).not.toHaveBeenCalledWith("Couldn't load the source image", "error");
   });
 
@@ -315,7 +370,8 @@ describe("controls refetched while open", () => {
     vi.clearAllMocks();
     mocks.history.mockResolvedValue([]);
     mocks.wildcards.mockResolvedValue([]);
-    mocks.generate.mockResolvedValue({ job_id: 1 });
+    mocks.createJob.mockResolvedValue({ job_id: 1, job_ids: [1] });
+    mocks.importAsset.mockImplementation(async (file: File) => ({ id: file.name.length }));
   });
 
   it("keeps the draft, drops a control the install no longer offers, and says so", async () => {
@@ -344,8 +400,8 @@ describe("controls refetched while open", () => {
     expect(await screen.findByTestId("capability-note")).toHaveTextContent("speed_mode");
     expect(screen.getByLabelText("Prompt")).toHaveValue("a quiet harbour");
     await user.click(screen.getByRole("button", { name: "Generate" }));
-    await waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1));
-    expect(mocks.generate.mock.calls[0][1]).not.toHaveProperty("speed_mode");
+    await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1));
+    expect(mocks.createJob.mock.calls[0][0].params).not.toHaveProperty("speed_mode");
     specs.image_local = original;
   });
 });

@@ -1,8 +1,6 @@
 """File wildcards, combinatorial fan-out, wildcard CRUD API, and the grid API."""
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from backend.app import db
@@ -93,10 +91,10 @@ def test_wildcard_crud_rejects_oversized_collections(client, wc_dir):
 
 
 def test_combinatorial_fanout(client, no_queue):
-    r = client.post("/api/generate/image/local", data={"payload": json.dumps({
+    r = client.post("/api/jobs", json={"kind": "image_local", "params": {
         "prompt": "a {red|blue} {cat|dog}", "combinatorial": True, "batch": 4,
-    })})
-    assert r.status_code == 200
+    }})
+    assert r.status_code == 200, r.text
     body = r.json()
     assert len(body["job_ids"]) == 4 and body["group_id"]
     prompts = {db.get_job(j).params["prompt"] for j in body["job_ids"]}
@@ -106,10 +104,12 @@ def test_combinatorial_fanout(client, no_queue):
 
 
 def test_combinatorial_off_is_single_job(client, no_queue):
-    r = client.post("/api/generate/image/local", data={"payload": json.dumps({
+    r = client.post("/api/jobs", json={"kind": "image_local", "params": {
         "prompt": "a {red|blue} cat", "combinatorial": False,
-    })})
-    assert "job_ids" not in r.json()
+    }})
+    body = r.json()
+    assert body["job_ids"] == [body["job_id"]] and body["group_id"] is None
+    assert db.get_job(body["job_id"]).params["prompt"] == "a {red|blue} cat"
 
 
 def test_grid_generate_and_fetch(client, no_queue):

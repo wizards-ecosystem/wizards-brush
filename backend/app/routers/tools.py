@@ -5,11 +5,10 @@ interpolation and extension (videos).
 Handlers live at module level and are registered at import — like images.py /
 videos.py — so a finished tool job can be re-run after a server restart.
 
-`TOOLS` is the catalogue both entry points read: the per-tool routes below and
-the unified `POST /api/jobs`. Each entry names the asset kind it takes, its
-settings as registry-style controls (so one validator serves generators and
-tools alike) and the function that turns a source asset plus settings into the
-job's params, so a tool job cannot differ by the door it came in through.
+`TOOLS` is the catalogue `POST /api/jobs` reads for tool kinds. Each entry
+names its settings as registry-style controls (so one validator serves
+generators and tools alike) and the function that turns a source asset plus
+settings into the job's params.
 """
 from __future__ import annotations
 
@@ -18,53 +17,23 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from PIL import Image, ImageOps
-from pydantic import BaseModel
 
-from .. import db, operations
-from ..models import Asset, JobKind
+from .. import db
+from ..models import Asset
 from ..queue import ProgressCb
 from .common import (
     MAX_PROMPT,
     as_float,
     as_int,
     derivative_meta,
-    error_responses,
     persist_image,
     persist_video_file,
     snap_scale,
-    submit,
 )
 
 router = APIRouter(tags=["tools"])
-
-
-class ToolReq(BaseModel):
-    asset_id: int
-    scale: int = 4          # upscale factor (2 or 4)
-    factor: int = 2         # interpolation factor (2 or 4)
-    method: str = "rife"    # interpolation engine: rife | minterpolate
-
-
-class DetailReq(BaseModel):
-    asset_id: int
-    prompt: str = ""
-    denoise: float = 0.35
-    targets: list[str] = ["face"]
-
-
-def require_asset(asset_id: int, kind: str) -> Asset:
-    """The live (untrashed) asset `asset_id`, which must be of `kind`."""
-    a = db.get_asset(asset_id)
-    if not a:
-        raise HTTPException(status_code=404, detail=f"asset {asset_id} not found")
-    if a.kind != kind:
-        raise HTTPException(status_code=400, detail=f"asset {asset_id} is not a {kind}")
-    return a
-
-
-_require_asset = require_asset  # the historical name
 
 
 def _src_image(p: dict) -> Image.Image:
@@ -447,7 +416,7 @@ TOOLS: dict[str, Tool] = {t.kind: t for t in (
          "Continue a clip from its last frame on the Remote GPU and stitch the result.",
          ({"name": "prompt", "label": "Prompt", "type": "textarea", "default": ""},
           {"name": "num_frames", "label": "Frames", "type": "slider", "default": 49,
-           "min": 25, "max": 121, "step": 4},
+           "min": 25, "max": 121, "step": 4, "strict_step": True},
           {"name": "steps", "label": "Steps", "type": "slider", "default": 40,
            "min": 1, "max": 100},
           {"name": "guidance", "label": "Guidance", "type": "slider", "default": 5.0,
@@ -457,76 +426,6 @@ TOOLS: dict[str, Tool] = {t.kind: t for t in (
           {"name": "speed_mode", "label": "Speed mode", "type": "toggle", "default": False}),
          _extend_params),
 )}
-
-
-async def submit_tool(kind: str, asset_id: int, raw: dict[str, Any],
-                      request_id: str | None = None) -> dict:
-    """Queue tool `kind` on gallery asset `asset_id`: the one way a tool job is made."""
-    tool, row = TOOLS[kind], operations.executor(kind)
-    if reason := tool.unavailable():
-        raise HTTPException(status_code=503, detail=reason)
-    a = require_asset(asset_id, row.inputs.image_kind)
-    handler = operations.handler(kind)
-    assert handler is not None
-    return await submit(kind, tool.build(a, raw), handler, request_id=request_id)
-
-
-# ---- routes -----------------------------------------------------------------
-@router.post("/tools/upscale", responses=error_responses(400, 404, 503))
-async def tool_upscale(req: ToolReq) -> dict:
-    return await submit_tool(JobKind.upscale.value, req.asset_id, {"scale": req.scale})
-
-
-@router.post("/tools/face-restore", responses=error_responses(400, 404, 503))
-async def tool_face(req: ToolReq) -> dict:
-    return await submit_tool(JobKind.face_restore.value, req.asset_id, {})
-
-
-class ExtendReq(BaseModel):
-    asset_id: int
-    prompt: str
-    num_frames: int = 49
-    steps: int = 40
-    guidance: float = 5.0
-    fps: int = 20
-    seed: int = -1
-    speed_mode: bool = False
-
-
-@router.post("/tools/extend-video", responses=error_responses(400, 404, 503))
-async def tool_extend_video(req: ExtendReq) -> dict:
-    """Continue a video: last frame → i2v on the A100, then concat with the source."""
-    return await submit_tool(JobKind.extend_video.value, req.asset_id,
-                             req.model_dump(exclude={"asset_id"}))
-
-
-class MatteReq(BaseModel):
-    asset_id: int
-    mode: str = "cutout"
-
-
-@router.post("/tools/matte", responses=error_responses(400, 404, 503))
-async def tool_matte(req: MatteReq) -> dict:
-    """Cut an image's subject out, or save its subject/background as a mask asset."""
-    if req.mode not in MATTE_MODES:
-        raise HTTPException(status_code=400,
-                            detail=f"mode must be one of {', '.join(MATTE_MODES)}")
-    return await submit_tool(JobKind.matte.value, req.asset_id, {"mode": req.mode})
-
-
-class RegionMaskReq(BaseModel):
-    asset_id: int
-    region: str = "upper-clothes"
-    click_x: int = -1
-    click_y: int = -1
-    grow: int = 4
-
-
-@router.post("/tools/region-mask", responses=error_responses(400, 404, 503))
-async def tool_region_mask(req: RegionMaskReq) -> dict:
-    """Save an SCHP/BiSeNet region as a mask asset (white = change)."""
-    return await submit_tool(JobKind.region_mask.value, req.asset_id,
-                             req.model_dump(exclude={"asset_id"}))
 
 
 @router.post("/tools/enrich-all")
@@ -542,17 +441,3 @@ async def enrich_all() -> dict:
             enrichment.enqueue(a.id)
             n += 1
     return {"ok": True, "queued": n}
-
-
-@router.post("/tools/detail", responses=error_responses(400, 404, 503))
-async def tool_detail(req: DetailReq) -> dict:
-    return await submit_tool(JobKind.detail.value, req.asset_id,
-                             {"prompt": req.prompt, "denoise": req.denoise,
-                              "targets": req.targets})
-
-
-@router.post("/tools/interpolate", responses=error_responses(400, 404, 503))
-async def tool_interpolate(req: ToolReq) -> dict:
-    return await submit_tool(JobKind.interpolate.value, req.asset_id,
-                             {"factor": req.factor, "method": req.method})
-

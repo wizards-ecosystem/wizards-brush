@@ -60,7 +60,7 @@ describe("Tools region mask", () => {
     await user.click(await screen.findByRole("button", { name: /Open image/ }));
     await user.selectOptions(screen.getByLabelText("Parsing region"), "hair");
     await user.click(screen.getByRole("button", { name: "Save SCHP mask" }));
-    expect(mocks.tool).toHaveBeenCalledWith("region-mask", { asset_id: 12, region: "hair" });
-    expect(mocks.toast).toHaveBeenCalledWith("region-mask queued", "success");
+    expect(mocks.tool).toHaveBeenCalledWith("region_mask", 12, { region: "hair" });
+    expect(mocks.toast).toHaveBeenCalledWith("region mask queued", "success");
   });
 });

@@ -47,14 +47,13 @@ def test_unknown_hardware_does_not_preemptively_disable_local_generators(monkeyp
     assert all("unavailable_reason" not in entry for entry in registry())
 
 
-def test_endpoints_are_routable():
-    from backend.app.main import app
+def test_every_generator_is_a_job_kind():
+    """A form submits `{kind, ...}` to POST /api/jobs; there is no per-generator route."""
+    from backend.app import operations
 
-    # The OpenAPI schema resolves lazily-included routers to concrete paths.
-    paths = set(app.openapi()["paths"].keys())
     for e in _entries():
-        assert e["endpoint"].startswith("/api/")
-        assert e["endpoint"] in paths, f"{e['id']} endpoint {e['endpoint']} not routed"
+        assert "endpoint" not in e
+        assert operations.find(e["kind"]) is not None, e["kind"]
 
 
 def test_controls_schema_valid():

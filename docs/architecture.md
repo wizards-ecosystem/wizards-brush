@@ -31,14 +31,14 @@ The local browser, API, database, and files are one deployment boundary. By
 default the server binds to localhost and rejects non-loopback Host headers. A
 non-loopback listener requires `API_TOKEN`; unsafe browser requests and every
 WebSocket handshake also pass exact Origin checks before routing. `/api/mcp`
-and `/api/openai/v1` stay on that same middleware. The MCP SDK's own host
+stays on that same middleware. The MCP SDK's own host
 allow-list is off, because it is fixed at session start and cannot follow
 `API_TOKEN`. See the [network security guide](network-security.md).
 
 Prompts, filenames, image uploads, masks, metadata imports, LoRA names, URLs,
-and WebSocket messages cross input boundaries. Routers clamp and sanitize
-values before durable storage so a replayed job cannot bypass the original
-validation. Output and model paths must resolve inside the checkout.
+and WebSocket messages cross input boundaries. The job API refuses values
+outside a control's contract, and the builders behind it sanitize values before
+durable storage so a replayed job cannot bypass the original validation. Output and model paths must resolve inside the checkout.
 
 The Remote GPU is a separate trust boundary. Requests use a shared secret over
 public HTTPS, long work uses submit-and-poll tokens, cancellation is propagated,
@@ -71,20 +71,23 @@ whose loop has closed rather than trusting it.
 
 ## The job API
 
-The multipart generate routes exist for the browser, which holds files.
-`routers/job_api.py` serves programs, which hold asset ids, and adds no second
-implementation:
+`routers/job_api.py` is the one submission path. The browser forms, tools,
+MCP, saved recipes and corrections all go through it. A
+file the browser holds is imported as a gallery asset first
+(`POST /api/assets/import`), and the job names its id:
 
 - `POST /api/jobs` takes `{kind, params, inputs: {images, mask, last_frame},
   request_id}`. Params are validated strictly by `backend/app/controls.py`
   against the same registry controls the UI renders: an unknown name or an
-  out-of-range value is a 400 that names it, where the form routes clamp. The
-  job is then built by the routes' own builders (`images.build_params`,
-  `videos.build_params`) or the tool catalogue, and submitted through the one
-  `submit` path, so it is indistinguishable from a form submission.
+  out-of-range value is a 400 that names it. A value the builder would change
+  to fit the model (an off-grid Wan frame count, a Custom size, a batch the card
+  cannot run, a LoRA it would drop) is refused too, with the runnable value in
+  `suggestions`. The job is then built by `images.build_params`,
+  `videos.build_params` or the tool catalogue and submitted through the one
+  `submit` path.
 - `routers/tools.py` keeps tools in one catalogue, `TOOLS`: each entry's asset
   kind, settings as registry-style controls, params builder and handler. The
-  per-tool routes and the job API both read it. The `matte` tool
+  job API reads it. The `matte` tool
   (BiRefNet-lite) writes a cutout (`matte:cutout`) or a mask asset (`mask`).
 - `GET /api/jobs/kinds` publishes each kind's inputs and a JSON Schema derived
   by `controls.params_schema`, so the published contract cannot drift from the

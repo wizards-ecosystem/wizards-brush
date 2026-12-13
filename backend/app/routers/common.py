@@ -1,7 +1,6 @@
-"""Shared route helpers: multipart parsing, job submission, post-processing."""
+"""Shared route helpers: job submission, upload checks, post-processing."""
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import io
 import json
@@ -10,7 +9,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from fastapi import HTTPException, UploadFile
+from fastapi import HTTPException
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
@@ -77,20 +76,6 @@ def normalize_request_id(raw: object) -> str | None:
             detail="request_id must be 16-128 letters, numbers, underscores, or hyphens",
         )
     return value
-
-
-def parse_payload(raw: str | None) -> dict[str, Any]:
-    if not raw:
-        return {}
-    try:
-        parsed = json.loads(raw)
-    except Exception:  # noqa: BLE001 — degrade quietly; the caller must not fail here
-        # Silently mapping garbage to {} would generate a default 1024² image
-        # with an empty prompt instead of telling the caller what went wrong.
-        raise HTTPException(status_code=400, detail="payload is not valid JSON") from None
-    if not isinstance(parsed, dict):
-        raise HTTPException(status_code=400, detail="payload must be a JSON object")
-    return parsed
 
 
 def as_int(v: Any, default: int, lo: int, hi: int) -> int:
@@ -314,42 +299,6 @@ def video_meta_base(params: dict[str, Any]) -> dict[str, Any]:
         "resolution": params["resolution"],
         "orientation": params["orientation"],
     }
-
-
-def require_upload(path: str | None, what: str = "input image") -> str:
-    """400 for a registry-required image that wasn't attached — otherwise a job is
-    created that can only error minutes later with a traceback."""
-    if not path:
-        raise HTTPException(status_code=400, detail=f"{what} required")
-    return path
-
-
-async def save_upload(f: UploadFile | None) -> str | None:
-    if f is None:
-        return None
-    settings.ensure_dirs()
-    data = await f.read(MAX_UPLOAD_BYTES + 1)
-    if not data:
-        raise HTTPException(status_code=400, detail="empty upload")
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=400,
-                            detail=f"upload too large (max {MAX_UPLOAD_BYTES // 1024 // 1024} MB)")
-    name = stamp_name(f"up_{Path(f.filename or 'img').stem}", "png")
-    dest = settings.uploads_dir / name
-
-    def _decode_and_save() -> None:
-        # PIL decode + PNG re-encode are CPU-bound on payloads up to 40 MB; keep
-        # them off the event loop so an upload never stalls the jobs WebSocket.
-        try:
-            img = load_uploaded_image(data)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from None
-        except Exception:  # noqa: BLE001 - all decoder failures become a safe 400
-            raise HTTPException(status_code=400, detail="upload is not a valid image") from None
-        img.save(dest, "PNG")
-
-    await asyncio.to_thread(_decode_and_save)
-    return str(dest)
 
 
 def validate_upload_dimensions(data: bytes) -> tuple[int, int]:
@@ -833,7 +782,6 @@ def _evaluate(asset_id: int) -> None:
 def persist_video(data: bytes, *, job_id: int, generator: str, meta: dict, tag: str,
                   post_interpolate: bool, cb: ProgressCb) -> int:
     """Persist raw mp4 bytes (Remote GPU downloads arrive in memory)."""
-    from ..utils.io import stamp_name
 
     settings.ensure_dirs()
     tmp = settings.videos_dir / f"_persist_{stamp_name(tag, 'mp4')}"
@@ -850,7 +798,7 @@ def persist_video_file(src: Path, *, job_id: int, generator: str, meta: dict, ta
     import shutil
 
     from ..generators import postprocess as pp
-    from ..utils.io import require_video_output_space, stamp_name, video_thumb
+    from ..utils.io import require_video_output_space, video_thumb
 
     settings.ensure_dirs()
     path = settings.videos_dir / stamp_name(tag, "mp4")
@@ -896,7 +844,6 @@ def _write_video_sidecar(
     content_hash: str, meta: dict,
 ) -> None:
     """Write portable metadata beside MP4 without re-encoding a large clip."""
-    import json
 
     from ..version import get_version
 

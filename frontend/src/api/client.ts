@@ -357,26 +357,13 @@ export const api = {
       j<{ group_id: string; job_ids: number[] }>(r),
     ),
 
-  // Generation: multipart with a JSON `payload` field + optional named image files.
-  generate: (
-    endpoint: string,
-    payload: Record<string, any>,
-    files?: Record<string, File | null | undefined>,
-  ) => {
-    const fd = new FormData();
-    fd.append("payload", JSON.stringify(payload));
-    Object.entries(files || {}).forEach(([name, f]) => {
-      if (f) fd.append(name, f);
-    });
-    return safeFetch(endpoint, { method: "POST", body: fd, headers: authHeaders() }).then((r) =>
-      j<{ job_id: number; job_ids?: number[]; group_id?: string }>(r),
-    );
-  },
-
+  /** Run a tool on a gallery asset: an ordinary `POST /api/jobs` request. */
   tool: (
-    kind: "upscale" | "face-restore" | "interpolate" | "detail" | "extend-video" | "matte" | "region-mask",
-    body: Record<string, any>,
-  ) => postJson(`/api/tools/${kind}`, body).then((r) => j<{ job_id: number }>(r)),
+    kind: "upscale" | "face_restore" | "interpolate" | "detail" | "extend_video" | "matte" | "region_mask",
+    assetId: number,
+    params: Record<string, unknown> = {},
+  ) =>
+    postJson("/api/jobs", { kind, params, inputs: { images: [assetId] } }).then((r) => j<JobSubmission>(r)),
 
   // ---- the unified job API (docs/api.md) ------------------------------------
   jobKinds: () => get("/api/jobs/kinds").then((r) => j<JobKindInfo[]>(r)),

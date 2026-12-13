@@ -342,11 +342,9 @@ _WATERCOLOR = {"id": "watercolor", "text": "soft watercolour washes, paper textu
 _WARM = {"id": "warm", "text": "warm late-afternoon light"}
 
 
-def _form_job(client, payload):
-    """What the Generate button does: the multipart route with a composed prompt."""
-    import json as _json
-
-    response = client.post("/api/generate/image/local", data={"payload": _json.dumps(payload)})
+def _form_job(client, body):
+    """What the Generate button does: a job with the typed subject and picked styles."""
+    response = client.post("/api/jobs", json={"kind": "image_local", **body})
     assert response.status_code == 200, response.text
     return db.get_job(response.json()["job_id"])
 
@@ -359,8 +357,8 @@ def test_a_styled_saved_generator_resolves_the_prompt_generate_sends(client, enq
     monkeypatch.setattr(images, "require_local_gpu", lambda: None)
     subject = "a fox curled in snow"
     composed = f"{subject}, {_WATERCOLOR['text']}, {_WARM['text']}"
-    form = _form_job(client, {"prompt": composed, "raw_prompt": subject,
-                              "style_ids": ["watercolor", "warm"], "seed": 11})
+    form = _form_job(client, {"params": {"seed": 11}, "composition": {
+        "subject": subject, "styles": [_WATERCOLOR, _WARM]}})
 
     saved = _save(client, name=_name("Styled fox"), kind="image_local",
                   params={"prompt": "placeholder", "seed": 11}, expose=["prompt"],

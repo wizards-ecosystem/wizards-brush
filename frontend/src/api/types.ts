@@ -96,7 +96,6 @@ export interface GeneratorSpec {
   kind: string;
   title: string;
   subtitle: string;
-  endpoint: string;
   output: "image" | "video";
   group?: string;
   device?: string;
@@ -645,6 +644,8 @@ export interface JobCreate {
   request_id?: string;
   /** Validate and return the params that would be queued, without creating a job. */
   dry_run?: boolean;
+  /** Instead of params.prompt: the typed subject and style fragments the server joins. */
+  composition?: { subject: string; styles: { id: string; text: string }[] };
 }
 
 export interface JobSubmission {

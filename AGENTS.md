@@ -234,12 +234,16 @@
   thread after `GPU_LOCK` is released; a failed score is a warning, never an error
 - `backend/app/exports.py` - the single ZIP writer for gallery and Variant Set exports; the
   `embed_metadata` privacy setting governs manifests, and server paths never enter one
-- `backend/app/routers/job_api.py` - **the API is a first-class client surface** (guide:
-  `docs/api.md`). `POST /api/jobs` takes `{kind, params, inputs: {images, mask, last_frame},
-  request_id}` with gallery asset ids, validates params **strictly** via `controls.py` (unknown
-  name or out-of-range value = 400 naming it; the multipart routes keep clamping), then builds
-  through the routes' own builders and the one `submit` path, so an API job is identical to a
-  form job. `GET /api/jobs/kinds` publishes inputs + a JSON Schema derived from the same
+- `backend/app/routers/job_api.py` - **the one submission path** (guide: `docs/api.md`).
+  The UI forms, tools, MCP, recipes and corrections all submit through it;
+  a browser upload is imported as a gallery asset first. `POST /api/jobs` takes `{kind, params,
+  inputs: {images, mask, last_frame}, request_id}` with gallery asset ids, validates params
+  **strictly** via `controls.py` (unknown name or out-of-range value = 400 naming it), refuses
+  a value its builder would change (an off-grid Wan frame count, a Custom size the model
+  snaps, a batch the card cannot run, a LoRA it would drop) with the runnable value in
+  `suggestions`, then builds through `images.build_params` / `videos.build_params` / `TOOLS`
+  and the one `submit` path. The builders still clamp, because stored jobs replay through
+  them on rerun. `GET /api/jobs/kinds` publishes inputs + a JSON Schema derived from the same
   controls. Its router is included **before** `jobs.router` (`/jobs/kinds` vs
   `/jobs/{job_id}`). Inputs come from the kind's executor row, and every kind must appear
   in `docs/api.md` - a test. `scripts/api_example.py` is run by the
@@ -269,7 +273,7 @@
   nothing. Every refusal,
   including the SDK's own argument errors, is the API's problem object as structured
   content. No tool rents hardware, changes routing, secrets or exposure, or returns an
-  embedding or an absolute path. The OpenAI image routes reuse `core` for image inputs
+  embedding or an absolute path.
 - `backend/app/recipes.py` + `routers/recipes.py` - a saved generation recipe
   (table `recipe`, migration `0010_recipes`, `defaulted_json` in `0011`): frozen
   kind settings plus the exposed fields as one JSON Schema. Values left at the
@@ -293,7 +297,7 @@
   shared by the job API and Variant Set recipes. A new control `type` must be handled here
   and rendered by `DynamicControls` (`tests/test_registry.py` `VALID_TYPES`)
 - `backend/app/routers/tools.py` `TOOLS` - one catalogue of tool forms (title, controls,
-  params builder, availability) read by the per-tool routes and the job API. A new tool = a
+  params builder, availability) read by the job API. A new tool = a
   `TOOLS` entry + `JobKind` + an executor row (`category="tool"`, its input asset kind,
   output, backend, handler, `composite` if it keeps source pixels) + frontend
   `LOCAL_TOOL_KINDS` if local.
@@ -387,7 +391,7 @@ on a file inside it. The retained decisions and evidence live in
 
 - **Lazy heavy imports**: torch/diffusers/transformers/imageio/numpy/cv2/timm only inside functions. The test suite asserts none of them get imported (`tests/conftest.py` `_HEAVY` guard) - this is what lets CI run without the CUDA/imaging stack. mypy's `warn_unused_ignores` is scoped OFF for `generators/*` + `utils/io` only (their ignores target optional deps and can't satisfy both the torch-free and full envs).
 - JSON-in-TEXT columns (`params_json`/`meta_json`/`tags_json`) with `@property` accessors; schemaless per-generator params.
-- Routers sanitize inputs (`MAX_PROMPT` in `routers/common.py`, seeds clamped to 2³²−1, batch ≤ 8, dims snapped /16 + capped per device).
+- The job API refuses out-of-range input; the builders behind it still sanitize what stored jobs replay (`MAX_PROMPT` in `routers/common.py`, seeds clamped to 2³²−1, batch ≤ 8, dims snapped /16 + capped per device).
 - **API views never show where the app is installed.** Job params hold absolute input paths
   and errors hold tracebacks: return jobs through `JobRead` / history through
   `PromptHistoryRead`, or pass params through `redaction.redact`, which shows paths relative
@@ -434,7 +438,7 @@ on a file inside it. The retained decisions and evidence live in
 - The job WebSocket's connect-time snapshot events carry `snapshot: true`, and terminal job
   events carry `group_id`; clients must not announce snapshot outcomes, and Variant Set
   children are summarised by their set, not toasted one by one.
-- Wan needs 4k+1 frames (enforced in `_video_params`); the Wan-specific clamp is skipped for other engines.
+- Wan needs 4k+1 frames: the job API refuses another count (`strict_step` on the control, nearest counts in `suggestions`) and `_video_params` still snaps stored ones; the Wan-specific rule is skipped for other engines.
 - Local model swap (Turbo ↔ Quality) drops the resident pipeline - first use reloads (~1–2 min); that's why it's an explicit control, not tied to the quality tier.
 - Remote GPU jobs poll `GET /result/{token}`; a UI cancel also POSTs `/cancel/{token}` so the A100
   actually stops (`pipe._interrupt`). **`_interrupt` makes the pipeline RETURN, not raise**  -

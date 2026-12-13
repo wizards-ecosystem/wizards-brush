@@ -318,18 +318,21 @@ async def run(asset_id: int, finding: str) -> dict[str, Any]:
     """Run one proposed fix as an ordinary tool job on the asset."""
     import asyncio
 
-    from .routers.tools import submit_tool
+    from .routers.job_api import JobCreate, JobInputs, JobSubmission, create_job
 
     evaluations.require_image(asset_id)
     row, proposal = await asyncio.to_thread(reserve, asset_id, finding)
     assert row.id is not None
     try:
-        submitted = await submit_tool(proposal["tool"], asset_id, dict(proposal["params"]))
+        submitted = await create_job(JobCreate(
+            kind=proposal["tool"], params=dict(proposal["params"]),
+            inputs=JobInputs(images=[asset_id])))
     except Exception:
         await asyncio.to_thread(release, int(row.id))
         raise
-    attempt = await asyncio.to_thread(attach_job, int(row.id), int(submitted["job_id"]))
-    return {"job_id": submitted["job_id"], "correction": attempt,
+    assert isinstance(submitted, JobSubmission)
+    attempt = await asyncio.to_thread(attach_job, int(row.id), submitted.job_id)
+    return {"job_id": submitted.job_id, "correction": attempt,
             "attempts_left": max(0, MAX_ATTEMPTS - int(attempt["attempt"] or 0))}
 
 

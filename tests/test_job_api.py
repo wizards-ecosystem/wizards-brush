@@ -100,27 +100,22 @@ def test_kinds_route_is_not_shadowed_by_job_detail(client):
     assert client.get("/api/jobs/kinds").status_code == 200
 
 
-# ---- parity with the form routes ---------------------------------------------------------------
-def _without(params, *keys):
-    return {k: v for k, v in params.items() if k not in keys}
+# ---- the builders are the ones stored jobs replay through --------------------------------------
+def test_image_edit_uses_the_gallery_asset_in_place(client, enqueued, source):
+    from backend.app.routers import images
 
-
-def test_image_edit_matches_the_upload_route(client, enqueued, source):
     settings_ = {"prompt": "Make it red", "quality": "High", "guidance": 3.5, "seed": 11}
     api = _params(_job(client, kind="image_edit", params=settings_,
                        inputs={"images": [source.id]}))
-    with open(source.path, "rb") as fh:
-        form = client.post("/api/generate/image/edit", data={"payload": json.dumps(settings_)},
-                           files={"image": ("s.png", fh.read(), "image/png")})
     assert api["image_paths"] == [source.path], "a gallery asset is used in place, not copied"
-    assert _without(api, "image_paths") == _without(_params(form), "image_paths")
+    built = images.build_params("image_edit", dict(settings_), [source.path])
+    built.pop("request_id", None)
+    assert {k: v for k, v in api.items() if k in built} == built
 
 
-def test_tool_matches_its_route(client, enqueued, source):
+def test_tool_params_come_from_its_catalogue_builder(client, enqueued, source):
     api = _params(_job(client, kind="upscale", params={"scale": 2},
                        inputs={"images": [source.id]}))
-    route = _params(client.post("/api/tools/upscale", json={"asset_id": source.id, "scale": 2}))
-    assert api == route
     assert api["scale"] == 2 and api["source_asset_id"] == source.id
 
 
@@ -131,8 +126,8 @@ def test_defaults_fill_what_a_request_leaves_out(client, enqueued):
 
 
 def test_video_kinds_build_through_the_video_builder(client, enqueued, source):
-    t2v = _params(_job(client, kind="t2v", params={"prompt": "waves", "num_frames": 50}))
-    assert t2v["num_frames"] == 49, "Wan's 4k+1 rule still applies"
+    t2v = _params(_job(client, kind="t2v", params={"prompt": "waves", "num_frames": 53}))
+    assert t2v["num_frames"] == 53
     i2v = _params(_job(client, kind="i2v", params={"prompt": "drift"},
                        inputs={"images": [source.id]}))
     assert i2v["image_path"] == source.path
@@ -206,6 +201,73 @@ def test_frame_limits_follow_the_engine(client, enqueued):
     assert _job(client, kind="t2v", params={"prompt": "p", "num_frames": 9}).status_code == 400
     ok = _job(client, kind="t2v", params={"prompt": "p", "engine": "hunyuan", "num_frames": 9})
     assert ok.status_code == 200, ok.text
+
+
+# ---- normalisations are refused, not applied ---------------------------------------------------
+def test_off_grid_frame_count_is_refused_with_the_nearest_ones(client, enqueued, source):
+    """Wan renders 4k+1 frames. The builder used to snap 50 to 49 without saying so."""
+    r = _job(client, kind="t2v", params={"prompt": "p", "num_frames": 50})
+    body = r.json()
+    assert r.status_code == 400 and body["field"] == "num_frames"
+    assert body["valid_options"] == [49, 53] and "Use 49 or 53." in body["suggestions"]
+    extend = db.add_asset("video", settings.images_dir / "extend-src.mp4", generator="colab_wan:t2v")
+    Path(extend.path).write_bytes(b"x")
+    tool = _job(client, kind="extend_video", params={"prompt": "p", "num_frames": 120},
+                inputs={"images": [extend.id]})
+    assert tool.status_code == 400 and tool.json()["valid_options"] == [117, 121]
+    schema = client.get("/api/jobs/kinds").json()
+    t2v = next(k for k in schema if k["kind"] == "t2v")["params"]["properties"]["num_frames"]
+    assert "plus a multiple of 4" in t2v["description"]
+
+
+def test_custom_size_the_model_would_change_is_refused(client, enqueued):
+    r = _job(client, kind="image_local",
+             params={"prompt": "p", "aspect": "Custom", "width": 1000, "height": 1000})
+    body = r.json()
+    assert r.status_code == 400 and body["field"] == "width"
+    assert body["suggestions"] == ["Use width 992 and height 992."]
+    ok = _params(_job(client, kind="image_local",
+                      params={"prompt": "p", "aspect": "Custom", "width": 992, "height": 992}))
+    assert (ok["width"], ok["height"]) == (992, 992)
+    stale = _params(_job(client, kind="image_local",
+                         params={"prompt": "p", "aspect": "1:1", "width": 999, "height": 7}))
+    assert stale["width"] == stale["height"], "W/H only count when the aspect is Custom"
+
+
+def test_batch_the_card_cannot_run_is_refused(client, enqueued, monkeypatch):
+    from backend.app.routers import images
+
+    monkeypatch.setattr(images, "batch_for", lambda w, h, *, device="local", requested=1:
+                        min(int(requested), 2))
+    r = _job(client, kind="image_local", params={"prompt": "p", "batch": 4})
+    assert r.status_code == 400 and r.json()["field"] == "batch"
+    assert r.json()["suggestions"] == ["Use batch 2 or less."]
+    assert _params(_job(client, kind="image_local", params={"prompt": "p", "batch": 2}))["batch"] == 2
+
+
+def test_loras_that_would_be_dropped_are_refused(client, enqueued):
+    (settings.loras_dir).mkdir(parents=True, exist_ok=True)
+    real = settings.loras_dir / "api-real.safetensors"
+    real.write_bytes(b"x")
+    try:
+        kinds = {k["kind"]: k for k in client.get("/api/jobs/kinds").json()}
+        if "loras" not in kinds["image_local"]["params"]["properties"]:
+            pytest.skip("no local variant takes adapters here")
+        for loras, fragment in (
+            ([{"path": "missing.safetensors"}], "not in the LoRA library"),
+            ([{"path": "../../etc/passwd"}], "not in the LoRA library"),
+            ([{"path": "api-real.safetensors", "weight": 5}], "outside"),
+            (["api-real.safetensors", "api-real.safetensors"], "listed twice"),
+        ):
+            r = _job(client, kind="image_local", params={"prompt": "p", "loras": loras})
+            assert r.status_code == 400 and fragment in r.json()["detail"], r.text
+            assert r.json()["field"] == "loras"
+        kept = _params(_job(client, kind="image_local",
+                            params={"prompt": "p",
+                                    "loras": [{"path": "api-real.safetensors", "weight": 0.5}]}))
+        assert kept["loras"] == [{"path": "api-real.safetensors", "weight": 0.5}]
+    finally:
+        real.unlink(missing_ok=True)
 
 
 def test_inputs_are_checked_against_the_library(client, enqueued, source):

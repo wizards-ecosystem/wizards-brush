@@ -83,7 +83,7 @@ def test_cross_site_api_get_is_rejected_before_routing():
     middleware = BrowserSecurityMiddleware(
         app, settings=SimpleNamespace(api_token="", cors_origins="", effective_bool=lambda _: True)
     )
-    for path in ("/api/assets", "/api/openai/v1/models", "/api/mcp"):
+    for path in ("/api/assets", "/api/mcp"):
         sent.clear()
         calls["app"] = 0
         asyncio.run(middleware(

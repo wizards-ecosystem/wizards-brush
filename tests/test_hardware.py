@@ -137,15 +137,13 @@ def test_batch_respects_the_profile_hard_cap(monkeypatch):
     assert batch_for(256, 256, requested=8) <= hardware.by_name("8gb").max_batch
 
 
-def test_serial_batch_count_reaches_the_generate_route(client, no_queue):
-    import json
-
+def test_serial_batch_count_reaches_the_job(client, no_queue):
     from backend.app import db
 
     def submit(**kw):
-        r = client.post("/api/generate/image/local",
-                        data={"payload": json.dumps({"prompt": "p", "batch": 8, **kw})})
-        assert r.status_code == 200
+        r = client.post("/api/jobs", json={"kind": "image_local",
+                                           "params": {"prompt": "p", "batch": 8, **kw}})
+        assert r.status_code == 200, r.text
         return db.get_job(r.json()["job_id"]).params
 
     big = submit(aspect="Custom", width=1280, height=1280)

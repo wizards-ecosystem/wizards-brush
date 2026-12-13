@@ -207,13 +207,12 @@ def test_progress_window_reserves_room_for_finish_steps():
     assert denoise_end < 1.0
 
 
-def test_generate_routes_sanitize_finish_steps(client, no_queue):
+def test_jobs_sanitize_finish_steps(client, no_queue):
     from backend.app import db
 
     def post(steps):
-        return client.post("/api/generate/image/local",
-                           data={"payload": __import__("json").dumps(
-                               {"prompt": "p", "finish_steps": steps})})
+        return client.post("/api/jobs", json={"kind": "image_local", "params": {
+            "prompt": "p", "finish_steps": steps}})
 
     bad = post([{"processor": "sparkle"}])
     assert bad.status_code == 400 and "unknown finishing processor" in bad.text
@@ -222,8 +221,8 @@ def test_generate_routes_sanitize_finish_steps(client, no_queue):
     params = db.get_job(ok.json()["job_id"]).params
     assert params["finish_steps"] == [{"processor": "resize", "width": 64, "height": 64,
                                        "mode": "contain", "background": "transparent"}]
-    plain = client.post("/api/generate/image/local",
-                        data={"payload": '{"prompt": "no finishing"}'})
+    plain = client.post("/api/jobs", json={"kind": "image_local",
+                                           "params": {"prompt": "no finishing"}})
     assert "finish_steps" not in db.get_job(plain.json()["job_id"]).params
 
 

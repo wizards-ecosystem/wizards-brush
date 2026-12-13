@@ -230,6 +230,63 @@ def resolve_path(rel: str) -> Path | None:
     return p if p.is_file() and p.suffix.lower() in SUFFIXES else None
 
 
+class LoraProblem(ValueError):
+    """Why a requested adapter list would not run as written."""
+
+    def __init__(self, message: str, *, code: str, suggestion: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.suggestion = suggestion
+
+
+def _weight_problem(item: dict, key: str) -> LoraProblem | None:
+    if key not in item:
+        return None
+    value = item[key]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return LoraProblem(f"{key} must be a number", code="invalid_type",
+                           suggestion="Pass a number.")
+    if not WEIGHT_MIN <= value <= WEIGHT_MAX:
+        return LoraProblem(f"{key} {value} is outside {WEIGHT_MIN} to {WEIGHT_MAX}",
+                           code="out_of_range",
+                           suggestion=f"Use a weight between {WEIGHT_MIN} and {WEIGHT_MAX}.")
+    return None
+
+
+def check(raw: list) -> None:
+    """Raise LoraProblem for anything `sanitize` would drop, clamp or cut.
+
+    The job API refuses such a list rather than running a different stack of
+    adapters from the one requested.
+    """
+    if len(raw) > MAX_ACTIVE:
+        raise LoraProblem(f"at most {MAX_ACTIVE} adapters run together; got {len(raw)}",
+                          code="out_of_range",
+                          suggestion=f"Remove adapters until at most {MAX_ACTIVE} remain.")
+    seen: set[str] = set()
+    for entry in raw:
+        item = {"path": entry} if isinstance(entry, str) else dict(entry)
+        rel = str(item.get("path") or item.get("name") or "").strip()
+        if not rel:
+            raise LoraProblem("each adapter needs a path", code="invalid_request",
+                              suggestion="Pass paths from GET /api/loras.")
+        if rel in seen:
+            raise LoraProblem(f"{rel!r} is listed twice", code="invalid_request",
+                              suggestion="List each adapter once.")
+        seen.add(rel)
+        path = resolve_path(rel)
+        if path is None:
+            raise LoraProblem(f"{rel!r} is not in the LoRA library", code="not_found",
+                              suggestion="Pass a path from GET /api/loras.")
+        probe = probe_cached(path)
+        if path.suffix.lower() == ".safetensors" and not probe.is_adapter and not probe.error:
+            raise LoraProblem(f"{rel!r} is not a LoRA adapter", code="invalid_request",
+                              suggestion="Pass an adapter file, not a full checkpoint.")
+        for key in ("weight", "te_weight"):
+            if (problem := _weight_problem(item, key)) is not None:
+                raise problem
+
+
 def sanitize(raw: object) -> list[dict]:
     """Normalize the `loras` job param into [{path, weight}], dropping anything
     that does not resolve. Never raises: a stale LoRA reference in a reran job

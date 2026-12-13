@@ -207,7 +207,7 @@ def test_job_status_keeps_exactly_five_values():
 
 
 def test_ordinary_jobs_are_unchanged(client, no_queue):
-    r = client.post("/api/generate/image/local", data={"payload": json.dumps({"prompt": "cat"})})
+    r = client.post("/api/jobs", json={"kind": "image_local", "params": {"prompt": "cat"}})
     params = db.get_job(r.json()["job_id"]).params
     assert "variant" not in params and "finish_steps" not in params
     assert db.get_job(r.json()["job_id"]).group_id is None
@@ -226,8 +226,8 @@ def test_grids_and_combinatorial_prompts_still_fan_out_as_before(client, no_queu
     assert {j.group_id for j in jobs} == {grid["group_id"]}
     assert all(j.params["grid_id"] == grid["group_id"] for j in jobs)
     assert not grid["group_id"].startswith("vset-")
-    combo = client.post("/api/generate/image/local", data={"payload": json.dumps(
-        {"prompt": "a {red|blue} car", "combinatorial": True})}).json()
+    combo = client.post("/api/jobs", json={"kind": "image_local", "params": {
+        "prompt": "a {red|blue} car", "combinatorial": True}}).json()
     assert len(combo["job_ids"]) == 2
 
 

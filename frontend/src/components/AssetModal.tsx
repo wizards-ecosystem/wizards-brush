@@ -185,13 +185,13 @@ export function AssetModal({
     api.asset(id).then(setComparing, (e) => toast(`Could not open image #${id}: ${e}`, "error"));
   };
 
-  const runTool = async (kind: "upscale" | "face-restore" | "interpolate" | "detail") => {
+  const runTool = async (kind: "upscale" | "face_restore" | "interpolate" | "detail") => {
     try {
-      await api.tool(kind, { asset_id: asset.id });
-      toast(`${kind} queued`, "success");
+      await api.tool(kind, asset.id);
+      toast(`${kind.replace(/_/g, " ")} queued`, "success");
       onClose();
     } catch (e) {
-      toast(`${kind} failed: ${e}`, "error");
+      toast(`${kind.replace(/_/g, " ")} failed: ${e}`, "error");
     }
   };
   const doDelete = async () => {
@@ -345,8 +345,7 @@ export function AssetModal({
   const saveRegionMask = async () => {
     markUsed(asset.id);
     try {
-      const { job_id } = await api.tool("region-mask", {
-        asset_id: asset.id,
+      const { job_id } = await api.tool("region_mask", asset.id, {
         region: wandRegion || "upper-clothes",
         ...(click ? { click_x: click.x, click_y: click.y } : {}),
       });
@@ -390,7 +389,7 @@ export function AssetModal({
     navigate(paths.process(target), {
       state: {
         prefillValues: { prompt: meta.prompt || "" },
-        fromAsset: { url: asset.url, filename: asset.filename },
+        fromAsset: { url: asset.url, filename: asset.filename, asset_id: asset.id },
       },
     });
   };
@@ -805,7 +804,7 @@ export function AssetModal({
                   <Button size="sm" onClick={() => runTool("upscale")}>
                     Upscale
                   </Button>
-                  <Button size="sm" onClick={() => runTool("face-restore")}>
+                  <Button size="sm" onClick={() => runTool("face_restore")}>
                     Faces
                   </Button>
                   <Button size="sm" onClick={() => runTool("detail")}>
