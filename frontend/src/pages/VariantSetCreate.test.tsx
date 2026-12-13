@@ -48,7 +48,7 @@ const editSpec = {
   subtitle: "",
   output: "image",
   needs_image: true,
-  needs_remote: true,
+  default_device: "remote",
   controls: [
     { name: "prompt", label: "Prompt", type: "textarea", default: "", tier: "basic" },
     { name: "seed", label: "Seed (-1 random)", type: "number", default: -1 },

@@ -1,12 +1,13 @@
 name: worker-image
 
-# Builds the Remote GPU worker image and, for a release, publishes it to GHCR
-# tagged with `worker.build_id()`. The app runs that exact tag when RUNPOD_IMAGE
-# is empty, so a user needs a Runpod key, not Docker and a registry.
+# Builds the Remote GPU image - this app as a session host - and, for a release,
+# publishes it to GHCR tagged with `backend.app.version.build_id()`. The app runs
+# that exact tag when RUNPOD_IMAGE is empty, so a user needs a Runpod key, not
+# Docker and a registry.
 #
-# The baked config is the shipped defaults (no .env exists here): model
-# repositories and revision pins, no weights, no secrets. Tags are immutable -
-# a build id that is already published is left alone, never overwritten.
+# The baked .env is the shipped model slots (no .env exists here): no weights,
+# no secrets. Tags are immutable - a build id that is already published is left
+# alone, never overwritten.
 
 on:
   workflow_call:
@@ -14,11 +15,12 @@ on:
       push:
         type: boolean
         default: false
-  # Prove the image still builds whenever what goes into it changes. The worker
-  # has no runtime coverage in CI; this at least catches a broken build.
+  # Prove the image still builds whenever what goes into it changes.
   pull_request:
     paths:
-      - "worker/**"
+      - "backend/**"
+      - "uv.lock"
+      - ".dockerignore"
       - "docker/remote-gpu/**"
       - "scripts/remote-gpu-requirements.lock"
       - "scripts/make_remote_gpu_config.py"
@@ -65,17 +67,13 @@ jobs:
           source scripts/tool-versions.env
           uv python install "$PYTHON_VERSION"
           uv sync --only-group test --frozen
-      - name: write the default worker config
+      - name: write the default model slots
         run: |
           test ! -e .env
           make remote-gpu-config
           # HunyuanVideo's licence argues against shipping it in anything
           # distributed; the published image must leave that slot empty.
-          .venv/bin/python - <<'EOF'
-          import json
-          cfg = json.load(open("docker/remote-gpu/remote-gpu-config.json"))["config"]
-          assert cfg["hunyuan_video_model"] == "", cfg["hunyuan_video_model"]
-          EOF
+          grep -qx 'HUNYUAN_VIDEO_MODEL=' docker/remote-gpu/remote-gpu-config.env
       - name: log in to GHCR
         if: inputs.push
         # Before the existence check too: a package that is still private would
@@ -86,7 +84,7 @@ jobs:
       - name: resolve the tag
         id: tag
         run: |
-          build=$(.venv/bin/python -c "from worker import build_id; print(build_id())")
+          build=$(.venv/bin/python -c "from backend.app.version import build_id; print(build_id())")
           test -n "$build"
           echo "build=$build" >> "$GITHUB_OUTPUT"
           if [ "${{ inputs.push }}" = "true" ] && docker manifest inspect "$IMAGE:$build" >/dev/null 2>&1; then
@@ -108,7 +106,7 @@ jobs:
         if: steps.tag.outputs.exists != 'true'
         run: |
           got=$(docker run --rm --entrypoint python "$IMAGE:${{ steps.tag.outputs.build }}" \
-                -c "from worker import build_id; print(build_id())")
+                -c "from backend.app.version import build_id; print(build_id())")
           test "$got" = "${{ steps.tag.outputs.build }}"
       - name: push
         id: push

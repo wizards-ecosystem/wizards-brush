@@ -1,17 +1,13 @@
-# The Wizard's Brush — Remote GPU worker, as a container.
+# The Wizard's Brush as a session host, as a container: the app itself with
+# SESSION_HOST=true, running the jobs another install sends with device remote.
 #
-# Why this exists: the worker was written for a notebook or a bare VM, where the
-# only way to get dependencies is to install them at startup. On rented GPU
-# hardware that is the worst possible moment — a network call, a dependency
-# resolver and an ABI negotiation, each able to fail minutes after the clock
-# started, on a machine you are paying for by the second. This image does all of
-# it once, at build time, on your own machine.
+# Dependencies are installed here, at build time, never on rented hardware where
+# a resolver failure costs money by the second. The lock is a set of cp312
+# manylinux wheel hashes for the app's own runtime dependencies, so the base is
+# Python 3.12.
 #
-# It also removes the Python-3.12 gamble entirely. The worker refuses any other
-# interpreter because its lock is a set of cp312 manylinux wheel hashes, and this
-# base *is* 3.12 — not a host image that might be.
-#
-# Build (from the repo root, after `make remote-gpu-config`):
+# Build (from the repo root, after `make remote-gpu-lock` and
+# `make remote-gpu-config`):
 #   make remote-gpu-image
 #
 # --platform=linux/amd64 matters: Runpod hosts are x86_64, and an arm64 image
@@ -20,7 +16,7 @@
 #
 # Never tag this `latest`. Hosts cache images per machine, so a mutable tag
 # serves stale code with no way to tell which build is live — the same problem
-# /health's `build` fingerprint exists to catch. Tag with the build id.
+# the host health's `build` exists to catch. Tag with the build id.
 
 # ---------------------------------------------------------------------------
 # Base: a plain Python image, NOT nvidia/cuda.
@@ -48,8 +44,7 @@ FROM ${BASE_IMAGE}
 #
 # The torch version is the app's (pyproject.toml); only the CUDA build differs,
 # because Runpod's A100 hosts report CUDA 12.8 while the local venv is cu130.
-# 2.10 is also the floor for HiDream-O1's runner - on 2.8 the worker had to
-# leave that slot out of /health.
+# 2.10 is also the floor for HiDream-O1's runner.
 ARG TORCH_VERSION=2.11.0
 ARG TORCHVISION_VERSION=0.26.0
 ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128
@@ -71,48 +66,49 @@ RUN python -m pip install --upgrade pip setuptools wheel
 RUN python -m pip install --index-url "${TORCH_INDEX_URL}" \
         "torch==${TORCH_VERSION}" "torchvision==${TORCHVISION_VERSION}"
 
-# The same hashed, binary-only, --no-deps install the worker used to do at
-# runtime — run here instead, and only once. The lock stays in the image, inside
-# the package: `worker.build_id()` hashes it along with the sources and this
-# Dockerfile, so an image can tell which build it is from its own bytes.
+# The hashed, binary-only, --no-deps install of the app's closure.
 # `pip check` closes the gap --no-deps opens: a closure missing a package would
 # otherwise surface as an ImportError on a rented GPU.
 WORKDIR /app
-COPY scripts/remote-gpu-requirements.lock /app/worker/requirements.lock
+COPY scripts/remote-gpu-requirements.lock /app/scripts/remote-gpu-requirements.lock
 RUN python -m pip install --require-hashes --only-binary=:all: --no-deps \
-        -r /app/worker/requirements.lock \
+        -r /app/scripts/remote-gpu-requirements.lock \
     && python -m pip check
 
 # Some CUDA bases ship torchao 0.10, which peft's LoRA loader rejects. We run
 # full bf16 and never use it.
 RUN python -m pip uninstall -y torchao || true
 
-# The worker package. It carries no secrets by construction: HF_TOKEN and
-# REMOTE_GPU_SHARED_SECRET arrive as deploy-time environment, so this image is
-# publishable as-is.
-COPY worker /app/worker
-COPY docker/remote-gpu/Dockerfile /app/worker/Dockerfile
-# Non-secret build config: model slots + reviewed revision pins.
-# Generate with `make remote-gpu-config` before building.
-COPY docker/remote-gpu/remote-gpu-config.json /app/remote-gpu-config.json
-
-ENV REMOTE_GPU_CONFIG_FILE=/app/remote-gpu-config.json \
-    PORT=8000
+# The app, and the files `backend.app.version.build_id()` hashes, so the image
+# reports the same build as the checkout it was built from. No secrets: HF_TOKEN
+# and API_TOKEN arrive as deploy-time environment, so the image is publishable.
+COPY backend /app/backend
+COPY uv.lock /app/uv.lock
+COPY docker/remote-gpu/Dockerfile /app/docker/remote-gpu/Dockerfile
+# This install's model slots as the app's .env; deploy-time environment beats it.
+COPY docker/remote-gpu/remote-gpu-config.env /app/.env
 
 # Prove the image can import what it will run, here on the build machine rather
-# than on a metered GPU. The placeholder secret only satisfies config's refusal
-# to start without one; it is not baked in (RUN environment is not image ENV).
-RUN REMOTE_GPU_SHARED_SECRET=image-build-check python -c \
-        "import worker.api, diffusers, transformers, peft, accelerate, imageio_ffmpeg, sentencepiece; \
-         from worker import build_id; print('build', build_id())"
+# than on a metered GPU.
+RUN python -c "import backend.app.main, diffusers, transformers, peft, accelerate, \
+        imageio_ffmpeg, sentencepiece; \
+        from backend.app.version import build_id; print('build', build_id())"
 
-# Weights, caches and the HiDream checkout all live under REMOTE_GPU_ROOT.
-# Leaving it inside the container means re-downloading tens of GB every start,
-# so point it at persistent storage at deploy time:
-#   pod:        -e REMOTE_GPU_ROOT=/workspace/wizards-brush
-#   serverless: -e REMOTE_GPU_ROOT=/runpod-volume/wizards-brush
-# The in-image default is correct only for a throwaway smoke test.
-ENV REMOTE_GPU_ROOT=/app/.wizards-brush-remote-gpu
+# Every mutable path lives under /app/data: weights, caches, the database and
+# the host's uploads and outputs. The app keeps its mutable paths inside its own
+# folder, so persistent storage is mounted there (the Runpod provisioner mounts a
+# network volume at /app/data); without one, every start downloads the weights
+# again into a layer that is discarded on stop.
+ENV SESSION_HOST=true \
+    HOST=0.0.0.0 \
+    PORT=8000 \
+    WARM_UP=false \
+    OUTPUT_DIR=/app/data/output \
+    MODELS_DIR=/app/data/models \
+    LORA_DIR=/app/data/models/loras \
+    WEIGHTS_DIR=/app/data/models/weights \
+    TRAINING_DIR=/app/data/models/training \
+    HF_HOME=/app/data/models/huggingface
 
 EXPOSE 8000
-CMD ["python", "-m", "worker"]
+CMD ["sh", "-c", "exec python -m uvicorn backend.app.main:app --host \"$HOST\" --port \"$PORT\""]

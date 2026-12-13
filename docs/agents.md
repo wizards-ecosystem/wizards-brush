@@ -154,7 +154,7 @@ then any Host that presents the token is accepted. See
 A tool with an `action` argument does what that action names. `body` is the
 JSON body of the matching HTTP route, checked by the same model, so the
 [HTTP guide](api.md) documents every field. None of the tools starts or rents
-hardware, changes the routing policy (whether Auto may use a remote worker is
+hardware, changes the routing policy (whether Auto may use a session host is
 the person's choice in Settings), or changes a secret or the network exposure.
 That policy governs preset requests to `run`. A turn runs on this machine
 when it can and otherwise on a connected Remote GPU, whatever the policy;
@@ -311,7 +311,7 @@ more instead of the same again) and `replay` (a preset job, `mode: exact` or
 
 `cancel` reports one of `removed_from_queue` (it never ran),
 `cancellation_requested` (it is running; the lane stops it at its next step,
-and a Remote GPU job's polling loop tells the worker), `canceled`,
+and a remote job's polling loop tells the session host), `canceled`,
 `settled_otherwise` (it finished first) or `already_settled`. Until the job
 settles, `settled` is false. `timeout` waits for that. Saved outputs are kept.
 
@@ -611,7 +611,6 @@ aliases.
 | `preview_sprite_export`, `create_sprite_export`, `get_artifact`, `fetch_artifact` | `export` |
 | `list_canvases`, `get_canvas`, `create_canvas`, `save_canvas`, `flatten_canvas`, `add_canvas_layer` | `canvas` |
 | `list_resources`, `get_resource`, `rescan_resources` | HTTP only: `/api/resources` |
-| `prepare_resource_on_remote`, `resource_preparation_status` | HTTP only: copying to a Remote GPU worker stays a person's action |
 
 The resources `brush://kinds`, `brush://kinds/{kind}`, `brush://jobs/{id}`,
 `brush://recipes` and `brush://recipes/{key}` were removed too; their content
@@ -687,11 +686,11 @@ the client's message stream stays valid JSON.
 
 These are development tools, not part of the product.
 
-- `scripts/dev_fake_worker.py` is a stand-in Remote GPU worker. It speaks the
-  worker protocol and answers every image, edit and inpaint request with a
-  Pillow placeholder. `--delay`, `--slow-prompt` and `--fail-prompt` make jobs
+- `scripts/dev_fake_worker.py` is a stand-in session host. It answers
+  `/api/host/health` and runs `image_colab`, `image_edit` and `inpaint_remote`
+  with a Pillow placeholder. `--delay`, `--slow-prompt` and `--fail-prompt` make jobs
   slow or failing.
-- `python scripts/dev_scratch_app.py <name> [port]` starts that worker and an
+- `python scripts/dev_scratch_app.py <name> [port]` starts that stand-in and an
   app with its own library under `.runtime/tmp/<name>/`, the local GPU
   hidden, so every job runs on the stand-in. `stop <name>` stops both.
 - `scripts/mcp_cli.py` lists the tools and calls them over streamable HTTP,

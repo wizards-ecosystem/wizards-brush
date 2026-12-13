@@ -181,7 +181,7 @@ beforeEach(() => {
         subtitle: "",
         output: "image",
         needs_image: false,
-        needs_remote: false,
+        default_device: "local",
         controls: [
           {
             name: "aspect",

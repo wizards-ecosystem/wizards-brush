@@ -6,6 +6,50 @@ contributors know which user-facing changes need release notes.
 
 ## Unreleased
 
+Any model or tool now runs on this machine or on a connected remote session,
+chosen per job.
+
+### Added
+
+- Every job kind takes `params.device` (`local` or `remote`). A kind's
+  backend is only its default: Qwen-Image, its edit models and the video
+  models can run here, and the local models and tools can run remotely.
+  Variant Set stages, grids and compiled turns carry the device too.
+- A remote session is a session host: another install of this app started
+  with `SESSION_HOST=true`. Its `/api/host/health` reports the device, VRAM,
+  host RAM, disk, resident models and build.
+- Before a large pipeline loads, it is checked against the device's VRAM,
+  host RAM and disk, and refused with the numbers when it cannot fit. Qwen-Image
+  on a 16 GB card with 20 GB of RAM is refused rather than run out of memory.
+- A remote job shows its model's load stages.
+
+### Changed
+
+- The large pipelines run in the app (`generators/pipelines.py`), under the
+  GPU lock, on either device. The guarantees they had on the worker hold:
+  one large model resident at a time, a cancel reports canceled, the SDXL-only
+  scheduler swap, the HiDream torch and transformers window, and the LTX disk
+  refusal.
+- The container image (`docker/remote-gpu/Dockerfile`) runs the app as a
+  session host. Weights live under `/app/data`, which a Runpod pod mounts as
+  its volume, and `API_TOKEN` comes from the environment.
+- A submit to the session host is retried with the same request id, LoRA
+  files are placed atomically, and a host cancels a client's jobs once the
+  client stops polling them.
+
+### Removed
+
+- The Remote GPU worker (`worker/`), its protocol, and preparing resources
+  on it (`/api/resources/{id}/prepare`).
+
+### Upgrading
+
+- A 0.3.x Remote GPU worker is not a session host. The app reports its URL as
+  "not a Brush session host"; start a new session from this version.
+- The image config is now `docker/remote-gpu/remote-gpu-config.env`
+  (`make remote-gpu-config`), and `REMOTE_GPU_ROOT` is gone: set `MODELS_DIR`
+  and `WEIGHTS_DIR` instead.
+
 ## [0.3.1] - 2026-12-13
 
 0.3.0 was tagged but never published: its release build stopped at the

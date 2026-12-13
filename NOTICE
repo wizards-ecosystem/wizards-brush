@@ -86,8 +86,8 @@ BiRefNet: https://github.com/ZhengPeng7/BiRefNet
 HiDream-O1-Image: https://github.com/HiDream-ai/HiDream-O1-Image
     Copyright (c) 2026 HiDream.ai. Licensed under the MIT License.
 
-    `the worker package (worker/)` fetches the publisher's official runner at a pinned commit
-    into the operator's remote runtime when the optional HiDream model is
+    `backend/app/generators/pipelines.py` fetches the publisher's official runner at a pinned commit
+    into the running device's models directory when the optional HiDream model is
     enabled. The upstream runner is not bundled in this repository. Wizards
     Brush invokes its documented interface and changes the documented optional
     attention flag for portability; it carries no upstream source expression.

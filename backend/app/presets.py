@@ -417,7 +417,7 @@ TUNING_HINTS = {
                      "one is resident at a time — switching reloads (~1-2 min, longer on "
                      "first use while the weights download).",
     "speed_mode": "Lightning distill LoRA: 4 steps, CFG 1, negative ignored. ~5-10x faster, "
-                  "slightly less detail. Needs a Remote GPU worker with the LoRA loaded.",
+                  "slightly less detail. Needs the Remote GPU model with the LoRA loaded.",
     "device": "local = this machine's GPU · remote = the connected session host, another "
               "Brush install running the same code. Inputs and adapters are uploaded to it, "
               "and its outputs are saved here.",

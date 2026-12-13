@@ -108,7 +108,7 @@ See [network security](network-security.md) for LAN, TLS and CORS details.
   | 404 | Unknown id, including trashed assets |
   | 409 | Conflicting state, such as deleting an active set |
   | 422 | A malformed body, such as an unknown top-level field |
-  | 503 | The device or model is not available here, or the Remote GPU is offline |
+  | 503 | The device or model is not available here, or no session host is connected |
   | 401 | A missing or wrong token |
 
   The OpenAPI document lists the answers each route can give, with this body.
@@ -186,16 +186,16 @@ Each entry has the following fields:
 | `kind` | The id to submit. |
 | `category` | `generator` (makes something new) or `tool` (post-processes an asset). |
 | `operation` | What it does, independent of where: `text_to_image`, `image_to_image`, `inpaint`, `outpaint`, `edit`, `control`, `text_to_video`, `image_to_video`, `long_video`, or the tool's own name. Two kinds can share one (`image_local` and `image_colab` are both `text_to_image`). `refine` reports `refine`. |
-| `backend` | Where it runs: `local` or `remote`. |
-| `lane` | `local` (this machine's GPU/CPU) or `remote` (the Remote GPU worker). The same as `backend`. |
+| `backend` | Where it runs by default: `local` or `remote`. `params.device` can move a job (see below). |
+| `lane` | `local` (this machine's GPU/CPU) or `remote` (the connected session host). The same as `backend`. |
 | `output` | `image` or `video`. |
-| `available`, `unavailable_reason` | False with a reason when the device probe failed, a tool's dependency is missing, or, for `remote` kinds, the Remote GPU is not connected right now. |
+| `available`, `unavailable_reason` | False with a reason when the device probe failed, a tool's dependency is missing, or, for `remote` kinds, neither this machine nor a connected session host can run it right now. |
 | `inputs` | `images: {min, max, asset_kind}`, `mask` (`none` or `required`), `last_frame`. |
 | `params` | A JSON Schema for `params`, derived from the same registry the UI renders. Every property has its `default`; `additionalProperties` is false. |
 
 The list is live, like the UI. A generator whose model is not configured does
 not appear. ControlNet appears only with `ENABLE_CONTROLNET=true`. The i2v last
-frame is offered only while the connected worker supports it.
+frame is offered only while the device that would run it supports it.
 
 The kinds on a typical install are listed below. Check `/api/jobs/kinds` for
 the kinds and settings available on yours.
@@ -259,9 +259,9 @@ be stored, without creating a job:
 `would_queue` is how many jobs a real submit would create (more than one for a
 combinatorial prompt). When `request_id` already names a submission,
 `duplicate` is true, `would_queue` is 0, and `job_ids` are the existing jobs.
-A dry run does not write a mask file. It also does not require the Remote GPU
+A dry run does not write a mask file. It also does not require a session host
 to be connected: a remote kind that would be 503 on submit still validates.
-Submitting it for real is still 503 until the worker answers.
+Submitting it for real is still 503 until a host answers.
 
 `params` works as follows:
 
@@ -297,16 +297,16 @@ A job created here is indistinguishable from one created in the UI. It appears
 in the Queue, can be reordered, canceled, retried and rerun, and it survives a
 restart while still queued.
 
-A `remote` kind is refused with 503 while the Remote GPU is not connected,
-rather than queued only to fail. The request is still validated first, so a
+A job sent to the remote device is refused with 503 while no session host is
+connected, rather than queued only to fail. The request is still validated first, so a
 malformed one gets its 400.
 
 ### Where a job runs: `params.device`
 
-Every kind whose `backend` is `local`, tools included, takes
-`params.device`: `"local"` (the default) or `"remote"`. With `"remote"` the job
+Every kind, tools included, takes `params.device`: `"local"` or `"remote"`.
+The kind's `backend` is only its default. With `"remote"` the job
 runs on the connected session host, another install of this app started with
-`SESSION_HOST=true` (see [Remote GPU deployment](remote-gpu.md#session-host)).
+`SESSION_HOST=true` (see [Remote GPU deployment](remote-gpu.md#starting-a-session-host)).
 Inputs and LoRA files are uploaded to it, its outputs are saved here as
 ordinary assets with `meta.ran_on.device = "remote"`, and the job sits on the
 `remote` lane. A job stored without `device` runs where its kind always ran.
@@ -317,13 +317,22 @@ ordinary assets with `meta.ran_on.device = "remote"`, and the job sits on the
 - `GET /api/jobs/kinds` lists `device` in a kind's `params` schema only while
   the connected host can run it, and the generator form shows the "Run on"
   picker under the same rule.
-- `adapter_train` and `refine` take no `device`; a `remote` kind (such as
-  `image_colab`) refuses `"local"`.
+- A `remote` kind (such as `image_colab`) with `device: "local"` runs the same
+  pipeline on this machine, after the fit check below. `adapter_train` runs
+  only here, and `refine` takes no `device` (it chooses its own kind).
+- Before a large pipeline loads, the device that runs it checks that the
+  weights fit its VRAM, or its host RAM when they load through it. A model
+  that cannot fit fails with the numbers rather than loading and running out of
+  memory. Qwen-Image on a 16 GB card with 20 GB of RAM reads: `Qwen/Qwen-Image-2512
+  needs 59.5 GiB of GPU memory, or 43.9 GiB of GPU memory and 65.0 GiB of host
+  RAM offloaded; this device has 15.0 GiB of GPU memory and 18.0 GiB of host RAM
+  available.`
+- Variant Set stages and grid cells take `device` the same way.
 - The host refuses with 409 `model_mismatch` when its `model_variant` resolves
   to a different repo than this install's, rather than running another model.
 - A conversation turn that asks for `state.settings.backend = "remote"` uses the
-  local kind with `device: "remote"` when the Remote GPU worker has no
-  executor for the operation, or cannot run it now, and a session host can.
+  local kind with `device: "remote"` when there is no remote kind for the
+  operation, or cannot run it now, and a session host can.
   `compiled.decisions` says so (`device_remote`).
 
 Two refused requests and their answers:
@@ -367,8 +376,8 @@ with references. A set entry that is trashed, deleted or missing from disk is
 skipped before the slots are filled and listed in `reference_skipped`, and every
 output carries a warning naming it; a role left with no usable entry is
 `409 conflict`. An asset id given directly must be usable, or the request is
-refused. On the Remote GPU the composed model prompt must fit the worker's
-2000 characters; a longer one is `400` on `prompt`, saying how long the prompt
+refused. For the large-pipeline kinds (`backend: remote`) the composed model
+prompt must fit 2000 characters; a longer one is `400` on `prompt`, saying how long the prompt
 may be with those references.
 
 The job records what was sent, and rerun sends it again:
@@ -620,7 +629,8 @@ This creates the set and queues its first stage. You can pass `recipe_id` (a
 saved recipe) instead of `recipe`, and `sources` replaces the recipe's
 sources, so one saved recipe can run on new material. `collection` takes a
 `mode` of `none`, `new` or `existing` (with an `id`). As in the editor, a set
-with any stage on the Remote GPU is refused with 503 while it is offline. A
+with any stage on the remote device is refused with 503 while no session host
+is connected. A
 resubmitted `request_id` always returns its existing set.
 
 ```
@@ -756,7 +766,7 @@ POST /api/jobs
 | `settings` | Explicit overrides, named like the kind's controls. Validated strictly and never clamped. |
 | `finish` | Ordered finishing steps; replaces the preset's. |
 | `inputs` | `images`, `mask`, `last_frame` and `references`. Only the `edit` operation takes references: asset ids or `{reference_set, revision}` per role the preset declares or per semantic role, allocated as in [Editing with references by role](#editing-with-references-by-role). Other operations refuse them. |
-| `target`, `allow_remote` | `local`, `remote` or `auto` (default). Auto prefers a ready local target and uses a connected remote worker only when `allow_remote` is true. Nothing here ever starts or rents hardware. |
+| `target`, `allow_remote` | `local`, `remote` or `auto` (default). Auto prefers a ready local target and uses a connected session host only when `allow_remote` is true. Nothing here ever starts or rents hardware. |
 | `seed` | Omit for a random seed. |
 | `expected_plan_hash` | On submit: the `execution_plan_hash` you previewed. |
 
@@ -810,10 +820,10 @@ queues an ordinary job of the plan's kind, with exactly its effective params:
 - A plan that is not ready creates no job: 503 (retryable) for an offline
   target or a missing download, 409 otherwise.
 - When the job starts, its plan is checked once more. If the model slot now
-  serves a different model, an adapter file moved or changed, or the Remote
-  GPU worker is a different build, the job fails as `plan_stale` without
+  serves a different model, an adapter file moved or changed, or the session
+  host is a different build, the job fails as `plan_stale` without
   running. The runtime that executed it (app and library versions, or the
-  worker build) is recorded on the job.
+  host build) is recorded on the job.
 
 `GET /api/jobs/{id}` shows `plan_id`; `GET /api/plans/{id}` returns the plan and
 the request that produced it.
@@ -843,8 +853,8 @@ changes, the controls a client shows may have changed.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `remote_enabled` | `true` | Any remote target at all. Off refuses even an explicit `target: "remote"` (`remote_disabled`). |
-| `auto_may_use_remote` | `false` | Whether `auto` may route to a connected remote worker when this machine cannot run a request. A request can allow it for itself with `allow_remote`. |
-| `send_inputs_to_remote` | `false` | Whether a request's images, masks and references may be sent to a remote worker without that request setting `allow_remote` (`input_transfer_not_allowed` otherwise). |
+| `auto_may_use_remote` | `false` | Whether `auto` may route to a connected session host when this machine cannot run a request. A request can allow it for itself with `allow_remote`. |
+| `send_inputs_to_remote` | `false` | Whether a request's images, masks and references may be sent to a session host without that request setting `allow_remote` (`input_transfer_not_allowed` otherwise). |
 
 Auto prefers a ready local target, then a connected remote one it is allowed
 to use, and records the reason in the plan. It never changes the model,
@@ -1277,8 +1287,8 @@ The rules:
   later turns find it. `generate`, `edit` and `variations` with no prompt
   anywhere are `400 missing_input` on `intent.prompt`.
 - **Backend.** `state.settings.backend` is `local`, `remote` or absent. Absent
-  means the local kind when it can run now, else the Remote GPU when its
-  worker is connected, else `503 unavailable`. An asked-for backend is never
+  means the local kind when it can run now, else the remote kind when a
+  session host is connected, else `503 unavailable`. An asked-for backend is never
   swapped: it is used, or refused with `no_executor` (400) or `remote_offline`
   / `unavailable` (503) on `state.settings.backend`.
 - **Count.** A kind with a `batch` setting gets `batch: count`; one without
@@ -1421,18 +1431,6 @@ Importing checks four separate things, and only claims what it checked:
   look good. A single-file checkpoint is catalogued with an error saying no
   loader runs it yet. Licence metadata from the file is recorded with
   `"reviewed": false`, and an absent licence is `unknown`.
-
-**Preparing a resource on the Remote GPU.** `POST /api/resources/{id}/prepare`
-copies an imported adapter to the connected worker, in the background (`GET`
-the same path for progress, `DELETE` to cancel). Only the bytes and their
-sha256 cross: the worker stores the file under its hash, a transfer that was
-interrupted resumes at the offset the worker reports, the full hash is checked
-before the file counts, and a file already there is not sent again. The
-worker's copy then shows as an install with target `remote:<build>`. This is
-preparation, not inference: until a worker advertises that it applies user
-adapters, a plan that needs adapters on the remote target stays blocked
-(`adapters_unsupported_on_target`). Hub models are not transferred; the
-worker fetches those from their provider.
 
 `GET /api/loras` items carry `resource_id` once the library scan has hashed the
 file, and `null` until then. Each start hashes at most a few GB of new files;

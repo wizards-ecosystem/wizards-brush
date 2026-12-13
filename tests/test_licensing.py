@@ -51,11 +51,11 @@ def test_notice_covers_region_and_identity_weights():
 
 
 def test_notice_covers_the_optional_hidream_runtime_fetch():
-    """The remote runner fetches this optional upstream at runtime, not from a
+    """The HiDream pipeline fetches this optional upstream at runtime, not from a
     vendored checkout. The attribution must remain visible with that boundary."""
     notice = (ROOT / "NOTICE").read_text(encoding="utf-8")
     for required in ("HiDream-O1-Image", "HiDream.ai", "MIT License",
-                     "worker/", "not bundled"):
+                     "generators/pipelines.py", "not bundled"):
         assert required in notice, f"NOTICE does not describe {required}"
 
 

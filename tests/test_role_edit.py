@@ -12,7 +12,6 @@ import contextlib
 import itertools
 import sys
 import uuid
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest

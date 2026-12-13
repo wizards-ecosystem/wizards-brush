@@ -161,7 +161,7 @@ def remote_report(specs: dict[str, Any] | None = None,
         "configured_operations": operations,
         "kinds": kinds,
         "models": models,
-        "adapters": {"formats": [], "note": "the worker does not apply user adapters yet"},
+        "adapters": {"formats": [], "note": "the Remote GPU models do not apply user adapters yet"},
         "runtime": {"build": build},
         "observed_at": time.time(),
     }

@@ -179,7 +179,7 @@ def test_workflows_pin_actions_and_release_credentials_are_job_scoped():
     image = (ROOT / ".github" / "workflows" / "worker-image.yml").read_text(encoding="utf-8")
     assert ":latest" not in image
     assert "already published; leaving it alone" in image
-    assert 'cfg["hunyuan_video_model"] == ""' in image
+    assert "grep -qx 'HUNYUAN_VIDEO_MODEL='" in image
 
 
 def test_public_defaults_are_local_only_and_license_conservative():

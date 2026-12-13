@@ -273,7 +273,7 @@ export function VariantSetCreate() {
   const blockedReason =
     unavailable ||
     (remoteBlocked
-      ? "Remote GPU is disconnected. Start the remote service and update the connection in Settings."
+      ? "No session host is connected. Start one and set its URL in Settings, or run the stage on this machine."
       : "");
   const sourceProblem =
     firstOp &&

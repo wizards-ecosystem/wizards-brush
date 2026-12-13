@@ -276,7 +276,7 @@ def test_remote_without_a_remote_executor_uses_the_session_host():
                               "params": {"device": "remote"}}]
     assert compiled.decisions[-1] == {
         "code": "device_remote",
-        "message": "The Remote GPU worker has no executor for upscale, so upscale runs on the "
+        "message": "The Remote GPU has no executor of its own for upscale, so upscale runs on the "
                    "connected session host with device remote."}
     offline = Context(unavailable=lambda kind: "not connected" if kind == "image_edit" else None,
                       controls=lambda kind: CONTROLS[kind], host_runs=hosting.host_runs)

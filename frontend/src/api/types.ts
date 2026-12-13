@@ -101,7 +101,7 @@ export interface GeneratorSpec {
   device?: string;
   needs_image: boolean;
   needs_mask?: boolean;
-  needs_remote: boolean;
+  default_device: "local" | "remote";
   /** A live, actionable reason this process cannot currently start. Omitted
    * while capability is usable or still being detected. */
   unavailable_reason?: string;
@@ -1548,15 +1548,6 @@ export interface ImportTask {
   created_at: string;
   updated_at: string;
   finished_at: string | null;
-}
-
-/** Copying an adapter to the Remote GPU worker, by content. */
-export interface RemotePrepare {
-  resource_id: string;
-  state: "running" | "verified" | "present" | "failed" | "canceled" | string;
-  sent: number;
-  size: number;
-  error: string;
 }
 
 export interface RoutingPolicy {

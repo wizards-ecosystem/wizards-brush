@@ -63,13 +63,12 @@ wildcards, collections, Remote GPU sessions (`/remote-gpu/session`), MCP
 `brush://jobs/{id}`, `brush://assets/{id}`. Missing at the baseline: cancel, set
 orchestration, preset and resource discovery.
 
-**Remote lifecycle.** The worker exposes `POST /image|/edit|/inpaint|/t2v|/i2v`
-(submit, returns a token), `GET /result/{token}`, `POST /ack/{token}`,
-`POST /cancel/{token}`, `POST /cancel/client/{client_id}` and `GET /health`.
-`remote_gpu_client.run_remote` drives it with bounded retries and records
-`remote_token`/`remote_client_id` on the job so a restart can reclaim the work.
-The worker queue and result cache are in memory: queued local work survives a
-restart, and an interrupted diffusion process is not resumed.
+**Remote lifecycle.** A remote session is a session host, another install of
+this app. `remote/client.py` uploads the job's files, submits the ordinary job
+under its `remote_client_id` (a retried submit with the same id is one job),
+polls it, saves each output here and acknowledges it. The host cancels a
+client's jobs when the client stops renewing its lease. Queued local work
+survives a restart; an interrupted diffusion process is not resumed.
 
 ## Document families
 

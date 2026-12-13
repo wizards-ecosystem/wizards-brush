@@ -3,7 +3,7 @@
 Distinct from `backends/`, which talks to compute that already exists. A backend
 answers *"can this place take work right now"*; a provisioner answers *"can I
 make a place"*. Keeping them apart is what lets the default stay `manual`: you
-run the worker yourself and the app never touches your money.
+run the session host yourself and the app never touches your money.
 
 **Every implementation spends money.** That shapes the interface more than
 anything else here:

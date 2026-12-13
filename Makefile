@@ -58,19 +58,19 @@ benchmark-local-plan: ## print the two-prompt local smoke matrix; queue nothing
 benchmark-local: ## run the two-prompt local matrix and validate every result
 	$(PROJECT_ENV) .venv/bin/python scripts/sampling_matrix.py --smoke --wait
 
-benchmark-a100-plan: ## print the two-prompt Remote GPU matrix; no live worker needed
+benchmark-a100-plan: ## print the two-prompt Remote GPU matrix; no session needed
 	$(PROJECT_ENV) .venv/bin/python scripts/a100_sampling_matrix.py --smoke --dry-run
 
-benchmark-a100: ## run the two-prompt A100 matrix against a live Remote GPU worker
+benchmark-a100: ## run the two-prompt A100 matrix against a live remote session
 	$(PROJECT_ENV) .venv/bin/python scripts/a100_sampling_matrix.py --smoke --wait
 
-remote-gpu-lock: ## re-resolve the worker's hashed dependency closure from the app's own pins
+remote-gpu-lock: ## re-resolve the image's hashed dependency closure from the app's own pins
 	$(PROJECT_ENV) .venv/bin/python scripts/lock_remote_gpu.py
 
-remote-gpu-config: ## write the non-secret worker config the container image bakes in
-	$(PROJECT_ENV) .venv/bin/python scripts/make_remote_gpu_config.py docker/remote-gpu/remote-gpu-config.json
+remote-gpu-config: ## write the non-secret model slots the session host image bakes in
+	$(PROJECT_ENV) .venv/bin/python scripts/make_remote_gpu_config.py docker/remote-gpu/remote-gpu-config.env
 
-remote-gpu-image: remote-gpu-config ## build the Remote GPU container image (tag from the build id)
+remote-gpu-image: remote-gpu-config ## build the session host container image (tag from the build id)
 	$(PROJECT_ENV) docker build --platform=linux/amd64 \
 	  -f docker/remote-gpu/Dockerfile \
 	  -t wizards-brush-remote-gpu:$$($(PROJECT_ENV) .venv/bin/python -c "from backend.app.version import build_id; print(build_id())") .

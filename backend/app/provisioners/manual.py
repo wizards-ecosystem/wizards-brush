@@ -18,8 +18,9 @@ class ManualProvisioner:
 
     def start(self) -> Session:
         raise ProvisionerError(
-            "This install is set to manage its own Remote GPU. Start the worker on your "
-            "hardware and paste its URL into Settings, or set REMOTE_GPU_PROVISIONER=runpod "
+            "This install is set to manage its own Remote GPU. Start Brush with "
+            "SESSION_HOST=true on your hardware and paste its URL and API token into "
+            "Settings, or set REMOTE_GPU_PROVISIONER=runpod "
             "in .env to let the app rent one. See docs/remote-gpu.md."
         )
 

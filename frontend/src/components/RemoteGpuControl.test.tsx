@@ -69,7 +69,7 @@ describe("RemoteGpuControl", () => {
       session({ running: true, state: "ready", worker_connected: false }),
     );
     render(<RemoteGpuControl />);
-    expect(await screen.findByText(/waiting for the worker/i)).toBeInTheDocument();
+    expect(await screen.findByText(/waiting for the session host/i)).toBeInTheDocument();
   });
 
   it("still offers Stop for a session this install cannot have started", async () => {

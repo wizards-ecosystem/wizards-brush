@@ -20,10 +20,10 @@ an engineering inventory, not legal advice.
 | `LOCAL_IMAGE_MODEL_CHROMA` - [Chroma1-HD](https://huggingface.co/lodestones/Chroma1-HD) | Disabled | Apache-2.0 | Optional compatibility slot |
 | `LOCAL_IMAGE_MODEL_FLUX` - [FLUX.1-dev](https://huggingface.co/black-forest-labs/FLUX.1-dev) | Disabled | Non-commercial model license | Gated and not an open-source model license |
 | `LOCAL_IMAGE_MODEL_SDXL` | Disabled | User-selected | The slot accepts many checkpoints; audit the exact repository |
-| `A100_IMAGE_MODEL` - [Qwen-Image-2512](https://huggingface.co/Qwen/Qwen-Image-2512) | Enabled for generated worker | Apache-2.0 | Remote image generation |
-| `A100_IMAGE_MODEL_HIDREAM` - [HiDream-O1-Image](https://huggingface.co/HiDream-ai/HiDream-O1-Image) | Enabled for generated worker | MIT | Optional second remote image engine |
-| `QWEN_EDIT_MODEL` - [Qwen-Image-Edit-2511](https://huggingface.co/Qwen/Qwen-Image-Edit-2511) | Enabled for generated worker | Apache-2.0 | Remote image editing |
-| `VIDEO_MODEL` - [Wan2.2-TI2V-5B-Diffusers](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B-Diffusers) | Enabled for generated worker | Apache-2.0 | Remote video engine |
+| `A100_IMAGE_MODEL` - [Qwen-Image-2512](https://huggingface.co/Qwen/Qwen-Image-2512) | Enabled for the Remote GPU models | Apache-2.0 | Remote image generation |
+| `A100_IMAGE_MODEL_HIDREAM` - [HiDream-O1-Image](https://huggingface.co/HiDream-ai/HiDream-O1-Image) | Enabled for the Remote GPU models | MIT | Optional second remote image engine |
+| `QWEN_EDIT_MODEL` - [Qwen-Image-Edit-2511](https://huggingface.co/Qwen/Qwen-Image-Edit-2511) | Enabled for the Remote GPU models | Apache-2.0 | Remote image editing |
+| `VIDEO_MODEL` - [Wan2.2-TI2V-5B-Diffusers](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B-Diffusers) | Enabled for the Remote GPU models | Apache-2.0 | Remote video engine |
 | `HUNYUAN_VIDEO_MODEL` - [HunyuanVideo-1.5](https://huggingface.co/tencent/HunyuanVideo-1.5) | Disabled | Tencent Hunyuan Community License | Excludes use in the EU, UK, and South Korea; adds hosted-service, use, disclosure, and scale conditions. Not open source |
 | `LTX_VIDEO_MODEL` | Disabled | User-selected | Audit the exact checkpoint and every bundled component |
 

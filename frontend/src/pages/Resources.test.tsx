@@ -9,8 +9,6 @@ const mocks = vi.hoisted(() => ({
   inspectImport: vi.fn(),
   createImport: vi.fn(),
   retryImport: vi.fn(),
-  prepareStatus: vi.fn(),
-  prepareRemote: vi.fn(),
   toast: vi.fn(),
   system: { remote_gpu: { connected: false, url: "" } } as Record<string, unknown>,
 }));
@@ -25,9 +23,6 @@ vi.mock("../api/client", () => ({
     retryImport: mocks.retryImport,
     cancelImport: vi.fn(),
     rescanResources: vi.fn().mockResolvedValue({ models: 1 }),
-    prepareStatus: mocks.prepareStatus,
-    prepareRemote: mocks.prepareRemote,
-    cancelPrepare: vi.fn(),
   },
 }));
 
@@ -121,7 +116,6 @@ beforeEach(() => {
   mocks.system = { remote_gpu: { connected: false, url: "" } };
   mocks.resources.mockResolvedValue([adapter()]);
   mocks.imports.mockResolvedValue([]);
-  mocks.prepareStatus.mockResolvedValue(null);
 });
 
 describe("Resources", () => {
@@ -131,8 +125,6 @@ describe("Resources", () => {
     expect(row).toHaveTextContent("ink-wash");
     expect(row).toHaveTextContent(/licence unknown/i);
     expect(row).toHaveTextContent("loras/ink-wash.safetensors");
-    // No worker that accepts resources: no prepare button.
-    expect(screen.queryByTestId("prepare-remote")).not.toBeInTheDocument();
   });
 
   it("inspects first, and imports only an explicit, supported choice", async () => {
@@ -213,19 +205,5 @@ describe("Resources", () => {
     expect(rows[1]).toHaveTextContent("40 B of 100 B");
     fireEvent.click(screen.getByRole("button", { name: /retry/i }));
     await waitFor(() => expect(mocks.retryImport).toHaveBeenCalledWith(1));
-  });
-
-  it("offers Remote GPU preparation only when a worker accepts resources", async () => {
-    mocks.system = { remote_gpu: { connected: true, url: "x", features: ["resources"] } };
-    mocks.prepareRemote.mockResolvedValue({
-      resource_id: "x",
-      state: "running",
-      sent: 512,
-      size: 2048,
-      error: "",
-    });
-    render(<Resources />);
-    fireEvent.click(await screen.findByRole("button", { name: /prepare on remote gpu/i }));
-    expect(await screen.findByText(/sending to remote gpu 25%/i)).toBeInTheDocument();
   });
 });

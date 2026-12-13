@@ -164,11 +164,12 @@ The local lane ships with an intentionally small public profile:
 
 The optional Remote GPU lane supports large image, editing, and video models on
 a machine you own or are explicitly authorized to expose. It is not a hosted
-service. Secrets are never baked into the worker image; they arrive as
-and reports a build fingerprint so stale workers are visible.
+service. Secrets are never baked into the session host image; they arrive as
+and reports a build fingerprint so a stale host is visible.
 
-The generated worker is provider-neutral and can run from a shell or an
-interactive notebook on a compatible Linux GPU runtime. Read
+A session host is this app started with `SESSION_HOST=true`, from the
+container image or a checkout on a compatible Linux GPU runtime. Any model or
+tool runs here or on a connected host, chosen per job with `params.device`. Read
 [the Remote GPU guide](docs/remote-gpu.md) before deploying it.
 
 ## Your work stays yours
@@ -222,8 +223,8 @@ TLS termination and the narrowly scoped WSL firewall helper.
 | `make check` | Backend lint, types, tests plus frontend lint, format, tests, build |
 | `make release-check` | Full local release gate including containment and dependency checks |
 | `make release-bundle` | Build and verify the minimal checksummed Linux archive |
-| `make remote-gpu-config` | Write the non-secret worker config the image bakes in |
-| `make remote-gpu-image` | Build the Remote GPU container image |
+| `make remote-gpu-config` | Write the non-secret model config the image bakes in |
+| `make remote-gpu-image` | Build the session host container image |
 | `make clean-build` / `make clean-cache` / `make clean-runtime` | Remove increasingly broad rebuildable state |
 
 Run `make help` for the complete list.

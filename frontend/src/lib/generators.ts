@@ -67,7 +67,8 @@ export function laneOf(
 ): "local GPU" | "Remote GPU" {
   if (params?.device === "remote") return "Remote GPU";
   const spec = specs.find((s) => s.id === kind);
-  if (spec) return spec.needs_remote ? "Remote GPU" : "local GPU";
+  if (params?.device === "local") return "local GPU";
+  if (spec) return spec.default_device === "remote" ? "Remote GPU" : "local GPU";
   return LOCAL_TOOL_KINDS.has(kind) ? "local GPU" : "Remote GPU";
 }
 

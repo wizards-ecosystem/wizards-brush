@@ -275,8 +275,8 @@ def admit_at_dispatch(job: Any) -> None:
         planned = (job.backend_id or "").partition(":")[2]
         if planned and build and build != planned:
             raise PlanStale(
-                f"the Remote GPU worker changed from build {planned} to {build} after this "
-                "job was queued", "Preview the request again on the new worker and resubmit.")
+                f"the session host changed from build {planned} to {build} after this "
+                "job was queued", "Preview the request again on the new host and resubmit.")
     db.set_execution(int(job.id), runtime_snapshot(target))
 
 

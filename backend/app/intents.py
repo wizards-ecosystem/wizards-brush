@@ -298,7 +298,7 @@ class _Build:
         if asked is not None:
             row = executor(op, asked)
             if row is None and asked == "remote" and (hosted := self.on_host(
-                    op, f"The Remote GPU worker has no executor for {self.intent.operation}"
+                    op, f"The Remote GPU has no executor of its own for {self.intent.operation}"
             )) is not None:
                 return hosted, "remote", (f"state.settings.backend asks for {_NAMES['remote']}; "
                                           f"the session host runs {hosted.kind}.")
@@ -309,7 +309,7 @@ class _Build:
                            [f"Set state.settings.backend to {other}, or clear it with null."])
             why = self.context.unavailable(row.kind)
             if why and asked == "remote" and (hosted := self.on_host(
-                    op, f"The Remote GPU worker cannot run {row.kind} now ({why})")) is not None:
+                    op, f"The Remote GPU cannot run {row.kind} now ({why})")) is not None:
                 return hosted, "remote", (f"state.settings.backend asks for {_NAMES['remote']}; "
                                           f"the session host runs {hosted.kind}.")
             if why:
@@ -342,8 +342,7 @@ class _Build:
             503, f"Nothing can run {self.intent.operation} now. {_NAMES['local'].capitalize()}:"
                  f" {local_why} {_NAMES['remote'].capitalize()}: {remote_why}",
             code="unavailable", field="intent.operation",
-            suggestions=["Start the Remote GPU worker or configure the local model, then "
-                         "retry."])
+            suggestions=["Connect a session host or configure the local model, then retry."])
 
     def on_host(self, op: str, why: str) -> operations.Executor | None:
         """The local executor for `op` when the connected session host runs it."""

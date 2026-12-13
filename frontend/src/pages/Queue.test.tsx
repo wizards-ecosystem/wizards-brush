@@ -54,7 +54,7 @@ vi.mock("../store/useStore", () => ({
           id: "image_local",
           needs_image: false,
           image_inputs: [],
-          needs_remote: false,
+          default_device: "local",
         },
       ],
       refreshAssets: mocks.refreshAssets,

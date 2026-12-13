@@ -4,8 +4,9 @@ Plain REST over httpx, which the app already depends on. A vendor SDK in a
 local-first application would be the wrong signal for a feature that is off by
 default, and the whole surface used here is four calls.
 
-The pod runs the same worker container as any other host; nothing Runpod-shaped
-reaches the rest of the app, which only ever learns a base URL.
+The pod runs this app as a session host, from the same image any other host
+runs; nothing Runpod-shaped reaches the rest of the app, which only ever learns
+a base URL.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from typing import Any
 
 import httpx
 
-from .. import log, worker_config
+from .. import host_config, log
 from ..config import settings
 from .base import (
     ERROR,
@@ -47,10 +48,12 @@ MAX_RESPONSE_BYTES = 1024 * 1024
 NAME_PREFIX = "wizards-brush"
 MARKER_ENV = "WIZARDS_BRUSH_MANAGED"
 
-# Each release publishes the worker image here, tagged with `worker.build_id()`.
-# With RUNPOD_IMAGE unset the app runs the tag that matches its own worker
-# sources, so the pod and the checkout cannot disagree about the code.
+# Each release publishes the session host image here, tagged with
+# `version.build_id()`. With RUNPOD_IMAGE unset the app runs the tag that matches
+# its own sources, so the pod and the checkout cannot disagree about the code.
 REGISTRY = "ghcr.io"
+# The image keeps every mutable path under here (docker/remote-gpu/Dockerfile).
+DATA_PATH = "/app/data"
 PUBLISHED_REPO = "wizards-ecosystem/wizards-brush-remote-gpu"
 # Errors raised before a request could leave this machine. Anything else - a
 # read timeout, a dropped connection mid-response - may have reached Runpod, so
@@ -146,7 +149,7 @@ class RunpodProvisioner:
         build = local_build_id()
         if not build:
             raise ProvisionerError(
-                "Cannot tell which worker image to run: the worker/ sources are missing. "
+                "Cannot tell which image to run: this install cannot compute its build id. "
                 "Set RUNPOD_IMAGE to an image you built. See docs/runpod.md."
             )
         return f"{REGISTRY}/{PUBLISHED_REPO}:{build}", True
@@ -155,7 +158,7 @@ class RunpodProvisioner:
         """Refuse before creating a pod that could never pull its image.
 
         A pod whose image does not exist sits in "pulling" and bills until
-        someone stops it. The usual cause is a worker/ edited locally, which
+        someone stops it. The usual cause is the app edited locally, which
         changes the build id to one no release ever published.
         """
         tag = image.rsplit(":", 1)[1]
@@ -173,13 +176,13 @@ class RunpodProvisioner:
                 ).status_code
         except (httpx.HTTPError, ValueError) as exc:
             raise ProvisionerError(
-                f"Could not check that the worker image {image} is published ({exc}). "
+                f"Could not check that the image {image} is published ({exc}). "
                 "Nothing was created; try again."
             ) from exc
         if status != 200:
             raise ProvisionerError(
-                f"No public worker image matches this checkout (build {tag}). That "
-                "usually means worker/ was changed locally, or the release's image has "
+                f"No public image matches this checkout (build {tag}). That "
+                "usually means the app was changed locally, or the release's image has "
                 "not been made public yet. Nothing was created. Build and "
                 "push your own with `make remote-gpu-image` and set RUNPOD_IMAGE. "
                 "See docs/runpod.md."
@@ -212,6 +215,14 @@ class RunpodProvisioner:
                 f"A Runpod session is already running ({existing.id}). Stop it first.",
                 code="session_exists",
             )
+        from ..remote_gpu_client import connection
+
+        token = connection()[1]
+        if not token:
+            raise ProvisionerError(
+                "Set a Remote GPU secret in Settings -> Connections first: the pod runs a "
+                "session host, which refuses to start without an API token. Nothing was "
+                "created.")
         if published:
             self._check_published(image)
         port = settings.runpod_worker_port
@@ -233,14 +244,14 @@ class RunpodProvisioner:
             "disk": int(settings.runpod_container_disk_gb),
             "ports": [f"{port}/http"],
             "env": {
-                # This install's model slots and knobs. The published image bakes
-                # the shipped defaults; the worker reads environment first, so
-                # one image serves every configuration and a `.env` that names
-                # an alternate model actually produces that model's picker.
-                **worker_config.deploy_env(),
-                # The worker authenticates every request with this; it is the
+                # This install's model slots. The published image bakes the
+                # shipped defaults and environment beats them, so one image
+                # serves every configuration, and a host resolves each model
+                # the way this install does (it refuses any other).
+                **host_config.deploy_env(),
+                # The host authenticates every request with this; it is the
                 # only thing between a public proxy URL and a rented GPU.
-                "REMOTE_GPU_SHARED_SECRET": settings.remote_gpu_shared_secret or "",
+                "API_TOKEN": token,
                 "HF_TOKEN": settings.hf_token or "",
                 "PORT": str(port),
                 MARKER_ENV: "1",
@@ -249,9 +260,8 @@ class RunpodProvisioner:
         if (settings.runpod_network_volume_id or "").strip():
             body["mounts"] = {"network": [{
                 "volumeId": settings.runpod_network_volume_id.strip(),
-                "path": "/workspace",
+                "path": DATA_PATH,
             }]}
-            body["env"]["REMOTE_GPU_ROOT"] = "/workspace/wizards-brush"
         centers = [c.strip() for c in (settings.runpod_data_center_ids or "").split(",") if c.strip()]
         if centers:
             body["dataCenterIds"] = centers
@@ -299,9 +309,9 @@ class RunpodProvisioner:
         elif not runtime:
             # Runpod reports RUNNING as soon as the container object exists, so
             # this is the long wait: a first pull of the worker image.
-            state, detail = STARTING, "pulling the worker image (this is the slow part)"
+            state, detail = STARTING, "pulling the image (this is the slow part)"
         else:
-            state, detail = READY, "pod is up; waiting for the worker to answer"
+            state, detail = READY, "pod is up; waiting for the session host to answer"
         updated = session.replace(
             state=state, base_url=self._base_url(session.id), detail=detail,
             hourly_usd=(float(pod["cost"]) if pod.get("cost") is not None else session.hourly_usd),

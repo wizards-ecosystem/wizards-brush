@@ -163,10 +163,10 @@ _rule(r"ControlNet cannot run with CPU offload",
 _rule(r"(?:Remote GPU|Colab) is not connected|no url set",
       "No Remote GPU service is configured. Paste its HTTPS URL into Settings.")
 _rule(r"(?:Remote GPU|Colab) lost this job|session expired",
-      "The Remote GPU worker restarted, so it no longer has this job. Restart "
-      "the worker if needed, then queue the job again.")
+      "The session host restarted, so it no longer has this job. Start a new "
+      "session if needed, then queue the job again.")
 _rule(r"(?:Remote GPU|Colab) connection lost|(?:Remote GPU|Colab) unreachable",
-      "The Remote GPU connection dropped. Check that the worker and its HTTPS "
+      "The Remote GPU connection dropped. Check that the session host and its HTTPS "
       "route are still running, then retry.", severity=Severity.transient)
 _rule(r"(?:Remote GPU|Colab) (?:error )?(?:401|403)|tunnel.*(?:401|403)",
       "The Remote GPU route refused this request. Confirm that its URL and shared "

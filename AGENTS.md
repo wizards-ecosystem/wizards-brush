@@ -9,24 +9,27 @@
 - `make doctor` must show every active writable path inside the checkout
 - `make test` - backend pytest (`.venv/bin/python -m pytest tests -q`)
 - single test: `.venv/bin/python -m pytest tests/test_db.py -k name -q`
-- `make lint` - ruff over `backend worker tests scripts`. The rule set is pinned
+- `make lint` - ruff over `backend tests scripts`. The rule set is pinned
   explicitly in `pyproject.toml` (`[tool.ruff.lint] select`) - relying on ruff's defaults
   turned the tree red on a version bump alone. `E402` stays ignored (lazy heavy imports);
   ruff's version comes from `uv.lock`, so CI and local cannot disagree
-- `make typecheck` - mypy (pydantic plugin; **includes `worker/`** - it is the most
-  failure-prone code here and has no runtime coverage in CI, so the type checker is the
-  only thing standing between a refactor and a broken GPU deploy)
+- `make typecheck` - mypy (pydantic plugin; `generators/pipelines.py` has no runtime
+  coverage in CI, so the type checker is what stands between a refactor and a broken
+  GPU run)
 - frontend: `source scripts/project-env.sh && cd frontend && npm run lint && npm run format:check && npm run test && npm run build`
   (build runs strict `tsc -b`)
-- `make remote-gpu-config` / `make remote-gpu-image` - the container path: emit the
-  **non-secret** half of the worker config (model slots, reviewed revisions, build id) and
-  build `docker/remote-gpu/Dockerfile` from it. An image must be publishable, so secrets
+- `make remote-gpu-config` / `make remote-gpu-image` - the session host image: write the
+  **non-secret** model config (`host_config.deploy_env()`, as `remote-gpu-config.env`, the
+  image's `.env`) and build `docker/remote-gpu/Dockerfile`, which runs this app with
+  `SESSION_HOST=true` and its mutable paths under `/app/data`. An image must be publishable, so secrets
   arrive as deploy-time env instead of being injected into the file. See `docs/runpod.md`.
   Releases publish that image to GHCR tagged by build id (`.github/workflows/worker-image.yml`,
   run after the approved publish; an existing tag is never overwritten), and the Runpod
   provisioner runs `ghcr.io/wizards-ecosystem/wizards-brush-remote-gpu:<local_build_id()>`
-  when `RUNPOD_IMAGE` is empty - after checking the tag exists, so an edited `worker/`
-  refuses instead of renting a pod that can never pull
+  when `RUNPOD_IMAGE` is empty - after checking the tag exists, so an edited backend
+  refuses instead of renting a pod that can never pull. The pod mounts its volume at
+  `/app/data` and gets `API_TOKEN` from the Remote GPU secret, refusing before renting
+  when there is none
 
 ## Architecture map
 
@@ -55,10 +58,10 @@
   `/api/jobs/kinds`, the resolver's `executor_for(operation, backend)`, error hints, IPTC
   labels, grids and Variant Set operations are all queries on it, never their own tables.
   Torch-free. `tests/test_operations.py` holds every surface to it. **Where a job runs is
-  `operations.device(kind, params)`**: `params.device` (`local` | `remote`) for a local
-  kind, else the row's backend, so a job stored without it replays as before. A local
-  kind with `device: "remote"` runs on the session host (`host_refusal` excludes
-  `adapter_train`)
+  `operations.device(kind, params)`**: `params.device` (`local` | `remote`) for any
+  kind, else the row's backend, so a job stored without it replays as before.
+  `device: "remote"` runs on the session host (`host_refusal` excludes `adapter_train`);
+  `job_api.with_device` stores it only when it differs from the row's backend
 - `backend/app/queue.py` - two lanes, chosen by the job's device (`lane_of(job)`), not its kind: `local` (DB-priority-ordered, serialized) and `remote` (Remote GPU, network-bound; a local kind sent to a session host runs here through `remote.client.run` instead of its handler); `GPU_LOCK` in `generators/base.py` serializes ALL local GPU ops; cooperative cancel + skip via sets checked in `progress_cb`; `progress_cb(frac, msg, preview=...)` takes raw JPEG **bytes** and fans them out as a binary WebSocket frame only (never the DB, never base64 - see `app/wsframe.py`, which must stay in step with `frontend/src/lib/wsframe.ts`)
 - `backend/app/generators/registry.py` - **single source of truth for UI controls**; the frontend renders `GET /api/models` dynamically - never hardcode generator controls in React. New generator = registry entry + `JobKind` + an executor row in `operations.py` naming its module-level handler (that's what makes rerun and restart work) + route. Another backend for an existing operation is the same list with the same `operation`; `studio/contracts.Operation` grows only for a new operation. Controls carry `tier`: `"basic"` ones make up the **Simple form** (the default), everything else appears only under "Full controls". Hiding a control never changes the request - its default still ships - so every non-basic control must have a sane `default`, and a test asserts every generator's Simple form at least has a prompt
 - `backend/app/generators/variants.py` - **the model catalogue for BOTH lanes**, keyed by
@@ -128,30 +131,39 @@
 - `backend/app/outpaint.py` - pure outpaint geometry (plan/build/composite), no torch
 - `backend/app/remote/` - **session host**: another install of this app with `SESSION_HOST=true`
   (refuses to start without `API_TOKEN`) runs local kinds sent with `device: "remote"`.
-  The one Remote GPU URL is probed at `/api/host/health`; answering makes it a session host,
-  else it is the old worker. `files.py` is the one rule for params that carry files (names
+  The one Remote GPU URL is probed at `/api/host/health` (with `X-API-Token`); anything
+  else is "not a Brush session host", which is what a 0.3.x worker gets. Health reports
+  device, VRAM, host RAM, disk, resident models, features and `build`, and gates remote
+  kinds and controls (`registry._device_has`, `backends/remote_gpu`). `files.py` is the one rule for params that carry files (names
   ending `_path`/`_paths`, adapters in `loras` and `src_meta.loras`). `host.py` +
   `routers/host.py` take content-addressed uploads, rewrite exactly those params to host
   copies, refuse any other absolute path, refuse a different resolved model (409), and run
   an ordinary job; `ack` and a 6 h TTL delete its outputs and uploads. `client.py` uploads,
-  submits under the job's `remote_client_id`, relays progress and previews, and saves each
-  output through `persist_image` as it lands (`meta.ran_on`). Identity checks against a
+  submits under the job's `remote_client_id` (retried, bounded, with the same id, so a
+  lost answer is one job), relays progress, previews and load stages, and saves each
+  output through `persist_image` as it lands (`meta.ran_on`). LoRA files are placed by
+  temp file + rename under a per-name lock and compared by cached sha. A client that
+  stops polling loses its jobs: `host.run_sweeper` cancels them after a 10 min lease, and
+  a client whose submit failed cancels its id at once. Host jobs skip enrichment,
+  evaluation and prompt history; they belong to the client. Identity checks against a
   reference set run on the client after download. Tests run host and client in one process
   (`tests/test_session_host.py`)
-- `backend/app/remote_gpu_client.py` - submit+poll protocol (Cloudflare ~100s limit ⇒ token/poll), bounded retry, **secret redaction on every surfaced error**
-- `worker/` - the operator-controlled Remote GPU worker, a package deployed as a
-  container image (`docker/remote-gpu/Dockerfile`). It was one pasted file shaped by
-  Colab - CELL markers, nest_asyncio, a runtime pip install, a cloudflared tunnel, an
-  80 KB lock injected as a string literal - and every one of those is gone. Config
-  precedence is **environment > baked image config > default**, so one image retargets at
-  deploy time; secrets are environment only, which is what makes the image publishable.
-  `runtime.py` holds provider knowledge (Runpod's `/etc/rp_environment`, which is sourced
-  only into interactive shells, so a worker started by ssh/nohup never sees RUNPOD_POD_ID
-  in its env). `/health` reports `features`, `worker_alive`, `queue_depth`, `disk_free_gb`
-  and `build`; the registry gates Remote GPU controls on those features through
-  `_remote_has()`. **`build` is `worker.build_id()`, and `remote_gpu_client.local_build_id()`
-  must hash the same files the same way** - if they disagree the app calls every worker
-  stale and the warning stops meaning anything.
+- `backend/app/remote_gpu_client.py` - the connection (URL + secret), the cached host
+  health (`remote_gpu_status()`), bounded reads and retry, **secret redaction on every
+  surfaced error**. Every request stays short (Cloudflare ~100 s limit), so long work is
+  submit + poll. A Colab runtime allows one SSH connection at a time: nothing may assume a
+  second channel
+- `backend/app/generators/pipelines.py` - the large pipelines (Qwen-Image and its edit
+  models, HiDream, Wan, LTX) in the app, run by the ordinary handlers under `GPU_LOCK` on
+  whichever device the job is on. **One large model resident at a time**; `claim_device`
+  in `generators/base.py` frees the component store before one loads and vice versa.
+  `plan()` is the fit check: weights from safetensors headers, plus working memory and
+  headroom, must fit VRAM (or offload) **and** host RAM (`HOST_SAFETY`), and disk for the
+  download; otherwise `DoesNotFit` names repo, need and what the device has (Qwen-Image on
+  15 GiB VRAM / 18 GiB RAM is refused, a test). Config comes from `Settings`
+- `backend/app/version.py` `build_id()` - hashes `backend/app/**/*.py`, `uv.lock`, the image
+  lock and the Dockerfile; host health reports it and the client compares it with its own,
+  so both must hash the same files the same way
 - `backend/app/enrichment.py` - async post-save worker (Florence-2 captions/auto-tags on CPU); never blocks generation
 - `backend/app/variant_sets/` - Variant Sets: named axes x one template over shared sources.
   **No new job kind and no new job status**: children are ordinary jobs of existing kinds,
@@ -283,10 +295,10 @@
   controls. Its router is included **before** `jobs.router` (`/jobs/kinds` vs
   `/jobs/{job_id}`). Inputs come from the kind's executor row, and every kind must appear
   in `docs/api.md` - a test. `scripts/api_example.py` is run by the
-  suite through the real queue, so a breaking API change fails it. Remote kinds are gated
-  on the live worker via `remote_gpu_client.remote_gpu_status()` (re-checks `/health` when
-  its answer is older than 15 s): unavailable in `/kinds`, 503 on submit, a preview
-  warning and a refused Variant Set create. The suite treats the worker as connected
+  suite through the real queue, so a breaking API change fails it. The remote device is
+  gated on the live host via `remote_gpu_client.remote_gpu_status()` (re-checks its health
+  when the answer is older than 15 s): unavailable in `/kinds`, 503 on submit, a preview
+  warning and a refused Variant Set create. The suite treats a host as connected
   (conftest `_remote_gpu_answers`); request `remote_gpu_offline` to test the opposite
 - `backend/app/discovery.py` - public, **data-free** self-description outside `/api`:
   `/llms.txt` (a guide addressed to the live base URL, then `docs/api.md` with its relative
@@ -434,7 +446,7 @@ on a file inside it. The retained decisions and evidence live in
   to the app folder (`~` for the rest of the home). Stored rows keep the real paths.
 - Document a route's refusals with `error_responses(...)` from `routers/common.py`; every
   `/api` router already gets 401 from `main.py`.
-- Logging via `backend/app/log.py` (`log.get("tag")` - tag becomes the `[name]` prefix); level comes from `Settings.log_level` (env var beats `.env`); no `print` in `backend/`; scripts and `worker/` keep print.
+- Logging via `backend/app/log.py` (`log.get("tag")` - tag becomes the `[name]` prefix); level comes from `Settings.log_level` (env var beats `.env`); no `print` in `backend/`; scripts keep print.
 - Asset `generator` strings are persisted identifiers - renaming one needs a back-compat
   entry in `frontend/src/lib/generators.ts` GEN_TO_SPEC. The remote image generator is still
   `colab_a100` for exactly that reason: it names neither Colab nor necessarily an A100
@@ -479,14 +491,13 @@ on a file inside it. The retained decisions and evidence live in
   to make room reloads on next use (a few seconds from its pre-quantised artifact, longer
   on its first load). That cost is why the model is an explicit control, not tied to the
   quality tier.
-- Remote GPU jobs poll `GET /result/{token}`; a UI cancel also POSTs `/cancel/{token}` so the A100
-  actually stops (`pipe._interrupt`). **`_interrupt` makes the pipeline RETURN, not raise**  -
-  so the worker checks the cancel flag afterwards and reports `error: "canceled"` rather than
-  handing back the partially-denoised image as a success.
-- `/result` does **not** free the result on read. It used to `pop()`, so a dropped tunnel
-  response - the exact failure the retry loop exists for - turned every later poll into a 500.
-  The client `/ack`s once it has the bytes; a TTL reclaims the rest.
-- Never commit `.env`, `docker/remote-gpu/remote-gpu-config.json`, `output/runtime_settings.json`.
+- **`_interrupt` makes a pipeline RETURN, not raise** - so `pipelines.py` checks the cancel
+  flag afterwards and raises canceled rather than handing back the partially-denoised image
+  as a success. A UI cancel of a remote job also cancels it on the host.
+- A host request does **not** free its outputs on read. Reading used to `pop()` on the
+  worker, so a dropped tunnel response turned every later poll into a 500. The client acks
+  once it has the bytes; a TTL reclaims the rest.
+- Never commit `.env`, `docker/remote-gpu/remote-gpu-config.env`, `output/runtime_settings.json`.
 - **`mediapipe` is capped `<0.10.30`.** It dropped `mp.solutions` there, which breaks the
   auto-detailer *and* `controlnet_aux` (which imports it at package scope, taking ControlNet
   depth/pose with it). A test guards the cap.
@@ -503,55 +514,55 @@ on a file inside it. The retained decisions and evidence live in
 - A capability existing in a pipeline signature does not mean the model uses it. Wan 2.2
   TI2V-5B accepts `last_image` and discards it (no `image_encoder`), so FLF2V support is read
   from `model_index.json`, not from `inspect.signature`.
-- **Keep Remote GPU model weights on the worker's local disk.** Network-mounted
-  storage is normally far slower than a direct Hub fetch and makes model reloads
-  unpredictable. The runner stores weights under `REMOTE_GPU_ROOT` (default
-  `.wizards-brush-remote-gpu/` beside the script); cache lifetime is determined by that
-  worker, not by the local app. **A container must set it**, or every start
-  re-downloads tens of GB into a layer that is discarded on stop.
+- **Keep session host weights on a persistent local disk.** Network-mounted storage is
+  normally far slower than a direct Hub fetch. The image puts every mutable path
+  (`MODELS_DIR`, `WEIGHTS_DIR`, `HF_HOME`, `OUTPUT_DIR`, ...) under `/app/data`; **a
+  container must mount it**, or every start re-downloads tens of GB into a layer that is
+  discarded on stop.
 - Remote GPU runtime disk is the hard ceiling on which video models are usable. LTX-2
   checkpoints are 150-200 GB and will not fit alongside Qwen (57.7 GB) and Wan
-  (~31 GB); `_load_ltx` refuses with a 507 rather than starting a download that
-  cannot finish, and `/health` reports `disk_free_gb` so the UI can warn first.
+  (~31 GB); the LTX load refuses rather than starting a download that cannot finish,
+  and host health reports free disk so the UI can warn first.
 - **SDXL checkpoints on Remote GPU need their scheduler set.** SDXL repos ship
   `EulerDiscreteScheduler`, but the community checkpoints are tuned on DPM++ 2M SDE Karras
-  (they are routinely published at 30 steps, CFG 2.5-4.5). `_tune_scheduler` in `worker/pipelines.py`
+  (they are routinely published at 30 steps, CFG 2.5-4.5). `_tune_scheduler` in `generators/pipelines.py`
   swaps it for SDXL only - Qwen/Flux/Wan ship flow-matching schedulers that are part of how
   they were trained, and swapping those breaks them.
-- **The A100 holds one image model at a time.** They are 35-58 GB, so a switch is an evict
+- **A device holds one large model at a time.** They are 35-58 GB, so a switch is an evict
   plus a reload (plus a download on each model's first use in a session). `image_colab` jobs
-  therefore carry a `model_key` and `_resident_for_lane()` reads the A100's live one from
-  `/health`, so the queue groups by model instead of alternating. The picker is gated on the
+  therefore carry a `model_key` and `_resident_for_lane()` reads the host's resident models
+  from its health, so the queue groups by model instead of alternating. The picker is gated on the
   `image_alt` feature flag, not on local `.env`.
 - **A batch is one job.** Assets must be announced as they are persisted
   (`_announce_asset` → a non-droppable `{"type": "asset"}` frame), or a client that refreshes
   only on the job's terminal event shows nothing until the last image of eight is done.
-- Changing anything in `worker/` needs `make remote-gpu-image`, a push, and a **new pod**:
-  hosts cache images per machine, so a reused tag serves stale code. Never tag the image
-  `latest`. `/health` reports the `build` hash so the app can tell when a worker is behind.
+- Changing anything in `backend/app/` changes `build_id()`, so a session host needs
+  `make remote-gpu-image`, a push, and a **new pod**: hosts cache images per machine, so a
+  reused tag serves stale code. Never tag the image `latest`. Host health reports `build`
+  so the app can tell when a host is behind.
 - **Measured on an A100, 2026-09-20** (numbers in `docs/runpod.md`): Qwen-Image-2512 at
   1024² takes ~20 s warm end-to-end; a cold pod is ~15 min, two-thirds of it re-downloading
   weights. `quality` sets the step count **and** the resolution and overrides an explicit
   `steps`, so a sweep over `steps` alone returns byte-identical images.
 - **Measured again 2026-09-26 on the published image:** Start → worker answering in 2 min 9 s
   (the 11.9 GB pull), so the ~58 GB Qwen download is now most of a cold start. The same run
-  found **HiDream-O1 needs torch >= 2.10** while the image then shipped 2.8.0: the worker
+  found **HiDream-O1 needs torch >= 2.10** while the image then shipped 2.8.0: a device
   advertises `image_hidream` only through `pipelines.hidream_supported()`, never on config
   alone. The image ships torch 2.11 (cu128) since 2026-10-11 - and that run found the
   runner's **other** edge: on transformers 5 its pinned `qwen3_vl_transformers.py` dies
   with `KeyError: 'default'` (`ROPE_INIT_FUNCTIONS`). `hidream_stack_ok()` is a window,
   torch >= 2.10 and transformers < 5, so the published image does not offer the slot.
   Moving the runner forward means re-pinning `HIDREAM_CODE_REV` and testing on a pod.
-- **Never `from_pipe` a resident pipeline.** Measured on an A100, 2026-10-11, with the
-  worker's new `vram after <stage>` log lines: evict 0.0 GiB → edit model on device 53.7 →
+- **Never `from_pipe` a resident pipeline.** Measured on an A100, 2026-10-11, with
+  `vram after <stage>` log lines: evict 0.0 GiB → edit model on device 53.7 →
   Lightning LoRA 54.5 → *inpaint pipeline 78.7 GiB and OOM*. `DiffusionPipeline.from_pipe`
   resolves `dtype` to float32 when none is passed and ends with `new_pipeline.to(dtype=…)`,
   which casts the **shared** bf16 modules in place. The inpaint pipeline that was meant to
   reuse the 2511 weights was converting them to 108 GiB instead, and every remote edit from
   2026-09-19 to 2026-10-11 died of it in the text encoder with nothing naming the cause.
   `_ensure_edit_inpaint` now builds `cls(**components)` from the Plus pipeline's own objects,
-  lazily, and a test forbids `from_pipe(` in `worker/pipelines.py`.
-- **The worker's dependency closure is the app's.** `make remote-gpu-lock`
+  lazily, and a test forbids `from_pipe(` in `generators/pipelines.py`.
+- **The image's dependency closure is the app's.** `make remote-gpu-lock`
   (`scripts/lock_remote_gpu.py`) resolves `scripts/remote-gpu-requirements.{in,lock}` against
   `uv export` of `uv.lock`, so diffusers/transformers/peft are the versions the local lane
   already runs; a test pins the two. The worker sat on diffusers 0.36 for a month while the
@@ -563,14 +574,16 @@ on a file inside it. The retained decisions and evidence live in
   named for a component in a repository's `model_index.json` is imported, so a model could run
   any module on `sys.path`, the checkout included. A test in `tests/test_engine_families.py`
   loads a planted `model_index.json` through `resolve_classes` and fails if the module runs.
-- **`build_id()` hashes `worker/*.py`, the dependency lock and the Dockerfile**
-  (`worker.build_inputs()`). The Dockerfile copies the latter two into `/app/worker` so an
-  image fingerprints itself from the same bytes as the checkout. `local_build_id()` *is*
-  `worker.build_id()`. Hashing the sources alone let a lock-only change keep its tag, which
-  `worker-image.yml` then declined to rebuild as "already published".
+- **`build_id()` hashes the sources, the dependency locks and the Dockerfile**
+  (`version.BUILD_FILES`). The Dockerfile copies each to the same path in `/app` so an
+  image fingerprints itself from the same bytes as the checkout. Hashing the sources alone
+  let a lock-only change keep its tag, which `worker-image.yml` then declined to rebuild as
+  "already published". The image lock is still the old worker's closure and must be
+  regenerated (`make remote-gpu-lock`, needs network) before the image can build;
+  `tests/test_remote_image.py` holds that as a strict xfail.
 - **A pod started from the app runs this install's model slots.** The published image bakes
-  the shipped defaults; `RunpodProvisioner.start()` adds `worker_config.deploy_env()` - the
-  same payload `make remote-gpu-config` bakes, upper-cased - to the pod's environment, which
-  the worker's `cfg()` reads before its baked file. Before this, `A100_IMAGE_MODEL_ALT` in a
+  the shipped defaults; `RunpodProvisioner.start()` adds `host_config.deploy_env()` - the
+  same payload `make remote-gpu-config` bakes - to the pod's environment, which `Settings`
+  reads before the baked `.env`. Before this, `A100_IMAGE_MODEL_ALT` in a
   `.env` configured nothing a pod ever saw, and the model picker it gates never appeared.
   Revision pins exist only for the shipped defaults; a custom slot follows its repo's HEAD.

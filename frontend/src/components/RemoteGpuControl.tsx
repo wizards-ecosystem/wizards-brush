@@ -153,7 +153,7 @@ export function RemoteGpuControl() {
             {!session.running && "Not running — costs nothing while off"}
             {session.state === "starting" && (session.detail || "starting")}
             {session.state === "ready" &&
-              (session.worker_connected ? "Ready" : "Pod up — waiting for the worker")}
+              (session.worker_connected ? "Ready" : "Pod up — waiting for the session host")}
             {session.state === "stopping" && "Terminating"}
             {session.state === "stop_unconfirmed" && "Stop sent, not confirmed — the pod may still exist"}
             {session.state === "stop_failed" && "Stop refused — the pod is still recorded"}

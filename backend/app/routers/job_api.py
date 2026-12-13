@@ -167,7 +167,7 @@ class JobCreate(BaseModel):
     target: Literal["local", "remote", "auto"] | None = Field(
         default=None, description="Where to run: local, remote or auto (default).")
     allow_remote: bool | None = Field(
-        default=None, description="Let auto routing use a connected remote worker. Never rents "
+        default=None, description="Let auto routing use a connected session host. Never rents "
                                   "hardware.")
     seed: int | None = Field(default=None, ge=0, le=2**32 - 1,
                              description="Omit for a random seed, chosen once on preparation.")

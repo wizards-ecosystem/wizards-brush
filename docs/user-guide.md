@@ -396,9 +396,11 @@ the set as `curl`.
 
 ## Remote GPU
 
-Remote generation is optional and uses a worker on hardware you operate or are
-authorized to expose. The tunnel URL is not an authentication boundary; the
-shared secret and host network policy are. Follow the complete
+Remote generation is optional and uses a session host, this app started with
+`SESSION_HOST=true` on hardware you operate or are authorized to expose. Any
+model or tool can then run here or there: the form's "Run on" picker, or
+`params.device` on the API, chooses per job. The tunnel URL is not an
+authentication boundary; the host's `API_TOKEN` and network policy are. Follow the complete
 [Remote GPU guide](remote-gpu.md) before enabling the lane.
 
 ## Privacy and responsibility

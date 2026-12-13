@@ -1,0 +1,7 @@
+*
+!backend/
+!uv.lock
+!scripts/remote-gpu-requirements.lock
+!docker/remote-gpu/Dockerfile
+!docker/remote-gpu/remote-gpu-config.env
+**/__pycache__

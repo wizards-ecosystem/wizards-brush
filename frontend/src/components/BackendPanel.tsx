@@ -117,10 +117,10 @@ export function BackendPanel() {
                 <div className="text-[11px] text-muted">
                   {remote.build_stale ? (
                     <span className="text-warn">
-                      Remote GPU worker is running an older build — rebuild and restart it.
+                      The session host is running an older build — start a new session on the current image.
                     </span>
                   ) : remote.worker_alive === false ? (
-                    <span className="text-danger">Worker stopped — restart the Remote GPU service.</span>
+                    <span className="text-danger">Session host stopped — start a new session.</span>
                   ) : typeof remote.disk_free_gb === "number" && remote.disk_free_gb < 25 ? (
                     <span className="text-warn">
                       Only {remote.disk_free_gb} GB free; a model swap may fail.

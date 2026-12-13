@@ -138,7 +138,7 @@ class ResolveRequest(BaseModel):
     target: contracts.Target = "auto"
     allow_remote: bool = Field(
         default=False,
-        description="Let auto routing choose a connected remote worker, and send the inputs "
+        description="Let auto routing choose a connected session host, and send the inputs "
                     "this request names to it. Never starts or rents hardware.")
     seed: int | None = Field(default=None, ge=0, le=2**32 - 1)
     capability_revision: str | None = Field(default=None, max_length=80)
@@ -655,7 +655,7 @@ def _candidates(operation: str, model_id: str, ctx: Context) -> list[dict[str, A
             if not remote.get("connected"):
                 issues.append(_issue(
                     "target_unavailable", "the Remote GPU is not connected", field="target",
-                    action="Start or connect the Remote GPU worker (this request never "
+                    action="Start or connect a session host (this request never "
                            "starts paid hardware)."))
         out.append({"target": target, "kind": kind, "slot": slot, "issues": issues})
     return out
@@ -887,7 +887,7 @@ def _adapters(request: ResolveRequest, preset: contracts.PresetDefinition | None
                       f"{slot.variant}", "Choose a model it is made for, or remove it.")
             if target == "remote":
                 block("adapters_unsupported_on_target",
-                      "the Remote GPU worker does not apply your adapters yet; they would be "
+                      "the Remote GPU models do not apply your adapters yet; they would be "
                       "dropped", "Run on Local, or remove the adapters.")
             elif target == "local":
                 path = ctx.adapter_path(rid)

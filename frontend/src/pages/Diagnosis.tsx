@@ -28,8 +28,7 @@ const MODEL_STATE: Record<ModelState, { label: string; className: string; explan
   unknown: {
     label: "Unknown remotely",
     className: "text-muted",
-    explanation:
-      "The Remote GPU worker supports this model but does not report whether its weights are cached.",
+    explanation: "The session host supports this model but does not report whether its weights are cached.",
   },
 };
 
@@ -53,7 +52,7 @@ function BackendCard({ backend }: { backend: BackendInfo }) {
   const localWithoutGpu = backend.kind === "local" && backend.health.vram_gb === 0;
   const usable = backend.health.connected && !localWithoutGpu;
   const trouble = backend.health.build_stale
-    ? "The Remote GPU worker is an older build than this app. Start a new pod on the current image (Stop, then Start GPU) before generating."
+    ? "The session host is an older build than this app. Start a new pod on the current image (Stop, then Start GPU) before generating."
     : localWithoutGpu
       ? "No CUDA GPU was detected. Local diffusion is unavailable; connect Remote GPU or check the NVIDIA driver."
       : !backend.health.connected
@@ -229,7 +228,7 @@ export function Diagnosis() {
 
       {loading && !report && (
         <div className="mt-10 flex items-center gap-3 text-sm text-muted">
-          <Spinner /> Checking this machine and the Remote GPU worker…
+          <Spinner /> Checking this machine and the session host…
         </div>
       )}
 
@@ -261,7 +260,7 @@ export function Diagnosis() {
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-muted">
                   {stale
-                    ? "A connected Remote GPU worker needs its code refreshed before it is safe to use."
+                    ? "A connected session host needs its code refreshed before it is safe to use."
                     : usable?.length
                       ? "Models marked Not downloaded are available on demand; the first run will take longer."
                       : "Check the actions below, or connect a Remote GPU from Settings."}
