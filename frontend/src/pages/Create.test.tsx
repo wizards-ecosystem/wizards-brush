@@ -517,6 +517,22 @@ describe("conditions", () => {
     expect(mocks.createTurn.mock.calls[1][1].request_id).toBe(mocks.createTurn.mock.calls[0][1].request_id);
   });
 
+  it("keeps the request id when the server fails, so the next send completes the same turn", async () => {
+    serve([view(1)], 1);
+    mocks.createTurn
+      .mockRejectedValueOnce(refused(500, "", "Internal Server Error"))
+      .mockResolvedValueOnce(view(2));
+    renderAt("/?session=5");
+    await screen.findByRole("article", { name: /turn 1/ });
+    await userEvent.type(textbox(), "again{Enter}");
+    expect(await screen.findByText(/press Send to finish it/)).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.submit(composer());
+    });
+    await waitFor(() => expect(mocks.createTurn).toHaveBeenCalledTimes(2));
+    expect(mocks.createTurn.mock.calls[1][1].request_id).toBe(mocks.createTurn.mock.calls[0][1].request_id);
+  });
+
   it("lists conversations, renames inline and archives", async () => {
     serve([view(1)], 1);
     renderAt("/?session=5");

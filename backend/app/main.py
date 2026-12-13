@@ -190,6 +190,13 @@ async def lifespan(app: FastAPI):
     resumed = await resume_queued()
     if resumed:
         logger.info("resumed %d queued job(s)", resumed)
+    try:
+        from .sessions import complete_unsubmitted
+
+        if completed := await complete_unsubmitted():
+            logger.info("submitted %d conversation turn(s) left unsubmitted", completed)
+    except Exception as e:  # noqa: BLE001 — a turn that cannot recover must not stop startup
+        logger.warning("unsubmitted turn recovery skipped: %s", e)
     # Then Variant Sets: settle children that finished or were canceled while no
     # listener was running, and queue items that became runnable meanwhile.
     try:

@@ -331,6 +331,28 @@ async def _submit(turn: Turn, handlers: dict[str, Callable] | None = None) -> No
             s.commit()
 
 
+async def complete_unsubmitted() -> int:
+    """Submit every turn that was recorded but never submitted. Returns how many.
+
+    A turn is committed before its jobs are created, so a failure in between
+    leaves it with none until its request id is sent again, which a client may
+    never do. Runs at startup; `_submit` recovers jobs an earlier attempt made,
+    so running it twice creates nothing twice.
+    """
+    with db.session() as s:
+        pending = list(s.exec(select(Turn).where(col(Turn.submitted_at).is_(None))
+                              .order_by(col(Turn.id))))
+    completed = 0
+    for turn in pending:
+        try:
+            await _submit(turn)
+        except Exception as error:  # noqa: BLE001 — one bad turn must not block the rest
+            logger.warning("turn %s could not be submitted: %s", turn.id, error)
+            continue
+        completed += 1
+    return completed
+
+
 # ---- reading -------------------------------------------------------------------------------
 def turn_status(statuses: Sequence[str], planned: int = 0) -> TurnStatus:
     """One word for a turn, from its jobs' statuses."""

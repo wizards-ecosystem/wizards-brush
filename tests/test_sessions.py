@@ -191,6 +191,38 @@ def test_an_interrupted_submission_completes_without_duplicates(client, enqueued
     assert len(enqueued) == 3, "only the missing job was created again"
 
 
+def test_a_turn_never_replayed_is_completed_at_startup(client, enqueued, monkeypatch):
+    """The client may never send the request id again: a 500 after the turn was
+    recorded, then the person gives up. Startup finishes the submission."""
+    from fastapi.testclient import TestClient
+
+    from backend.app import main
+
+    sid = _session(client)
+    source = _image()
+
+    async def fail(turn, handlers=None):
+        raise RuntimeError("the lane refused")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sessions, "_submit", fail)
+        with pytest.raises(RuntimeError):
+            _turn(client, sid, jobs=[_edit(source), _edit(source, "again")])
+    [orphan] = _ok(client.get(f"/api/sessions/{sid}"))["turns"]
+    assert orphan["jobs"] == 0 and not enqueued
+
+    async def nothing_queued() -> int:
+        return 0
+
+    monkeypatch.setattr(main, "resume_queued", nothing_queued)
+    for _restart in range(2):
+        with TestClient(main.app, base_url="http://localhost"):
+            pass
+    view = _ok(client.get(f"/api/sessions/{sid}/turns/{orphan['id']}"))
+    assert len(view["jobs"]) == 2 and len(enqueued) == 2, "completed once, never duplicated"
+    assert {db.get_job(j["id"]).group_id for j in view["jobs"]} == {view["group_id"]}
+
+
 def test_a_retry_stays_in_its_turn_and_the_turn_follows_it(client, enqueued):
     sid = _session(client)
     source = _image()

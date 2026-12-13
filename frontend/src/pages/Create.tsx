@@ -75,10 +75,13 @@ function useDraft(key: string) {
   return [current.composer, update] as const;
 }
 
-/** A refusal's words and the control it concerns; a network failure is not a refusal. */
+/**
+ * A refusal's words and the control it concerns. A network failure or a server error is not a
+ * refusal: the request may have been recorded, so sending it again must reuse its request id.
+ */
 function problemOf(error: unknown): { refused: boolean; problem: Problem } {
   const e = error as { status?: unknown; field?: string; message?: string };
-  if (typeof e?.status === "number") {
+  if (typeof e?.status === "number" && e.status < 500) {
     return { refused: true, problem: { detail: e.message || String(error), slot: refusalSlot(e.field) } };
   }
   return { refused: false, problem: { detail: e?.message || String(error), slot: "general" } };
@@ -400,6 +403,11 @@ export function Create() {
       if (refused) {
         pendingSend.current = null;
         setSendProblem(problem);
+      } else if (typeof (error as { status?: unknown }).status === "number") {
+        setSendProblem({
+          detail: "The app hit an error while sending. Your words are kept; press Send to finish it.",
+          slot: "general",
+        });
       } else {
         setSendProblem({
           detail:
