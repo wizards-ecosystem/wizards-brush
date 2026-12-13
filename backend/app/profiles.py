@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import struct
-import threading
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,9 +38,6 @@ MAX_SCORE_ASSETS = 32
 # an image showing two people cannot say which of them the character is.
 _SCOREABLE = frozenset({"ok", "multiple_faces"})
 
-_SCAN_LOCK = threading.Lock()
-
-
 def _scan(image: Image.Image) -> FaceScan:
     """Detect faces and embed the strongest usable one, as a unit tuple.
 
@@ -51,12 +47,11 @@ def _scan(image: Image.Image) -> FaceScan:
     """
     if reason := identity.unavailable_reason():
         raise RequestError(503, reason, code="identity_unavailable")
-    with _SCAN_LOCK:
-        faces = identity.detect(image)
-        found = identity_eval.scan("", image, detect=lambda _img: faces, embed=identity.embed)
-        if found.status == "multiple_faces":
-            usable = [f for f in faces if f.size >= identity_eval.MIN_FACE_PX]
-            found.embedding = identity.embed(image, usable[0])
+    faces = identity.detect(image)
+    found = identity_eval.scan("", image, detect=lambda _img: faces, embed=identity.embed)
+    if found.status == "multiple_faces":
+        usable = [f for f in faces if f.size >= identity_eval.MIN_FACE_PX]
+        found.embedding = identity.embed(image, usable[0])
     if found.embedding is not None:
         try:
             found.embedding = identity_eval.unit(found.embedding)

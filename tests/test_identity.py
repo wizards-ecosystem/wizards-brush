@@ -108,6 +108,75 @@ def test_alignment_uses_the_detector_landmarks_and_embeddings_are_unit_length():
     subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 
+def test_every_caller_takes_turns_with_the_shared_face_networks():
+    """OpenCV's dnn::Net is not thread-safe. The profile scan, the identity
+    validator and the edit handlers' check all reach the same recognizer, so no
+    two forward passes may overlap, and it is built once."""
+    if importlib.util.find_spec("numpy") is None:
+        pytest.skip("the concurrency check needs numpy")
+    code = textwrap.dedent('''
+        import sys, threading, time, types
+        import numpy as np
+        from PIL import Image
+
+        state = {"inside": 0, "most": 0, "built": 0}
+        guard = threading.Lock()
+
+        def enter():
+            with guard:
+                state["inside"] += 1
+                state["most"] = max(state["most"], state["inside"])
+            time.sleep(0.002)
+            with guard:
+                state["inside"] -= 1
+
+        class Recognizer:
+            def alignCrop(self, bgr, row):
+                enter()
+                return np.zeros((112, 112, 3), dtype=np.uint8)
+
+            def feature(self, aligned):
+                enter()
+                return np.ones((1, 128), dtype=np.float32)
+
+        class Detector:
+            def setInputSize(self, size):
+                pass
+
+            def detect(self, bgr):
+                enter()
+                row = [10, 10, 60, 60, 25, 30, 45, 30, 35, 40, 28, 50, 42, 50, 0.95]
+                return 1, np.array([row], dtype=np.float32)
+
+        def build(*args):
+            time.sleep(0.01)
+            state["built"] += 1
+            return Recognizer()
+
+        cv2 = types.ModuleType("cv2")
+        cv2.FaceRecognizerSF = types.SimpleNamespace(create=build)
+        cv2.FaceDetectorYN = types.SimpleNamespace(create=lambda *a: Detector())
+        sys.modules["cv2"] = cv2
+
+        from backend.app.generators import identity
+        identity._weight = lambda *args: "weights.onnx"
+        image = Image.new("RGB", (96, 96), (90, 60, 30))
+        face = identity.Face(box=(10.0, 10.0, 60.0, 60.0),
+                             landmarks=((25.0, 30.0), (45.0, 30.0), (35.0, 40.0),
+                                        (28.0, 50.0), (42.0, 50.0)), score=0.95)
+        work = [lambda: identity.embed(image, face), lambda: identity.detect(image),
+                lambda: identity.compare(image, image)]
+        threads = [threading.Thread(target=work[n % 3]) for n in range(24)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert state["built"] == 1, state
+        assert state["most"] == 1, state
+    ''')
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+
 def test_scan_flags_unscoreable_images_instead_of_scoring_them():
     img = Image.new("RGB", (8, 8))
     calls = []

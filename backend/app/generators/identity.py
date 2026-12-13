@@ -13,6 +13,7 @@ without detector landmarks cannot be aligned, so it is never scored.
 from __future__ import annotations
 
 import importlib.util
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -49,6 +50,10 @@ DETECT_SIDE = 640
 SAME_FACE_IOU = 0.3
 
 _RECOGNIZER: dict[str, Any] = {"sface": None}
+# OpenCV's dnn::Net is not thread-safe, and the profile scan, the identity
+# validator and the edit handlers' check share one recognizer from different
+# threads. Every network build and forward pass holds this lock.
+_NETWORK = threading.RLock()
 # Tests inject (source, output) -> score without downloading weights.
 _COMPARE: Callable[[Image.Image, Image.Image], float | None] | None = None
 
@@ -127,12 +132,13 @@ def _weight(url: str, name: str, sha256: str) -> str:
 
 
 def _recognizer():
-    if _RECOGNIZER["sface"] is None:
-        import cv2
+    with _NETWORK:
+        if _RECOGNIZER["sface"] is None:
+            import cv2
 
-        _RECOGNIZER["sface"] = cv2.FaceRecognizerSF.create(
-            _weight(SFACE_URL, SFACE_FILE, SFACE_SHA256), "")
-    return _RECOGNIZER["sface"]
+            _RECOGNIZER["sface"] = cv2.FaceRecognizerSF.create(
+                _weight(SFACE_URL, SFACE_FILE, SFACE_SHA256), "")
+        return _RECOGNIZER["sface"]
 
 
 def _bgr(rgb: Image.Image):
@@ -158,9 +164,11 @@ def merge(full: list[Face], reduced: list[Face]) -> list[Face]:
 def _detect_at(rgb: Image.Image, weights: str) -> list[Face]:
     import cv2
 
-    detector = cv2.FaceDetectorYN.create(weights, "", (rgb.width, rgb.height))
-    detector.setInputSize((rgb.width, rgb.height))
-    _retval, rows = detector.detect(_bgr(rgb))
+    bgr = _bgr(rgb)
+    with _NETWORK:
+        detector = cv2.FaceDetectorYN.create(weights, "", (rgb.width, rgb.height))
+        detector.setInputSize((rgb.width, rgb.height))
+        _retval, rows = detector.detect(bgr)
     return [] if rows is None else [Face.from_row(row) for row in rows]
 
 
@@ -168,7 +176,8 @@ def detect(img: Image.Image) -> list[Face]:
     """Every face YuNet finds at full and reduced resolution, strongest first,
     in the coordinates of `img`."""
     rgb = as_rgb(img)
-    weights = _weight(YUNET_URL, YUNET_FILE, YUNET_SHA256)
+    with _NETWORK:
+        weights = _weight(YUNET_URL, YUNET_FILE, YUNET_SHA256)
     full = _detect_at(rgb, weights)
     long_side = max(rgb.size)
     if long_side <= DETECT_SIDE:
@@ -183,9 +192,12 @@ def embed(img: Image.Image, face: Face):
     """The L2-normalised SFace embedding of `face`, aligned on its landmarks."""
     import numpy as np
 
-    recognizer = _recognizer()
-    aligned = recognizer.alignCrop(_bgr(as_rgb(img)), np.asarray(face.row(), dtype=np.float32))
-    feature = np.asarray(recognizer.feature(aligned), dtype=np.float32).reshape(-1)
+    bgr = _bgr(as_rgb(img))
+    row = np.asarray(face.row(), dtype=np.float32)
+    with _NETWORK:
+        recognizer = _recognizer()
+        aligned = recognizer.alignCrop(bgr, row)
+        feature = np.asarray(recognizer.feature(aligned), dtype=np.float32).reshape(-1)
     norm = float(np.linalg.norm(feature))
     if not np.isfinite(norm) or norm <= 0:
         return None
