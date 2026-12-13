@@ -336,7 +336,13 @@ takes one (its first entry), and any slots left go to further `identity`
 references in the set's order (the first entries are the canonical ones). When the roles do not
 fit, the request is `400 over_capacity` with `state: {capacity, needed}`;
 nothing is dropped to make it fit. `input_fidelity: "high"` cannot be combined
-with references.
+with references. A set entry that is trashed, deleted or missing from disk is
+skipped before the slots are filled and listed in `reference_skipped`, and every
+output carries a warning naming it; a role left with no usable entry is
+`409 conflict`. An asset id given directly must be usable, or the request is
+refused. On the Remote GPU the composed model prompt must fit the worker's
+2000 characters; a longer one is `400` on `prompt`, saying how long the prompt
+may be with those references.
 
 The job records what was sent, and rerun sends it again:
 

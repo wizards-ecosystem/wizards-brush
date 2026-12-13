@@ -649,6 +649,8 @@ def _compiled_view(compiled: Any, planned: list[dict[str, Any]]) -> dict[str, An
     if "reference_plan" in first:
         view["reference_plan"] = first["reference_plan"]
         view["model_prompt"] = first.get("model_prompt", "")
+    if "reference_skipped" in first:
+        view["reference_skipped"] = first["reference_skipped"]
     return view
 
 

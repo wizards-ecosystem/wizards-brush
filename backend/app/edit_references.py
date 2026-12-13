@@ -70,6 +70,7 @@ class EditRequest:
 
     base: int | None
     groups: tuple[RoleGroup, ...]
+    skipped: tuple[dict[str, Any], ...] = ()
 
 
 SetReader = Callable[[int, int | None, str], dict[str, Any]]

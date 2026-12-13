@@ -349,6 +349,8 @@ def attach_references(kind: str, params: dict, edit: EditRequest,
     params.pop("image_path", None)
     params["image_paths"] = [path_of(int(entry["asset_id"])) for entry in plan]
     params["reference_plan"] = plan
+    if edit.skipped:
+        params["reference_skipped"] = list(edit.skipped)
     prompts = edit_references.profile_prompts(edit.groups)
     if prompts:
         params["reference_prompts"] = prompts
@@ -546,6 +548,15 @@ def _model_prompt(params: dict, prompt: str, plan: Sequence[dict[str, Any]],
     return edit_prompt.compose(prompt, plan, descriptions, family)
 
 
+def _reference_warnings(params: dict) -> list[str]:
+    """A sentence naming the reference set entries left out because they were unusable."""
+    skipped = params.get("reference_skipped") or []
+    if not skipped:
+        return []
+    named = ", ".join(f"{e['role']} #{e['asset_id']} ({e['reason']})" for e in skipped)
+    return [f"Skipped reference images that could not be used: {named}."]
+
+
 def _reference_meta(plan: Sequence[dict[str, Any]], model_prompt: str,
                     identity: dict[str, Any] | None) -> dict[str, Any]:
     """The metadata keys a role-aware edit adds; none for a plain edit."""
@@ -587,7 +598,7 @@ def _local_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
         cb(item_start, f"image {i + 1}/{batch}")
         seed, prompt, negative = item_seed_prompts(params, i)
         model_prompt = _model_prompt(params, prompt, plan, family)
-        warnings: list[str] = []
+        warnings = _reference_warnings(params)
         metrics: dict[str, float] = {}
         try:
             img = local_image.generate(
@@ -931,7 +942,7 @@ def _remote_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
     _release_remote(job_id)
     raw = decode_remote_image(resp["image_b64"])
     gen_w, gen_h = raw.size
-    warnings: list[str] = []
+    warnings = _reference_warnings(params)
     img, post = apply_image_post(raw, params, cb, start=0.9, end=1.0, warnings=warnings)
     identity = _identity_check(img, params, plan, paths, warnings)
     meta = image_meta(params, img, prompt=prompt, seed=seed, inputs=len(paths),

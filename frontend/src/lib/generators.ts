@@ -52,6 +52,7 @@ export const HIDE_KEYS = new Set([
   // References by role: what an edit was given and how it was told, not settings.
   "reference_plan",
   "reference_prompts",
+  "reference_skipped",
   "identity_ref",
   "model_prompt",
 ]);

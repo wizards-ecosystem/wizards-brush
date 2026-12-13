@@ -477,11 +477,45 @@ def edit_request(kind: str, spec: Inputs, given: JobInputs) -> EditRequest:
                  f"got {len(given.images)}", code="invalid_request", field="inputs.images",
             suggestions=["Put the extra images under a role in inputs.references."])
     _resolve(kind, replace(spec, min_images=0, max_images=1), given)
-    groups = edit_references.bind(given.references, references.role_entries)
-    for group in groups:
-        for n, asset_id in enumerate(group.asset_ids):
-            _asset(asset_id, AssetKind.image.value, f"inputs.references.{group.role}[{n}]")
-    return EditRequest(base=given.images[0] if given.images else None, groups=tuple(groups))
+    groups = []
+    skipped: list[dict[str, Any]] = []
+    for group in edit_references.bind(given.references, references.role_entries):
+        if group.reference_set is None:
+            for n, asset_id in enumerate(group.asset_ids):
+                _asset(asset_id, AssetKind.image.value, f"inputs.references.{group.role}[{n}]")
+            groups.append(group)
+            continue
+        kept = []
+        for asset_id in group.asset_ids:
+            reason = _unusable(asset_id)
+            if reason is None:
+                kept.append(asset_id)
+            else:
+                skipped.append({"role": group.role, "asset_id": asset_id,
+                                "reference_set": group.reference_set,
+                                "revision": group.revision, "reason": reason})
+        if not kept:
+            raise RequestError(
+                409, f"inputs.references.{group.role}: no image in reference set "
+                     f"{group.reference_set} revision {group.revision} can be used; each is "
+                     "in the trash, deleted or missing from disk",
+                code="conflict", field=f"inputs.references.{group.role}",
+                suggestions=["Restore an image from the trash or add one to the set."])
+        groups.append(replace(group, asset_ids=tuple(kept)))
+    return EditRequest(base=given.images[0] if given.images else None, groups=tuple(groups),
+                       skipped=tuple(skipped))
+
+
+def _unusable(asset_id: int) -> str | None:
+    """Why a reference set's entry cannot be sent, or None when it can."""
+    a = db.get_asset(asset_id)
+    if a is None:
+        return "in the trash or deleted"
+    if a.kind != AssetKind.image.value:
+        return f"a {a.kind}, not an image"
+    if not Path(a.path).exists():
+        return "missing from disk"
+    return None
 
 
 def _asset_path(asset_id: int) -> str:

@@ -569,6 +569,39 @@ def test_the_remote_handler_sends_images_in_plan_order_with_the_composed_prompt(
     assert any(w.startswith("Identity was not checked") for w in meta["warnings"])
 
 
+def test_unusable_set_entries_are_skipped_and_reported(client, enqueued, cast, faces, remote):
+    base = _image((1, 2, 3))
+    body = {"kind": "image_edit", "params": {"prompt": "put her in the coat", "seed": 5},
+            "inputs": {"images": [base], "references": _character_and_outfit(cast)}}
+    db.delete_assets([cast.faces[2], cast.coat[0]])
+    try:
+        r = _job(client, **body)
+        assert r.status_code == 200, r.text
+        job = db.get_job(r.json()["job_id"])
+        assert [(e["role"], e["asset_id"]) for e in job.params["reference_plan"]] == [
+            ("base", base), ("identity", cast.faces[0]), ("outfit", cast.coat[1])]
+        assert [(e["role"], e["asset_id"], e["reference_set"])
+                for e in job.params["reference_skipped"]] == [
+            ("identity", cast.faces[2], cast.character["id"]),
+            ("outfit", cast.coat[0], cast.outfit["id"])]
+        done = _run(job.id)
+        assert done.status == JobStatus.done, done.error
+        warnings = db.get_asset(done.result["asset_ids"][0]).meta["warnings"]
+        assert any(f"identity #{cast.faces[2]}" in w and f"outfit #{cast.coat[0]}" in w
+                   for w in warnings), warnings
+
+        db.delete_assets(cast.coat)
+        r = _job(client, **body)
+        assert r.status_code == 409, r.text
+        assert r.json()["field"] == "inputs.references.outfit"
+
+        r = _job(client, kind="image_edit", params={"prompt": "x"},
+                 inputs={"images": [base], "references": {"identity": [cast.faces[2]]}})
+        assert r.status_code == 404 and r.json()["field"] == "inputs.references.identity[0]"
+    finally:
+        db.restore_assets([*cast.faces, *cast.coat])
+
+
 def test_a_composed_prompt_longer_than_the_remote_worker_takes_is_refused(
         client, enqueued, cast):
     limit = op_registry.executor("image_edit").prompt_chars
