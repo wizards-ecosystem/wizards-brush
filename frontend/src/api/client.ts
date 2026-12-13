@@ -251,8 +251,8 @@ export const api = {
   asset: (id: number) => get(`/api/assets/${id}`).then((r) => j<Asset>(r)),
   deleteAsset: (id: number) => del(`/api/assets/${id}`).then((r) => j<OkResponse>(r)),
   // Deletes are soft: these move rows to the trash, purge is what unlinks files.
-  trash: (limit = 120, offset = 0) =>
-    get(`/api/assets/trash?limit=${limit}&offset=${offset}`).then((r) => j<AssetPage>(r)),
+  trash: (query: { limit?: number; cursor?: string } = {}) =>
+    get(`/api/assets/trash?${buildQuery(query)}`).then((r) => j<AssetPage>(r)),
   restoreAssets: (ids: number[]) =>
     postJson("/api/assets/restore", { ids }).then((r) => j<OkResponse & { restored: number }>(r)),
   purgeTrash: (ids: number[] = []) =>

@@ -727,10 +727,10 @@ export function VariantStageEditor({
       {pickingReference && (
         <GalleryPicker
           title="Choose a reference image"
-          filter={(asset) => asset.generator !== "mask" && !stage.references.includes(asset.id)}
           onClose={() => setPickingReference(false)}
           onPick={(asset) => {
             setPickingReference(false);
+            if (stage.references.includes(asset.id)) return;
             onChange({ ...stage, references: [...stage.references, asset.id].slice(0, referenceSlots) });
           }}
         />

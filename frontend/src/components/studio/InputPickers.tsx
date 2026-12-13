@@ -113,7 +113,7 @@ function AddImage({
       {picking && (
         <GalleryPicker
           title={mask ? "Choose a mask" : "Choose an image"}
-          filter={(a) => (mask ? a.generator === "mask" : a.generator !== "mask")}
+          masks={mask}
           onClose={() => setPicking(false)}
           onPick={(asset) => {
             onAdd(asset.id);

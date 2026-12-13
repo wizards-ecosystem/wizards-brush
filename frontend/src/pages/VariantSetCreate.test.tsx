@@ -35,6 +35,7 @@ vi.mock("../api/client", () => ({
     waitJob: mocks.waitJob,
     variantSet: mocks.variantSet,
     asset: mocks.asset,
+    assets: () => Promise.resolve({ items: [source], total: 1, limit: 60, offset: 0, next_cursor: null }),
   },
 }));
 

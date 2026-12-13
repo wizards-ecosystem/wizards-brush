@@ -8,23 +8,32 @@ function AssetCardImpl({
   selectable,
   selected,
   onToggleSelect,
+  tabIndex,
+  position,
 }: {
   asset: Asset;
   onClick?: (asset: Asset) => void;
   selectable?: boolean;
   selected?: boolean;
   onToggleSelect?: (asset: Asset) => void;
+  /** Roving focus: a windowed grid leaves one tile in the tab order. */
+  tabIndex?: number;
+  /** Place in a feed of unknown or partly loaded length (-1 = unknown). */
+  position?: { index: number; size: number };
 }) {
   const description = asset.meta?.prompt || asset.generator || asset.filename;
   return (
     <article
       className={`media-tile group aspect-square transition-transform duration-150 ${selected ? "media-tile-selected" : "hover:-translate-y-0.5"}`}
       style={{ contentVisibility: "auto", containIntrinsicSize: "180px 180px" }}
+      aria-posinset={position ? position.index + 1 : undefined}
+      aria-setsize={position?.size}
     >
       <img src={asset.thumb_url || asset.url} alt="" className="h-full w-full object-cover" loading="lazy" />
       <button
         className="absolute inset-0 z-[1] text-left"
         onClick={() => onClick?.(asset)}
+        tabIndex={tabIndex}
         aria-label={`Open ${asset.kind}: ${description}`}
         title={description}
       />
@@ -88,6 +97,7 @@ function AssetCardImpl({
           }}
           aria-label={selected ? "Deselect asset" : "Select asset"}
           aria-pressed={selected}
+          tabIndex={tabIndex}
         >
           <Icon name="check" size={14} />
         </button>

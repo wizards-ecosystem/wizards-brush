@@ -838,7 +838,6 @@ export function VariantSetCreate() {
       {picking && (
         <GalleryPicker
           title="Choose a source image"
-          filter={(asset: Asset) => asset.generator !== "mask"}
           onClose={() => setPicking(false)}
           onPick={(asset) => {
             setPicking(false);

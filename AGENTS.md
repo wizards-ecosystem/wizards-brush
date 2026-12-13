@@ -203,6 +203,23 @@
   output, backend, handler, `composite` if it keeps source pixels) + frontend
   `LOCAL_TOOL_KINDS` if local.
   `matte` (BiRefNet-lite) writes `matte:cutout` or a `mask` asset
+- `backend/app/asset_paging.py` - the gallery sort orders and their keyset cursor.
+  Every order ends in `id DESC`; a cursor is the opaque (sort, raw stored sort value,
+  id) of the last row, so it survives inserts and trashing where OFFSET repeats or
+  skips. The value is compared as SQLite stores it, never re-serialised from Python.
+  The page query spells "not trashed" as `+asset.deleted_at IS NULL` so the planner
+  walks the sort column's index instead of sorting the library per page.
+  `db.page_assets` is the query; `total` is counted only on a first page
+- `frontend/src/lib/assetFeed.ts` + `components/AssetBrowser.tsx` - **the one asset
+  grid**. `useAssetFeed(query)` pages by cursor, drops responses for a stale query or
+  cursor, and on `assetRevision` rereads the head into `pending` (shown at once when
+  the reader is at the top, else offered as "Show N new") instead of resetting.
+  `AssetBrowser` windows square tiles (only rows near the viewport are mounted), loads
+  the next page near the end, keeps one roving tab stop, and has none/single/multiple
+  selection. The Gallery, Trash, Tools and every `GalleryPicker` use it; pickers search
+  the whole library server-side (`masks` maps to `generator`/`exclude_generator`).
+  The store's 300-newest `assets` snapshot is only for the dashboard, the queue,
+  session results and id lookups - never a picker
 - `frontend/src/lib/generators.ts` - GEN_TO_SPEC / laneOf / HIDE_KEYS shared maps; `lib/jobEvents.ts` - pure WS reducer (previews kept OUT of the jobs map)
 
 ## Licence boundary

@@ -298,9 +298,12 @@ export interface HumanGradeInput {
 
 export interface AssetPage {
   items: Asset[];
-  total: number;
+  /** Counted only for a page requested without a cursor. */
+  total: number | null;
   limit: number;
   offset: number;
+  /** Pass back as `cursor` for the next page; null on the last one. */
+  next_cursor?: string | null;
   /** Present when the page was ranked by meaning rather than keyword. */
   ranked_by?: "meaning";
 }
@@ -407,6 +410,8 @@ export interface AssetQuery {
   since_days?: number;
   sort?: string;
   collection_id?: number;
+  cursor?: string;
+  exclude_generator?: string;
 }
 
 export interface OkResponse {

@@ -28,6 +28,15 @@ contributors know which user-facing changes need release notes.
 
 ### Changed
 
+- The gallery scrolls through the whole library instead of loading 60 at a
+  time behind a button, keeps its place when new work arrives (offering
+  "Show N new" if you have scrolled away), and stays fast at tens of
+  thousands of assets. Every image picker, the Trash and Tools use the same
+  grid, so any image in the library can be searched for and chosen as a
+  reference, not only the 300 newest.
+- `GET /api/assets` and `GET /api/assets/trash` return `next_cursor`; send it
+  back as `cursor` for the next page. `offset` still works. `total` is counted
+  only on a page requested without a cursor.
 - FastAPI 0.159.1, filelock 4.2.4, setuptools 84.2.1 (the torch override is
   smoke-tested again), zustand 5.0.16, Vite 8.3.5 and the frontend tooling
   group. The Remote GPU worker's lock follows the app's.

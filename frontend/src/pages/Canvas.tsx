@@ -507,7 +507,7 @@ function Editor({ project, onSaved }: { project: CanvasRead; onSaved: (read: Can
       {picking && (
         <GalleryPicker
           title={picking === "mask" ? "Choose a mask the size of this layer's image" : "Add a layer"}
-          filter={(a) => (picking === "mask" ? a.generator === "mask" : a.generator !== "mask")}
+          masks={picking === "mask"}
           onClose={() => setPicking(null)}
           onPick={(asset) => {
             if (picking === "mask" && layer) {

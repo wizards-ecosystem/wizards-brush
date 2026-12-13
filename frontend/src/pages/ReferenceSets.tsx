@@ -294,16 +294,13 @@ function Editor({
       {picking && (
         <GalleryPicker
           title={picking.mask !== undefined ? "Choose a mask" : "Choose a reference image"}
-          filter={(a) =>
-            a.kind === "image" &&
-            (picking.mask !== undefined ? a.generator === "mask" : a.generator !== "mask")
-          }
+          masks={picking.mask !== undefined}
           onClose={() => setPicking(null)}
-          onPick={(asset) => {
+          onPick={async (asset) => {
             const role = definition.roles[picking.role];
             if (picking.mask !== undefined) {
               const target = role.entries[picking.mask];
-              const source = useStore.getState().assets.find((a) => a.id === target.asset_id);
+              const source = await api.asset(target.asset_id).catch(() => null);
               if (source && (source.width !== asset.width || source.height !== asset.height)) {
                 toast("A mask must be the same size as its image", "error");
                 return;
