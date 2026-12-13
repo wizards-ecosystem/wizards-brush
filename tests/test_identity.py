@@ -225,7 +225,7 @@ def test_report_script_reads_lists_and_keeps_reports_out_of_the_repo(tmp_path, c
     listing = tmp_path / "refs.txt"
     listing.write_text("# references\na.png\n\n/abs/b.jpg\n")
     assert identity_report.expand([str(listing), str(tmp_path / "c.webp")]) == [
-        tmp_path / "a.png", Path("/abs/b.jpg"), tmp_path / "c.webp"]
+        tmp_path / "a.png", Path("/abs/b.jpg").resolve(), tmp_path / "c.webp"]
     inside = identity_report.ROOT / "identity-report.json"
     with pytest.raises(SystemExit):
         identity_report.main(["--references", str(listing), "--out", str(inside)])
