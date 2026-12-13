@@ -672,8 +672,8 @@ not just for one response:
 - `GET /api/artifacts/{id}/file`: the bytes (authenticated like every `/api` route; `X-Content-SHA256` header)
 - `DELETE /api/artifacts/{id}`: remove it. The assets it was made from are untouched.
 
-MCP: `preview_sprite_export`, `create_sprite_export`, `get_artifact`, and
-`fetch_artifact` (the bytes as an embedded resource, up to 16 MB).
+MCP: the `export` tool, actions `sprites_preview`, `sprites`, `artifact` and
+`fetch` (the bytes as an embedded resource, up to 16 MB).
 
 ## Recipes
 

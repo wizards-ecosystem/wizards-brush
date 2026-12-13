@@ -232,6 +232,17 @@
   and agents require), with `/docs` and `/redoc` over it. FastAPI's own routes are disabled
   (`openapi_url=None`); the router is included **before** the SPA catch-all. Never serve
   library data or anything from `output/` here - it answers without the token
+- `backend/app/agent/` - the agent surface (guide: `docs/agents.md`). `core.py` is the
+  one adapter: arguments are checked by the routes' own pydantic models and passed to the
+  services the routes call (`sessions`, `reruns`, `gallery`, `evaluations`, `corrections`,
+  `recipes`, `variant_sets/requests`, ...), never to router functions - when only a route
+  holds the logic, extract a service first. `mcp_server.py` registers **16 tools** and one
+  resource (`brush://assets/{id}`); a test holds the `tools/list` payload under a ceiling
+  and the `docs/agents.md` table to the registered names, so a new tool is a deliberate
+  cost - prefer an `action` on an existing one when the arguments are shared. Every refusal,
+  including the SDK's own argument errors, is the API's problem object as structured
+  content. No tool rents hardware, changes routing, secrets or exposure, or returns an
+  embedding or an absolute path. The OpenAI image routes reuse `core` for image inputs
 - `backend/app/recipes.py` + `routers/recipes.py` - a saved generation recipe
   (table `recipe`, migration `0010_recipes`, `defaulted_json` in `0011`): frozen
   kind settings plus the exposed fields as one JSON Schema. Values left at the

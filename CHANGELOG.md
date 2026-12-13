@@ -76,6 +76,36 @@ contributors know which user-facing changes need release notes.
 - FastAPI 0.159.1, filelock 4.2.4, setuptools 84.2.1 (the torch override is
   smoke-tested again), zustand 5.0.16, Vite 8.3.5 and the frontend tooling
   group. The Remote GPU worker's lock follows the app's.
+- The MCP server has 16 tools instead of 53, and its `tools/list` answer is
+  about a quarter of the size (11.5k characters instead of 47k). `capabilities`
+  is the one discovery call, `turn` sends a session turn compiled from an intent
+  (a saved character and outfit, then "six more, same character and outfit",
+  is two calls), and `run` and `job` cover direct jobs. New tools cover what MCP
+  could not do before: `annotate_assets` (rating, tags, collections, trash),
+  `evaluate` (evaluations and corrections), `references` `identity` and `score`,
+  and `session`. Results are compact unless `full: true`, and every refusal,
+  including an argument of the wrong type, is a problem object in the
+  structured content. Old names were removed without aliases:
+
+  | Old tool | Use instead |
+  | --- | --- |
+  | `list_kinds`, `describe_kind`, `list_targets`, `list_processors` | `capabilities` |
+  | `generate`, `edit` | `turn`, or `run` |
+  | `get_job`, `wait_job`, `cancel_job`, `replay_job`, `get_plan` | `job` |
+  | `search_library` | `search_assets` |
+  | `import_mask` | `import_asset` with `role: "mask"` |
+  | `list_recipes`, `get_recipe`, `save_recipe` | `recipes` |
+  | `run_recipe`, `resolve_preset`, `run_preset` | `run` |
+  | `list_presets`, `get_preset`, `preset_revisions`, `save_preset`, `update_preset`, `clone_preset`, `archive_preset` | `presets` |
+  | `list_reference_sets`, `get_reference_set`, `save_reference_set`, `update_reference_set`, `archive_reference_set` | `references` |
+  | `preview_variant_set`, `create_variant_set`, `wait_variant_set`, `cancel_variant_set`, `retry_variant_set`, `rerun_variant_item` | `variant_set` |
+  | `preview_sprite_export`, `create_sprite_export`, `get_artifact`, `fetch_artifact` | `export` |
+  | `list_canvases`, `get_canvas`, `create_canvas`, `save_canvas`, `flatten_canvas`, `add_canvas_layer` | `canvas` |
+  | `list_resources`, `get_resource`, `rescan_resources`, `prepare_resource_on_remote`, `resource_preparation_status` | HTTP only (`/api/resources`) |
+
+  The resources `brush://kinds[/{kind}]`, `brush://jobs/{id}` and
+  `brush://recipes[/{key}]` are gone; `brush://assets/{id}` stays. See
+  [the agents guide](docs/agents.md).
 
 ## [0.2.1] - 2026-10-25
 
