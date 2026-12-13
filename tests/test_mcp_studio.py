@@ -685,10 +685,14 @@ def test_every_list_is_bounded_and_names_its_next_page(client, enqueued, local_r
         assert len(rows(first, key)) == 1 and first["next_offset"] == 1, name
         second = _ok(name, {**args, "body": {"limit": 1, "offset": 1}})
         assert rows(second, key) != rows(first, key), name
-        whole = _ok(name, args)
-        assert len(rows(whole, key)) <= 200, name
-        last = _ok(name, {**args, "body": {"offset": len(rows(whole, key))}})
-        assert rows(last, key) == [] and last["next_offset"] is None, name
+        offset: int | None = 0
+        while offset is not None:
+            page = _ok(name, {**args, "body": {"limit": 200, "offset": offset}})
+            assert len(rows(page, key)) <= 200, name
+            assert page["next_offset"] in (None, offset + 200), name
+            offset = page["next_offset"]
+        past = _ok(name, {**args, "body": {"offset": 10**6}})
+        assert rows(past, key) == [] and past["next_offset"] is None, name
         assert _problem(_call(name, {**args, "body": {"limit": 201}}))["field"] == "body.limit"
     page = _ok("search_assets", {"limit": 1})
     assert len(page["items"]) == 1 and page["next_cursor"]
