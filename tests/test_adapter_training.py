@@ -584,9 +584,9 @@ def test_a_canceled_run_resumes_where_it_stopped_and_attaches(client, faces, fak
     assert adapters.for_profile(set_id, "flux2", before["revision"]) == []
 
     from backend.app import loras
-    listed = [e["path"] for e in loras.list_loras()]
-    assert usable[0]["path"] in listed
-    assert not any(p.startswith(".training") for p in listed)
+    listed = [Path(e["path"]) for e in loras.list_loras()]
+    assert Path(usable[0]["path"]) in listed
+    assert not any(p.parts[0] == ".training" for p in listed)
 
     view = client.get(f"/api/training-runs/{row.id}").json()
     assert view["status"] == "done" and view["evaluation"]["label"] == "automated estimate"
