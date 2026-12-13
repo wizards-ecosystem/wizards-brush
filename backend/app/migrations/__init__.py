@@ -55,6 +55,7 @@ from . import (
     m0019_canvas_projects,
     m0020_sessions,
     m0021_profile_kinds,
+    m0022_evaluations,
 )
 
 logger = log.get("migrate")
@@ -84,6 +85,7 @@ MIGRATIONS: list[tuple[str, Migration]] = [
     ("0019_canvas_projects", m0019_canvas_projects.run),
     ("0020_sessions", m0020_sessions.run),
     ("0021_profile_kinds", m0021_profile_kinds.run),
+    ("0022_evaluations", m0022_evaluations.run),
 ]
 
 

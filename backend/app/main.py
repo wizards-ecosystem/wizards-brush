@@ -33,6 +33,7 @@ from .routers import (
     assets,
     canvas,
     collections,
+    evaluations,
     grid,
     images,
     job_api,
@@ -422,7 +423,8 @@ app.add_middleware(BrowserSecurityMiddleware, settings=settings)
 # job_api precedes jobs: GET /jobs/kinds must match before GET /jobs/{job_id}.
 for r in (system.router, settings_router.router, remote_gpu_router.router,
           images.router, videos.router,
-          tools.router, job_api.router, jobs.router, assets.router, library.router,
+          tools.router, job_api.router, jobs.router, assets.router, evaluations.router,
+          library.router,
           wildcards.router, loras.router, collections.router, grid.router,
           variant_sets.router, recipes.router, studio.router, resources.router,
           resource_imports.router, targets.router, reference_sets.router,

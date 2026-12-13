@@ -47,6 +47,10 @@ os.environ["REMOTE_GPU_BASE_URL"] = ""  # env beats .env — keep tests off any 
 # a heavy import on a background thread, so it lands in sys.modules at a
 # nondeterministic point and trips the guard below from an unrelated test.
 os.environ["ENRICH_CAPTIONS"] = "false"
+# The post-save evaluation pass runs YuNet through OpenCV on the same background
+# thread, with the same consequence for the guard. Tests that exercise the pass
+# turn it on and inject face detections.
+os.environ["EVALUATE_OUTPUTS"] = "false"
 # Set empty rather than removed: a variable that is absent lets pydantic fall
 # back to the developer's own .env, so a token set there turned every API test
 # into a 401. An empty value beats .env, like REMOTE_GPU_BASE_URL above.

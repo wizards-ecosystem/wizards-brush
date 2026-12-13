@@ -22,6 +22,8 @@ from .models import (
     AssetKind,
     Collection,
     CollectionItem,
+    Correction,
+    Evaluation,
     ExecutionPlan,
     FaceEmbedding,
     Job,
@@ -498,6 +500,8 @@ def clear_all() -> dict:
         # library through the ORM one object at a time.
         s.execute(sa_delete(Asset))
         s.execute(sa_delete(FaceEmbedding))
+        s.execute(sa_delete(Evaluation))
+        s.execute(sa_delete(Correction))
         s.execute(sa_delete(Job))
         # Variant Sets are execution records of the jobs just wiped; recipes are
         # definitions the user wrote, and survive like presets do. Saved
@@ -604,8 +608,11 @@ def purge_deleted(ids: list[int] | None = None, older_than_days: int | None = No
             _unlink_asset_files(a)
             s.delete(a)
         if rows:
+            gone = [a.id for a in rows]
             s.execute(sa_delete(FaceEmbedding).where(
-                FaceEmbedding.asset_id.in_([a.id for a in rows])))  # type: ignore[attr-defined]
+                FaceEmbedding.asset_id.in_(gone)))  # type: ignore[attr-defined]
+            s.execute(sa_delete(Evaluation).where(col(Evaluation.asset_id).in_(gone)))
+            s.execute(sa_delete(Correction).where(col(Correction.root_asset_id).in_(gone)))
         s.commit()
         return len(rows)
 
@@ -1172,6 +1179,51 @@ def duplicate_counts(asset_ids: list[int]) -> dict[int, int]:
             .group_by(Asset.content_id)  # type: ignore[arg-type]
         ).all())
         return {aid: int(counts.get(cid) or 1) for aid, cid in wanted.items()}
+
+
+_STATUS_RANK = {"pass": 0, "unavailable": 1, "warn": 2, "fail": 3}
+
+
+def evaluation_summaries(asset_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """asset_id -> {counts: {status: n}, worst} over each check's latest row.
+
+    One query for a whole page, like `duplicate_counts`. Unevaluated assets
+    are absent.
+    """
+    if not asset_ids:
+        return {}
+    with session() as s:
+        latest = (select(func.max(Evaluation.id))
+                  .where(col(Evaluation.asset_id).in_(asset_ids))
+                  .group_by(col(Evaluation.asset_id), col(Evaluation.check)))
+        rows = s.exec(
+            select(Evaluation.asset_id, Evaluation.status, func.count())
+            .where(col(Evaluation.id).in_(latest))
+            .group_by(col(Evaluation.asset_id), col(Evaluation.status))
+        ).all()
+    out: dict[int, dict[str, Any]] = {}
+    for asset_id, status, n in rows:
+        entry = out.setdefault(int(asset_id), {"counts": {}, "worst": "pass"})
+        entry["counts"][status] = int(n)
+        if _STATUS_RANK.get(status, 0) > _STATUS_RANK.get(entry["worst"], 0):
+            entry["worst"] = status
+    return out
+
+
+def sibling_assets(job_id: int | None, *, limit: int = 64) -> list[Asset]:
+    """Live image outputs of `job_id` and of the other jobs in its group, newest first."""
+    if job_id is None:
+        return []
+    with session() as s:
+        job = s.get(Job, job_id)
+        if job is None:
+            return []
+        jobs = (select(Job.id).where(Job.group_id == job.group_id) if job.group_id
+                else select(Job.id).where(Job.id == job_id))
+        return list(s.exec(
+            select(Asset).where(col(Asset.job_id).in_(jobs), Asset.kind == AssetKind.image.value,
+                                col(Asset.deleted_at).is_(None))
+            .order_by(col(Asset.id).desc()).limit(limit)))
 
 
 def path_is_shared(asset_id: int) -> bool:

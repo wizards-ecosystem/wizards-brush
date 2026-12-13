@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from .. import db, log, validators
+from .. import db, evaluations, log, validators
 from ..models import Job, JobStatus, VariantItem, VariantSet
 from ..prompt_engine import MAX_PROMPT_CHARS
 from ..utils.seeds import resolve_seed
@@ -455,12 +455,17 @@ def _judge(recipe: RecipeSpec, item: VariantItem,
     stage = recipe.stages[item.stage]
     verdict, results = validators.run(
         asset.path, stage.validation, meta=asset.meta, asset_id=asset.id,
-        source_asset_ids=tuple(item.source_asset_ids))
+        source_asset_ids=tuple(item.source_asset_ids), params=item.params, job_id=item.job_id)
     finishing = _finishing_result(stage, asset.meta)
     if finishing is not None:
         results = validators.apply_policy([*results, finishing], stage.validation)
         verdict = validators.verdict(results)
     rows = [r.as_dict() for r in results]
+    if asset.id is not None:
+        try:
+            evaluations.record(int(asset.id), item.job_id, results, source="variant_set")
+        except Exception:
+            logger.warning("could not record evaluations of asset %s", asset.id, exc_info=True)
     if verdict == "failed":
         failed = next(r for r in results if r.status == "fail")
         return INVALID, failed.message, verdict, rows

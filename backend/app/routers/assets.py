@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from .. import db, scoring
 from ..asset_paging import InvalidCursor
 from ..config import settings
-from ..models import AssetKind, AssetRead
+from ..models import Asset, AssetKind, AssetRead
 from .common import error_responses
 
 router = APIRouter(tags=["assets"])
@@ -74,8 +74,7 @@ async def list_assets(
             rows = db.get_assets(page)
             by_id = {a.id: a for a in rows}
             ordered = [by_id[i] for i in page if i in by_id]
-            counts = db.duplicate_counts([a.id for a in ordered if a.id])
-            return {"items": [AssetRead.of(a, counts.get(a.id or -1, 1)) for a in ordered],
+            return {"items": _views(ordered),
                     "total": len(ranked), "limit": limit, "offset": offset,
                     "next_cursor": None, "ranked_by": "meaning"}
     try:
@@ -87,10 +86,18 @@ async def list_assets(
         )
     except InvalidCursor as error:
         raise HTTPException(status_code=400, detail=str(error)) from None
-    counts = db.duplicate_counts([a.id for a in found.rows if a.id])
-    return {"items": [AssetRead.of(a, counts.get(a.id or -1, 1)) for a in found.rows],
+    return {"items": _views(found.rows),
             "total": found.total, "limit": limit, "offset": offset,
             "next_cursor": found.next_cursor}
+
+
+def _views(rows: list[Asset]) -> list[AssetRead]:
+    """A page of assets with their copy counts and evaluation summaries: one
+    query each for the whole page, never one per tile."""
+    ids = [a.id for a in rows if a.id]
+    counts = db.duplicate_counts(ids)
+    summaries = db.evaluation_summaries(ids)
+    return [AssetRead.of(a, counts.get(a.id or -1, 1), summaries.get(a.id or -1)) for a in rows]
 
 
 def _semantic_ids(q: str, kind: str | None) -> list[int] | None:
@@ -158,7 +165,7 @@ async def get_asset(asset_id: int) -> AssetRead:
     a = db.get_asset(asset_id)
     if not a:
         raise HTTPException(status_code=404, detail="asset not found")
-    return AssetRead.of(a)
+    return AssetRead.of(a, evaluation=db.evaluation_summaries([asset_id]).get(asset_id))
 
 
 @router.get("/assets/{asset_id}/file", response_class=FileResponse,

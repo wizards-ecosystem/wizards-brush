@@ -669,6 +669,70 @@ class FaceEmbedding(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_now)
 
 
+def _region(raw: str | None) -> list[int] | None:
+    found = _json_or(raw, [])
+    return [int(v) for v in found] if len(found) == 4 else None
+
+
+class Evaluation(SQLModel, table=True):
+    """One run of one check on one asset (0022). Appended, never updated.
+
+    `measured_by` names the method and its version; readers take the latest row
+    per method, so numbers from a changed method never mix with old ones. Kept
+    while the asset is in the trash, removed when it is purged, and never
+    exported or written into a file.
+    """
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    id: int | None = Field(default=None, primary_key=True)
+    asset_id: int = Field(index=True)
+    job_id: int | None = None
+    check: str
+    tier: str = "objective"                             # objective | estimate
+    status: str                                         # pass | warn | fail | unavailable
+    score: float | None = None
+    threshold: float | None = None
+    region_json: str | None = None                      # [x, y, width, height] in pixels
+    details_json: str = "{}"
+    measured_by: str = ""
+    created_at: datetime = Field(default_factory=_now)
+
+    @property
+    def details(self) -> dict[str, Any]:
+        return _json_or(self.details_json, {})
+
+    @property
+    def region(self) -> list[int] | None:
+        return _region(self.region_json)
+
+
+class Correction(SQLModel, table=True):
+    """One fix attempt run from a finding (0022).
+
+    `root_asset_id` is the asset the finding was first made on; the attempt
+    limit counts against it, so fixing a fix does not reset the count.
+    """
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    id: int | None = Field(default=None, primary_key=True)
+    root_asset_id: int = Field(index=True)
+    asset_id: int
+    finding: str
+    check: str
+    issue: str
+    region_json: str | None = None
+    tool: str
+    job_id: int | None = Field(default=None, index=True)
+    output_asset_id: int | None = None
+    outcome: str = "pending"                            # pending | confirmed | not_confirmed | failed
+    created_at: datetime = Field(default_factory=_now)
+    updated_at: datetime = Field(default_factory=_now)
+
+    @property
+    def region(self) -> list[int] | None:
+        return _region(self.region_json)
+
+
 class ReferenceSetRevision(SQLModel, table=True):
     """One immutable revision of a reference set (0017)."""
     __table_args__ = {"sqlite_autoincrement": True}
@@ -971,9 +1035,13 @@ class AssetRead(BaseModel):
     # Who submitted the job that produced this file. Empty for imports and for
     # files saved before client tagging.
     client: str = ""
+    # {counts: {status: n}, worst} over the latest row per check, or None when
+    # unevaluated. Supplied per page by db.evaluation_summaries, like `copies`.
+    evaluation: dict[str, Any] | None = None
 
     @classmethod
-    def of(cls, a: Asset, copies: int = 1) -> AssetRead:
+    def of(cls, a: Asset, copies: int = 1,
+           evaluation: dict[str, Any] | None = None) -> AssetRead:
         sub = "videos" if a.kind == AssetKind.video.value else "images"
         return cls(
             id=a.id, kind=a.kind, filename=a.filename,
@@ -985,7 +1053,7 @@ class AssetRead(BaseModel):
             caption=a.caption or "", deleted_at=a.deleted_at,
             used_count=int(a.used_count or 0), last_used_at=a.last_used_at,
             copies=copies, is_missing=bool(a.is_missing),
-            client=str(a.meta.get("client") or ""),
+            client=str(a.meta.get("client") or ""), evaluation=evaluation,
         )
 
 

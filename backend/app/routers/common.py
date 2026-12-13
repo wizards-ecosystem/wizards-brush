@@ -752,6 +752,8 @@ def persist_image(img: Image.Image, *, job_id: int, generator: str, meta: dict, 
                          mime_type="image/png")
     assert asset.id is not None
     _enrich(asset.id)
+    if generator != "mask":
+        _evaluate(asset.id)
     _announce_asset(asset.id, job_id, "image")
     return asset.id
 
@@ -794,6 +796,16 @@ def _enrich(asset_id: int) -> None:
         enrichment.enqueue(asset_id)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _evaluate(asset_id: int) -> None:
+    """Queue the default evaluation pass; must never block or fail a save."""
+    try:
+        from .. import enrichment
+
+        enrichment.enqueue_evaluation(asset_id)
+    except Exception:
+        logger.debug("could not queue evaluation of asset %s", asset_id, exc_info=True)
 
 
 def persist_video(data: bytes, *, job_id: int, generator: str, meta: dict, tag: str,

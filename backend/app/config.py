@@ -176,6 +176,9 @@ class Settings(BaseSettings):
 
     # Gallery enrichment (async worker; see enrichment.py).
     enrich_captions: bool = Field(default=True, alias="ENRICH_CAPTIONS")
+    # Default technical checks on every new generated image, on the enrichment
+    # worker (CPU, never under GPU_LOCK). See evaluations.py.
+    evaluate_outputs: bool = Field(default=True, alias="EVALUATE_OUTPUTS")
 
     # Variant Sets: the most generations one set may expand to, across every
     # stage. Checked before anything is created and never applied by silently
