@@ -131,6 +131,19 @@
   image and goes to `warnings`, never to `post`), and Pillow-only output checks. A Variant
   Set stage has its own `finishing` list, so `finish_steps` is in `SET_CONTROLLED`. Background removal is BiRefNet-lite ONNX (MIT, pinned + SHA-256, in NOTICE);
   BRIA RMBG weights are non-commercial and must not be used
+- `backend/app/evaluations.py` + `backend/app/corrections.py` + `validators/technical.py` -
+  one table of evaluation rows (`evaluation`, migration `0022`), appended per check run and
+  read as the latest per `measured_by`, so a changed method never mixes with old numbers.
+  **There is one check framework**: a check registers with `tier` (`objective` |
+  `estimate`), `measures` and a versioned `method`; `default=True` checks (faces,
+  sharpness, exposure, near_duplicate, identity) run in the post-save pass on the
+  **enrichment worker** (`EVALUATE_OUTPUTS`, CPU, never under `GPU_LOCK`) and in a spec run
+  only when the spec names them, so a Variant Set verdict never shifts when one is added.
+  Variant Set `_judge` records its results too. Corrections are proposals run on request
+  (`FIXES` maps objective findings to an existing tool), at most `MAX_ATTEMPTS` per finding
+  counted from the root asset, confirmed by the same check on the output. Hands, anatomy,
+  skin texture and text are `NOT_ASSESSED` and say so; never add a learned score as
+  pass/fail. conftest turns the pass off; tests inject `identity.detect`
 - `backend/app/spritesheet.py` + `variant_sets/sprites.py` + `backend/app/artifacts.py` -
   grid sheets and shelf-packed atlases from a set's final stage (Pillow only, never under
   `GPU_LOCK`), validated by cutting every frame back out of the **written** PNG, then

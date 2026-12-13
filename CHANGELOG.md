@@ -8,6 +8,21 @@ contributors know which user-facing changes need release notes.
 
 ### Added
 
+- Evaluations. Every new generated image is measured on the CPU after it is
+  saved: faces (count, size, cropped heads), sharpness (Laplacian variance over
+  the image and each face), clipped exposure, and near duplicates among the
+  outputs of the same job or group. With an `identity_ref` in the job's params,
+  face identity is scored as an estimate. Results are stored per check and
+  method, read with `GET /api/assets/{id}/evaluations`, run again with `POST`,
+  and summarised on every gallery asset. Hands, anatomy, skin texture and text
+  legibility are not assessed, and every response says so. Variant Set
+  validation results are recorded there too. `EVALUATE_OUTPUTS=false` turns
+  the pass off.
+- Bounded corrections. `GET /api/assets/{id}/corrections` proposes a fix only
+  for an objective finding an existing tool addresses (a soft face, with the
+  detail tool); `POST` runs it as an ordinary job, and the same check confirms
+  or does not confirm the result on the new asset. At most two attempts run
+  per finding per source asset.
 - `scripts/identity_report.py` and `backend/app/identity_eval.py`: face
   detection results, a reference set's internal agreement and outliers, each
   candidate's similarity to the set and to its nearest reference (to tell a

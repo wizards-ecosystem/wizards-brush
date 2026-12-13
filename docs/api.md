@@ -33,6 +33,7 @@ The test suite runs it against the real app, so it stays correct.
 - [Sprite sheets and atlases](#sprite-sheets-and-atlases)
 - [Canvas](#canvas)
 - [Sessions](#sessions)
+- [Evaluations and corrections](#evaluations-and-corrections)
 - [Finishing and validation reference](#finishing-and-validation-reference)
 - [Endpoint index](#endpoint-index)
 
@@ -1214,6 +1215,91 @@ left alone by a later update. The job records who ran it.
 `clear_all` deletes jobs, assets and variant sets. Saved generation recipes
 stay, as variant recipes and presets do.
 
+## Evaluations and corrections
+
+The app measures what it made and says what is objectively wrong. It does not
+judge taste, and it says plainly what it cannot check.
+
+**What is measured.** After a generated image is saved, a background pass on
+the CPU runs these checks (set `EVALUATE_OUTPUTS=false` to turn it off). It
+never blocks generation and never uses the GPU. Each result is tier
+`objective` and carries the number it measured.
+
+| Check | Measures | Warns when |
+| --- | --- | --- |
+| `faces` | YuNet face detections: count, each face's box and size in pixels | A face box touches the image edge (a cropped head), or a face is under 64 px across. The size is a heuristic: below it a face spans fewer than 8x8 latent cells of an SD-family autoencoder, so its detail is unreliable |
+| `sharpness` | Variance of the Laplacian of the luma, over the image (long side scaled to at most 1024 px) and over each face of 64 px or more (scaled to at most 256 px) | The variance is under 5. The scale is relative, not calibrated: on synthetic scenes a 2 px blur brings 295-508 down to 1.5-2.3, while a 1 px blur leaves 9.6-16. Flat or smooth subjects score low without being blurred |
+| `exposure` | The share of visible pixels with luma at or below 1 or at or above 254 | More than a quarter is clipped at one end. A deliberate plain black or white backdrop trips it too |
+| `near_duplicate` | A 64-bit difference hash, compared with the other outputs of the same job and of the jobs in its group | 8 or fewer bits differ. Unrelated synthetic scenes differ in 24-44 bits. The warning names the sibling asset |
+
+**What is estimated.** `identity` runs only when the job's params carry
+`identity_ref`: `{"reference_set": id, "revision": n}` compares the face with a
+character set through its profile score, and `{"asset_ids": [...]}` compares it
+with the first asset's face. It fails below the threshold and records the
+threshold and its source (`profile` or `general`, OpenCV's published SFace
+bound of 0.363). It is tier `estimate`: a learned similarity, not a
+measurement. `face_identity` from a validation spec is an estimate too.
+
+**What is not assessed.** Hands, anatomy, skin texture and text legibility.
+No licensed, validated detector for malformed hands or anatomy exists, and
+small vision-language models are near chance at it, so a clean result says
+nothing about them. Every evaluation response lists these under
+`not_assessed`.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/assets/{id}/evaluations` | Stored results grouped by check, the latest per method, plus `summary` and `not_assessed` |
+| `POST /api/assets/{id}/evaluations` | Run the checks now and return them, for an imported image or after a method change. `{"checks": ["sharpness"]}` runs only those |
+| `GET /api/assets/{id}/corrections` | Proposed fixes, findings with no fix and why, and the attempts made |
+| `POST /api/assets/{id}/corrections` | `{"finding": "..."}` runs one proposed fix |
+
+A result has `check`, `tier`, `status` (`pass`, `warn`, `fail` or
+`unavailable`, when the check could not run), `score`, `threshold`, `region`
+(`[x, y, width, height]` in image pixels when the finding is local),
+`details`, `measured_by` and `source` (`post_save`, `request`, `variant_set` or
+`correction`). `measured_by` names the method and its version, so numbers
+from a changed method are kept apart from old ones. Variant Set stages record
+their validation results here as well; the item's own verdict is unchanged.
+
+`GET /api/assets` and `GET /api/assets/{id}` carry `evaluation`:
+`{"counts": {"pass": 3, "warn": 1}, "worst": "warn"}` over the latest result of
+each check, or `null` before any check ran. The asset WebSocket event
+(`{"type": "asset", "id": ...}`) fires when a post-save pass lands.
+
+Results stay while an asset is in the trash and are deleted when it is purged.
+They are never written into exports, manifests or image metadata.
+
+**Corrections.** A fix is proposed only for an objective finding that names a
+region or a whole-image defect and that an existing tool addresses. Today
+that is a soft face (`sharpness`), fixed with the `detail` tool. The detail
+tool re-renders every detected face, not only the flagged one. Small faces,
+cropped heads, a soft whole image, clipping and duplicates are listed with the
+reason no tool fixes them. Estimates, identity and anything not assessed are
+never proposed.
+
+```bash
+curl -s "$BASE/api/assets/42/corrections"
+# → {"proposals": [{"finding": "sharpness:soft_face@100,100,200,200",
+#                   "tool": "detail", "attempts_left": 2, ...}], ...}
+curl -s -X POST "$BASE/api/assets/42/corrections" \
+  -H 'Content-Type: application/json' \
+  -d '{"finding": "sharpness:soft_face@100,100,200,200"}'
+# → {"job_id": 913, "correction": {"attempt": 1, "outcome": "pending", ...},
+#    "attempts_left": 1}
+```
+
+The fix is an ordinary `detail` job on the asset with `source_asset_id` set,
+and its output is a new asset; the original is never replaced. When the output
+is saved, the same check runs on it, and the attempt becomes `confirmed` (the
+finding is gone from that region) or `not_confirmed`. The output's result
+carries `details.correction`. An attempt whose job fails or is canceled
+becomes `failed`.
+
+At most two attempts run per finding per source asset. Fixing a fix counts
+against the asset the finding was first made on. A third request is a 409
+with `code: "correction_limit"`; `state` holds the remaining finding and the
+attempts so far.
+
 ## Finishing and validation reference
 
 Finishing processors run in order after generation. They are available to any
@@ -1248,7 +1334,10 @@ reasons.
 
 A spec may also say which checks are `required` and which are `optional`, by
 name (`file`, `format`, `dimensions`, `alpha`, `corners`, `coverage`,
-`margins`, `unmasked_match`, `face_identity`, `finishing`). A check that cannot
+`margins`, `unmasked_match`, `face_identity`, `finishing`, and the
+[evaluation checks](#evaluations-and-corrections) `faces`, `sharpness`,
+`exposure`, `near_duplicate` and `identity`, which run in a spec only when it
+names them). A check that cannot
 judge (no source image, no face found, no transparency to measure margins on)
 reports a warning with `available: false`. For a required check that warning
 becomes a failure, and a required check that did not run at all fails too: an
@@ -1275,6 +1364,7 @@ tag:
 | `tools` | Per-tool routes |
 | `images`, `videos` | The UI's multipart routes |
 | `openai` | OpenAI-compatible image generation and edits (`/api/openai/v1`) |
+| `evaluations` | Evaluations and corrections of assets |
 | `references` | Reference sets |
 | `artifacts` | Export outputs (sprite sheets, atlases) |
 | `canvas` | Canvas projects |
