@@ -404,6 +404,20 @@ describe("acting on an image", () => {
     expect(within(composer()).getByTestId("plan-line")).not.toHaveTextContent("The outfit set");
   });
 
+  it("puts a refusal about the references as a whole beside the references", async () => {
+    serve([view(1)], 1);
+    mocks.dryRunTurn.mockRejectedValue(
+      refused(400, "state.references", "The edit model takes at most 3 images and this request needs 5."),
+    );
+    renderAt("/?session=5");
+    await screen.findByRole("article", { name: /turn 1/ });
+
+    await userEvent.type(textbox(), "in the rain");
+    const alert = await within(composer()).findByText(/takes at most 3 images/, {}, { timeout: 3000 });
+    const add = within(composer()).getByRole("button", { name: "Add reference" });
+    expect(add).toHaveAttribute("aria-describedby", alert.id);
+  });
+
   it("shows the dry run's plan as one quiet line", async () => {
     serve([view(1)], 1);
     mocks.dryRunTurn.mockResolvedValue({

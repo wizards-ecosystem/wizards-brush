@@ -188,13 +188,22 @@ export function retryTurn(turn: TurnView, parentState: SessionState): TurnReques
 
 /** Where a refusal belongs: the control its `field` names. */
 export type RefusalSlot =
-  `role:${ProfileRole}` | `setting:${string}` | "target" | "count" | "keep" | "text" | "prompt" | "general";
+  | `role:${ProfileRole}`
+  | `setting:${string}`
+  | "references"
+  | "target"
+  | "count"
+  | "keep"
+  | "text"
+  | "prompt"
+  | "general";
 
 export function refusalSlot(field: string | undefined | null): RefusalSlot {
   if (!field) return "general";
   const role = /^(?:intent|state)\.references\.([a-z_]+)/.exec(field)?.[1];
   if (role)
     return (IMAGE_ROLES as readonly string[]).includes(role) ? `role:${role as ProfileRole}` : "general";
+  if (/^(?:intent|state)\.references$/.test(field)) return "references";
   const setting = /^(?:state\.)?settings\.([A-Za-z0-9_]+)/.exec(field)?.[1];
   if (setting) return `setting:${setting}`;
   if (/^intent\.target\b/.test(field)) return "target";

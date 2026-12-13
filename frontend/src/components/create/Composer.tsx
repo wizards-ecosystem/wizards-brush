@@ -222,6 +222,7 @@ export function Composer({
   const canSend = !blocked && !sending && (composer.text.trim() !== "" || composer.target != null);
   const variations = composer.target != null && composer.mode === "variations";
   const placed = new Set<RefusalSlot>([
+    "references",
     "text",
     "prompt",
     "count",
@@ -380,11 +381,13 @@ export function Composer({
           <button
             type="button"
             className="inline-flex min-h-8 items-center gap-1 rounded-control border border-dashed border-edge px-2 text-xs text-fg-muted hover:border-fg-subtle hover:text-fg"
+            aria-describedby={describe("references")}
             onClick={() => setAdding({})}
           >
             <Icon name="plus" size={13} />
             Add reference
           </button>
+          <RefusalNote id={noteId("references")} problem={problem("references")} />
           {IMAGE_ROLES.filter((role) => !bound.includes(role) && problem(`role:${role}`)).map((role) => (
             <RefusalNote key={role} id={noteId(`role:${role}`)} problem={problem(`role:${role}`)} />
           ))}

@@ -461,7 +461,17 @@ def test_api_refusals_name_the_intent_or_state_field(client, no_queue, cast):
                         "outfit": {"reference_set": outfit["id"]},
                         "pose": [faces[0]], "scene": [faces[1]]}})
     assert crowded.status_code == 400 and crowded.json()["code"] == "over_capacity"
-    assert crowded.json()["field"] == "state.references"
+    assert crowded.json()["field"] == "intent.references"
+    four = {"identity": {"reference_set": character["id"]},
+            "outfit": {"reference_set": outfit["id"]}, "pose": [faces[0]], "scene": [faces[1]]}
+    parent = _ok(_post(client, sid, text="bind them", intent={"operation": "upscale",
+                                                             "target": target},
+                       jobs=[{"kind": "upscale", "inputs": {"images": [target]}}],
+                       state={"references": four}))
+    inherited = _post(client, sid, parent_id=parent["id"], compile=True, text="x",
+                      intent={"operation": "edit", "target": target})
+    assert inherited.status_code == 400 and inherited.json()["code"] == "over_capacity"
+    assert inherited.json()["field"] == "state.references"
     mask = _post(client, sid, compile=True, text="x",
                  intent={"operation": "inpaint", "target": target, "mask": _image(size=(8, 8))})
     assert mask.status_code == 400 and mask.json()["field"] == "intent.mask"
@@ -470,7 +480,7 @@ def test_api_refusals_name_the_intent_or_state_field(client, no_queue, cast):
     assert gone.status_code == 404 and gone.json()["field"] == "intent.mask"
     other = _post(client, sid, compile=True, intent={"operation": "other"})
     assert other.status_code == 400 and other.json()["code"] == "not_compilable"
-    assert _ok(client.get(f"/api/sessions/{sid}"))["turns"] == []
+    assert [t["id"] for t in _ok(client.get(f"/api/sessions/{sid}"))["turns"]] == [parent["id"]]
 
 
 def test_the_intent_schema_route(client):

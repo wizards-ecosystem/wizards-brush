@@ -414,8 +414,9 @@ def compile(intent: Intent, state: State, context: Context, *, text: str = "",
         build.blame["inputs.images"] = "intent.target"
     if references:
         inputs["references"] = {role: _plain(value) for role, value in references.items()}
-        build.blame["inputs.references"] = ("intent.keep" if op == "variations"
-                                            else "state.references")
+        build.blame["inputs.references"] = (
+            "intent.references" if any(role in intent.references for role in references)
+            else "intent.keep" if op == "variations" else "state.references")
     if op == "inpaint":
         inputs["mask"] = intent.mask
         build.blame["inputs.mask"] = "intent.mask"
