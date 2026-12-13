@@ -100,27 +100,22 @@ def test_kinds_route_is_not_shadowed_by_job_detail(client):
     assert client.get("/api/jobs/kinds").status_code == 200
 
 
-# ---- parity with the form routes ---------------------------------------------------------------
-def _without(params, *keys):
-    return {k: v for k, v in params.items() if k not in keys}
+# ---- the builders are the ones stored jobs replay through --------------------------------------
+def test_image_edit_uses_the_gallery_asset_in_place(client, enqueued, source):
+    from backend.app.routers import images
 
-
-def test_image_edit_matches_the_upload_route(client, enqueued, source):
     settings_ = {"prompt": "Make it red", "quality": "High", "guidance": 3.5, "seed": 11}
     api = _params(_job(client, kind="image_edit", params=settings_,
                        inputs={"images": [source.id]}))
-    with open(source.path, "rb") as fh:
-        form = client.post("/api/generate/image/edit", data={"payload": json.dumps(settings_)},
-                           files={"image": ("s.png", fh.read(), "image/png")})
     assert api["image_paths"] == [source.path], "a gallery asset is used in place, not copied"
-    assert _without(api, "image_paths") == _without(_params(form), "image_paths")
+    built = images.build_params("image_edit", dict(settings_), [source.path])
+    built.pop("request_id", None)
+    assert {k: v for k, v in api.items() if k in built} == built
 
 
-def test_tool_matches_its_route(client, enqueued, source):
+def test_tool_params_come_from_its_catalogue_builder(client, enqueued, source):
     api = _params(_job(client, kind="upscale", params={"scale": 2},
                        inputs={"images": [source.id]}))
-    route = _params(client.post("/api/tools/upscale", json={"asset_id": source.id, "scale": 2}))
-    assert api == route
     assert api["scale"] == 2 and api["source_asset_id"] == source.id
 
 

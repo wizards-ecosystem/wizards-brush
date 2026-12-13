@@ -1,9 +1,8 @@
-"""API-level tests over TestClient with the queue stubbed: param sanitization,
-upload validation, jobs CRUD/rerun, assets/gallery, registry/presets payloads."""
+"""API-level tests over TestClient with the queue stubbed: the builders' sanitizing,
+jobs CRUD/rerun, assets/gallery, registry/presets payloads."""
 from __future__ import annotations
 
 import io
-import json
 import zipfile
 
 import pytest
@@ -19,49 +18,41 @@ def _png_bytes(size=(8, 8), color=(255, 0, 0)) -> bytes:
     return buf.getvalue()
 
 
-def _payload(**kw) -> dict:
-    return {"payload": json.dumps(kw)}
+def _source(name: str, size=(8, 8), color=(255, 0, 0), mode="RGB") -> int:
+    from backend.app.config import settings
+
+    path = settings.images_dir / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new(mode, size, color).save(path)
+    a = db.add_asset("image", path, width=size[0], height=size[1], generator="import")
+    assert a.id is not None
+    return a.id
 
 
-def test_generate_local_sanitizes_params(client, no_queue):
-    r = client.post("/api/generate/image/local", data=_payload(
-        prompt="x" * 3000, batch=99, quality="Custom", steps=250,
-        aspect="Custom", width=4000, height=2000, seed=5,
-    ))
-    assert r.status_code == 200
-    job = db.get_job(r.json()["job_id"])
-    p = job.params
+def _job(client, kind: str, inputs: dict | None = None, **params):
+    return client.post("/api/jobs", json={"kind": kind, "params": params, "inputs": inputs or {}})
+
+
+def _local(client, **params):
+    return _job(client, "image_local", **params)
+
+
+def test_image_builder_still_clamps_what_stored_jobs_replay():
+    """Stored jobs replay through common_params, so it keeps bounding them. New
+    requests never reach it out of range: the job API refuses them first."""
+    from backend.app.routers.images import common_params
+
+    p = common_params({"prompt": "x" * 3000, "batch": 99, "quality": "Custom", "steps": 250,
+                       "aspect": "Custom", "width": 4000, "height": 2000, "seed": 5},
+                      "image_local")
     assert len(p["prompt"]) == 2000
-    # Batch is capped by a VRAM budget now, not a flat count: this request is
-    # for a ~1280x640 image, so 99 comes down to whatever fits rather than to 8.
     assert 1 <= p["batch"] <= 8
     assert p["steps"] == 100
     assert p["width"] <= 1280 and p["height"] <= 1280
     assert abs(p["width"] / p["height"] - 2.0) < 0.15  # ~2:1 preserved
-
-
-def test_generate_preset_aspect_ignores_stale_custom_dims(client, no_queue):
-    r = client.post("/api/generate/image/local", data=_payload(
-        prompt="p", aspect="1:1", width=4000, height=1000,
-    ))
-    p = db.get_job(r.json()["job_id"]).params
-    assert p["width"] == p["height"]  # square wins over stale custom W/H
-
-
-def test_img2img_requires_valid_image(client, no_queue):
-    files = {"image": ("x.png", b"not an image", "image/png")}
-    r = client.post("/api/generate/image/img2img", data=_payload(prompt="p"), files=files)
-    assert r.status_code == 400
-    assert "not a valid image" in r.json()["detail"]
-
-    files = {"image": ("x.png", b"", "image/png")}
-    r = client.post("/api/generate/image/img2img", data=_payload(prompt="p"), files=files)
-    assert r.status_code == 400
-
-    files = {"image": ("x.png", _png_bytes(), "image/png")}
-    r = client.post("/api/generate/image/img2img", data=_payload(prompt="p"), files=files)
-    assert r.status_code == 200
-    assert db.get_job(r.json()["job_id"]).params["image_path"]
+    stale = common_params({"prompt": "p", "aspect": "1:1", "width": 4000, "height": 1000},
+                          "image_local")
+    assert stale["width"] == stale["height"]  # square wins over stale custom W/H
 
 
 def test_upload_dimensions_are_checked_before_full_decode(monkeypatch):
@@ -72,23 +63,20 @@ def test_upload_dimensions_are_checked_before_full_decode(monkeypatch):
         common.load_uploaded_image(_png_bytes((32, 8)))
 
 
-def test_input_aspect_is_resolved_from_uploaded_image(client, no_queue):
-    files = {"image": ("wide.png", _png_bytes((320, 160)), "image/png")}
-    r = client.post("/api/generate/image/img2img",
-                    data=_payload(prompt="p", aspect="Match input"), files=files)
-    assert r.status_code == 200
+def test_input_aspect_is_resolved_from_the_source_image(client, no_queue):
+    wide = _source("t_api_wide.png", (320, 160))
+    r = _job(client, "img2img", {"images": [wide]}, prompt="p", aspect="Match input")
+    assert r.status_code == 200, r.text
     params = db.get_job(r.json()["job_id"]).params
     assert params["aspect"] == "Match input"
     assert abs(params["width"] / params["height"] - 2.0) < 0.05
 
 
 def test_new_inpaint_records_non_destructive_region_defaults(client, no_queue):
-    files = {
-        "image": ("wide.png", _png_bytes((320, 160)), "image/png"),
-        "mask": ("mask.png", _png_bytes((320, 160), (255, 255, 255)), "image/png"),
-    }
-    r = client.post("/api/generate/image/inpaint", data=_payload(prompt="replace"), files=files)
-    assert r.status_code == 200
+    image = _source("t_api_inpaint.png", (320, 160))
+    mask = _source("t_api_inpaint_mask.png", (320, 160), 255, mode="L")
+    r = _job(client, "inpaint", {"images": [image], "mask": mask}, prompt="replace")
+    assert r.status_code == 200, r.text
     params = db.get_job(r.json()["job_id"]).params
     assert params["aspect"] == "Match input"
     assert params["inpaint_area"] == "masked area"
@@ -97,7 +85,7 @@ def test_new_inpaint_records_non_destructive_region_defaults(client, no_queue):
 
 
 def test_jobs_listing_detail_and_404(client, no_queue):
-    r = client.post("/api/generate/image/local", data=_payload(prompt="listed"))
+    r = _local(client, prompt="listed")
     jid = r.json()["job_id"]
     jobs = client.get("/api/jobs").json()
     assert any(j["id"] == jid for j in jobs)
@@ -106,7 +94,7 @@ def test_jobs_listing_detail_and_404(client, no_queue):
 
 
 def test_job_rerun(client, no_queue):
-    r = client.post("/api/generate/image/local", data=_payload(prompt="again", seed=42))
+    r = _local(client, prompt="again", seed=42)
     jid = r.json()["job_id"]
     db.mark_error(jid, "test failure")
     r2 = client.post(f"/api/jobs/{jid}/rerun?reseed=false")
@@ -117,7 +105,7 @@ def test_job_rerun(client, no_queue):
     assert db.get_job(jid).status == JobStatus.canceled.value
 
     # Generate more is a branch, not a replacement: retain the failure row.
-    r = client.post("/api/generate/image/local", data=_payload(prompt="again", seed=42))
+    r = _local(client, prompt="again", seed=42)
     failed_id = r.json()["job_id"]
     db.mark_error(failed_id, "test failure")
     r3 = client.post(f"/api/jobs/{failed_id}/rerun?reseed=true")
@@ -127,7 +115,7 @@ def test_job_rerun(client, no_queue):
 
 
 def test_rerun_warns_when_the_saved_model_slot_now_resolves_differently(client, no_queue):
-    r = client.post("/api/generate/image/local", data=_payload(prompt="again", seed=42))
+    r = _local(client, prompt="again", seed=42)
     jid = r.json()["job_id"]
     db.update_job(jid, model_key="org/the-original-model")
     rerun = client.post(f"/api/jobs/{jid}/rerun?reseed=false")
@@ -144,26 +132,19 @@ def test_cold_gated_model_is_rejected_before_queueing(client, no_queue, monkeypa
     monkeypatch.setattr(settings, "local_image_model_flux", "black-forest-labs/FLUX.1-dev")
     monkeypatch.setattr(settings, "hf_token", "")
     monkeypatch.setattr(local, "_cache_status", lambda _model: ("absent", None))
-    r = client.post("/api/generate/image/local", data=_payload(
-        prompt="gated", model_variant="flux",
-    ))
+    r = _local(client, prompt="gated", model_variant="flux")
     assert r.status_code == 409
     assert "HF_TOKEN" in r.json()["detail"]
 
 
-def test_video_params_snap_frames(client, no_queue):
+def test_video_builder_still_snaps_what_stored_jobs_replay():
+    from backend.app.routers.videos import build_params
+
     for requested, expected in ((50, 49), (24, 25), (999, 121)):
-        r = client.post("/api/generate/video/t2v", data=_payload(prompt="v", num_frames=requested))
-        assert db.get_job(r.json()["job_id"]).params["num_frames"] == expected
-
-
-def test_video_params_fps_and_steps(client, no_queue):
-    r = client.post("/api/generate/video/t2v", data=_payload(prompt="v", fps=99, quality="Draft"))
-    p = db.get_job(r.json()["job_id"]).params
+        assert build_params("t2v", {"prompt": "v", "num_frames": requested})["num_frames"] == expected
+    p = build_params("t2v", {"prompt": "v", "fps": 99, "quality": "Draft"})
     assert p["fps"] == 30 and p["steps"] == 25  # clamped; Draft tier for video
-
-    r = client.post("/api/generate/video/t2v", data=_payload(prompt="v", quality="Custom", steps=33))
-    assert db.get_job(r.json()["job_id"]).params["steps"] == 33
+    assert build_params("t2v", {"prompt": "v", "quality": "Custom", "steps": 33})["steps"] == 33
 
 
 def _seed_asset(name: str, **meta) -> int:
@@ -238,11 +219,12 @@ def test_models_and_presets_payloads(client):
 
 def test_retried_generation_request_returns_the_original_job(client, no_queue):
     request_id = "request_retry_1234567890"
-    body = _payload(prompt="only once", request_id=request_id)
-    first = client.post("/api/generate/image/local", data=body)
-    second = client.post("/api/generate/image/local", data=body)
+    body = {"kind": "image_local", "params": {"prompt": "only once"}, "request_id": request_id}
+    first = client.post("/api/jobs", json=body)
+    second = client.post("/api/jobs", json=body)
     assert first.status_code == second.status_code == 200
-    assert first.json() == second.json()
+    assert first.json()["job_id"] == second.json()["job_id"]
+    assert second.json()["duplicate"] is True
     job = db.job_for_request(request_id)
     assert job is not None and job.id == first.json()["job_id"]
 
@@ -280,82 +262,61 @@ def test_local_generation_refuses_a_completed_cpu_only_probe(client, monkeypatch
     from backend.app.backends import local
 
     monkeypatch.setattr(local, "_DEVICE", ("CPU only", 0.0))
-    response = client.post("/api/generate/image/local", data=_payload(prompt="hello"))
+    response = _local(client, prompt="hello")
     assert response.status_code == 503
     assert "CUDA GPU" in response.json()["detail"]
 
 
-def test_image_edit_endpoint(client, no_queue):
-    files = {"image": ("a.png", _png_bytes(), "image/png"),
-             "image_2": ("b.png", _png_bytes(color=(0, 255, 0)), "image/png")}
-    r = client.post("/api/generate/image/edit", data=_payload(prompt="merge them"), files=files)
-    assert r.status_code == 200
-    p = db.get_job(r.json()["job_id"]).params
-    assert len(p["image_paths"]) == 2
+def test_image_edit_takes_several_sources(client, no_queue):
+    first, second = _source("t_api_edit_a.png"), _source("t_api_edit_b.png", color=(0, 255, 0))
+    r = _job(client, "image_edit", {"images": [first, second]}, prompt="merge them")
+    assert r.status_code == 200, r.text
+    assert len(db.get_job(r.json()["job_id"]).params["image_paths"]) == 2
 
 
-def test_i2v_flf2v_upload(client, no_queue):
-    files = {"image": ("first.png", _png_bytes(), "image/png"),
-             "last_frame": ("last.png", _png_bytes(color=(0, 0, 255)), "image/png")}
-    r = client.post("/api/generate/video/i2v", data=_payload(prompt="pan"), files=files)
-    p = db.get_job(r.json()["job_id"]).params
-    assert p["image_path"] and p["last_image_path"]
+def test_i2v_builder_keeps_a_last_frame():
+    from backend.app.routers.videos import build_params
+
+    p = build_params("i2v", {"prompt": "pan"}, ["/first.png"], "/last.png")
+    assert p["image_path"] == "/first.png" and p["last_image_path"] == "/last.png"
 
 
-def test_video_speed_mode_coupling(client, no_queue):
-    r = client.post("/api/generate/video/t2v", data=_payload(prompt="v", speed_mode=True))
-    p = db.get_job(r.json()["job_id"]).params
+def test_video_speed_mode_coupling():
+    from backend.app.routers.videos import build_params
+
+    p = build_params("t2v", {"prompt": "v", "speed_mode": True})
     assert p["steps"] <= 8 and p["guidance"] == 1.0 and p["negative_prompt"] == ""
 
 
-def test_hunyuan_engine_relaxes_frame_rule(client, no_queue):
-    r = client.post("/api/generate/video/t2v", data=_payload(prompt="v", engine="hunyuan",
-                                                             num_frames=50))
-    p = db.get_job(r.json()["job_id"]).params
+def test_hunyuan_engine_relaxes_frame_rule():
+    from backend.app.routers.videos import build_params
+
+    p = build_params("t2v", {"prompt": "v", "engine": "hunyuan", "num_frames": 50})
     assert p["engine"] == "hunyuan" and p["num_frames"] == 50
     assert p["negative_prompt"] == ""  # Wan negative not applied to other engines
 
 
-def test_local_quality_variant_steps(client, no_queue):
-    r = client.post("/api/generate/image/local", data=_payload(prompt="q", model_variant="quality"))
-    p = db.get_job(r.json()["job_id"]).params
+def test_local_quality_variant_steps():
+    from backend.app.routers.images import common_params
+
+    p = common_params({"prompt": "q", "model_variant": "quality"}, "image_local")
     assert p["steps"] == 28 and p["guidance"] == 4.0  # local_hq Standard tier
-
-    r = client.post("/api/generate/image/local", data=_payload(prompt="q"))
-    assert db.get_job(r.json()["job_id"]).params["steps"] == 9  # turbo default
+    assert common_params({"prompt": "q"}, "image_local")["steps"] == 9  # turbo default
 
 
-def test_required_image_uploads_are_400_not_broken_jobs(client, no_queue):
-    # img2img / inpaint / i2v with a missing required file must fail at the
-    # route, not enqueue a job that can only error later.
-    assert client.post("/api/generate/image/img2img", data=_payload(prompt="p")).status_code == 400
-    files = {"image": ("x.png", _png_bytes(), "image/png")}
-    r = client.post("/api/generate/image/inpaint", data=_payload(prompt="p"), files=files)
-    assert r.status_code == 400  # mask missing
-    assert client.post("/api/generate/video/i2v", data=_payload(prompt="p")).status_code == 400
-    assert client.post("/api/generate/image/edit", data=_payload(prompt="p")).status_code == 400
+def test_unknown_engine_normalized_before_frame_clamp():
+    from backend.app.routers.videos import build_params
 
-
-def test_malformed_payload_is_400(client, no_queue):
-    r = client.post("/api/generate/image/local", data={"payload": "{not json"})
-    assert r.status_code == 400
-    r = client.post("/api/generate/image/local", data={"payload": '["a","list"]'})
-    assert r.status_code == 400
-
-
-def test_unknown_engine_normalized_before_frame_clamp(client, no_queue):
-    # engine "foo" is coerced to wan — so it must get Wan's 4k+1 clamp too.
-    r = client.post("/api/generate/video/t2v", data=_payload(prompt="v", engine="foo",
-                                                             num_frames=50))
-    p = db.get_job(r.json()["job_id"]).params
+    # engine "foo" is coerced to wan, so it must get Wan's 4k+1 clamp too.
+    p = build_params("t2v", {"prompt": "v", "engine": "foo", "num_frames": 50})
     assert p["engine"] == "wan" and p["num_frames"] == 49
 
 
-def test_non_numeric_params_fall_back(client, no_queue):
-    r = client.post("/api/generate/image/local", data=_payload(
-        prompt="p", guidance="abc", strength="zzz", batch="x", post_scale=500))
-    assert r.status_code == 200
-    p = db.get_job(r.json()["job_id"]).params
+def test_non_numeric_params_fall_back():
+    from backend.app.routers.images import common_params
+
+    p = common_params({"prompt": "p", "guidance": "abc", "strength": "zzz", "batch": "x",
+                       "post_scale": 500}, "image_local")
     # The default local variant is Z-Image-Turbo, whose documented CFG is 0.
     assert p["guidance"] == 0.0 and p["strength"] == 0.6 and p["batch"] == 1
     assert p["post_scale"] in (2, 4)
@@ -400,35 +361,71 @@ def test_colab_jobs_never_carry_loras(client, no_queue):
 
 
 # --- outpainting -----------------------------------------------------------
-def test_outpaint_route_is_registered_and_sanitizes_its_own_params(client, no_queue, tmp_path):
-    """direction and expand_pct are outpaint-specific and reach the geometry
-    directly, so a junk value must be clamped at the router, not the handler."""
-    import io as _io
+def test_outpaint_builder_bounds_its_own_params():
+    """direction and expand_pct reach the geometry directly, so a stored junk
+    value is bounded by the builder; the job API refuses one before that."""
+    from backend.app.routers.images import outpaint_extras
 
-    from PIL import Image as _Image
-
-    buf = _io.BytesIO()
-    _Image.new("RGB", (64, 64), "red").save(buf, format="PNG")
-    buf.seek(0)
-
-    r = client.post(
-        "/api/generate/image/outpaint",
-        data={"payload": json.dumps({"prompt": "extend it", "direction": "sideways",
-                                     "expand_pct": 9999, "seed": 3})},
-        files={"image": ("in.png", buf.getvalue(), "image/png")},
-    )
-    assert r.status_code == 200
-    from backend.app import db
-
-    job = db.get_job(r.json()["job_ids"][0] if "job_ids" in r.json() else r.json()["job_id"])
-    assert job.params["direction"] == "all"      # unknown direction falls back
-    assert job.params["expand_pct"] == 100       # clamped to the max
+    params = outpaint_extras({}, {"direction": "sideways", "expand_pct": 9999})
+    assert params["direction"] == "all"
+    assert params["expand_pct"] == 100
 
 
 def test_outpaint_requires_a_source_image(client, no_queue):
-    r = client.post("/api/generate/image/outpaint",
-                    data={"payload": json.dumps({"prompt": "x"})})
-    assert r.status_code >= 400
+    r = _job(client, "outpaint", prompt="x")
+    assert r.status_code == 400 and r.json()["field"] == "inputs.images"
+
+
+# --- rerun of jobs stored by the removed multipart routes ------------------
+def test_jobs_stored_by_the_removed_form_routes_still_rerun(client, no_queue, monkeypatch):
+    """The params below are what POST /api/generate/image/inpaint and
+    /api/generate/video/i2v stored before those routes were removed (captured
+    from them, paths aside). Rerun replays them through the kind's handler."""
+    from backend.app import operations
+    from backend.app.config import settings
+    from backend.app.routers import common
+
+    queued: list[tuple[str, int, object]] = []
+
+    async def record(kind, job_id, handler):
+        queued.append((kind, job_id, handler))
+
+    monkeypatch.setattr(common, "enqueue", record)
+    settings.uploads_dir.mkdir(parents=True, exist_ok=True)
+    upload = {}
+    for name in ("up_a_0001.png", "up_m_0002.png", "up_a_0003.png", "up_b_0004.png"):
+        upload[name] = settings.uploads_dir / name
+        Image.new("RGB", (64, 48), "white").save(upload[name])
+    stored = {
+        "inpaint": {
+            "_v": 1, "aspect": "Match input", "batch": 1, "combinatorial": False,
+            "detail_prompt": "", "finish": "custom", "guidance": 0.0, "height": 672,
+            "image_path": str(upload["up_a_0001.png"]), "inpaint_area": "masked area",
+            "loras": [], "mask_blur": 4, "mask_grow": 4, "mask_padding": 64,
+            "mask_path": str(upload["up_m_0002.png"]), "model_variant": "turbo",
+            "negative_prompt": "", "post_detail": False, "post_face": False, "post_scale": 4,
+            "post_upscale": False, "prompt": "replace the sky", "prompt_syntax": "literal",
+            "quality": "Standard", "raw_prompt": "replace the sky", "sampler": "default",
+            "seed": 5, "seed_mode": "increment", "speed_mode": False, "steps": 9,
+            "strength": 0.6, "style_ids": [], "width": 896,
+        },
+        "i2v": {
+            "_v": 1, "camera": "none", "engine": "wan", "fps": 20, "guidance": 5.0,
+            "image_path": str(upload["up_a_0003.png"]),
+            "last_image_path": str(upload["up_b_0004.png"]), "negative_prompt": "",
+            "num_frames": 49, "orientation": "portrait", "post_interpolate": False,
+            "prompt": "pan", "prompt_syntax": "literal", "quality": "Standard",
+            "resolution": "720p", "seed": 9, "speed_mode": False, "steps": 40,
+        },
+    }
+    for kind, params in stored.items():
+        old = db.create_job(kind, params)
+        db.mark_error(old.id, "test failure")
+        r = client.post(f"/api/jobs/{old.id}/rerun?reseed=false")
+        assert r.status_code == 200, r.text
+        new = db.get_job(r.json()["job_id"])
+        assert new.kind == kind and new.params == params
+        assert queued[-1] == (kind, new.id, operations.handler(kind))
 
 
 # --- trash -----------------------------------------------------------------

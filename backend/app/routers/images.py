@@ -1,14 +1,15 @@
-"""Image generation endpoints: local model (txt2img/img2img/inpaint) + Remote GPU.
+"""Image job kinds: their params builder and their handlers.
 
-Requests are multipart so img2img/inpaint can attach files; pure-text generators
-send only the `payload` JSON field. Each endpoint enqueues a worker job.
+`POST /api/jobs` validates a request and builds it here; the queue runs the
+handlers. Local model (txt2img, img2img, inpaint, outpaint, edit, ControlNet)
+and Remote GPU (txt2img, edit, inpaint).
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from fastapi import APIRouter, Form, HTTPException, UploadFile
+from fastapi import HTTPException
 from PIL import Image
 
 from .. import finishing, operations
@@ -35,16 +36,11 @@ from .common import (
     image_progress_window,
     item_seed_prompts,
     normalize_request_id,
-    parse_payload,
     persist_image,
-    require_upload,
     resolve_finish,
-    save_upload,
-    submit,
     submit_fanout,
 )
 
-router = APIRouter(tags=["images"])
 
 def require_local_gpu() -> None:
     """Reject only a completed negative probe; unknown startup state may queue."""
@@ -63,7 +59,7 @@ def _resolved_variant(p: dict, device: str) -> str:
 
 
 def require_model_access(params: dict) -> None:
-    """Refuse a cold gated fetch before uploads are copied or a job is queued."""
+    """Refuse a cold gated fetch before a job is queued."""
     from ..generators import variants
 
     if reason := variants.access_reason(params.get("model_variant"), lane="local"):
@@ -98,11 +94,12 @@ def local_model_for(kind: str, p: dict) -> dict | None:
 
 
 def common_params(p: dict, kind: str) -> dict:
-    """The sanitized params every image route persists for a raw payload.
+    """The sanitized params every image job persists for a raw payload.
 
-    Public because it is the one validation boundary for image jobs: the
-    generate routes, X/Y grid cells and Variant Set children all derive their
-    params here, so a value that is clamped for one is clamped for all.
+    Public because it is the one builder for image jobs: the job API, X/Y grid
+    cells and Variant Set children all derive their params here. It still
+    clamps, because stored jobs replay through it; the job API refuses a value
+    it would change first (`controls.check_params`, `refuse_adjusted`).
     """
     row = operations.executor(kind)
     profile = row.profile
@@ -314,9 +311,8 @@ def refuse_adjusted(raw: dict, params: dict) -> None:
 
 def attach_inputs(kind: str, params: dict, image_paths: Sequence[str] = (),
                   mask_path: str | None = None) -> dict:
-    """Attach input files to `params` exactly as the upload routes do.
+    """Attach input files to `params`: the paths of gallery assets.
 
-    Paths are already saved (an upload) or already owned (a gallery asset).
     Match-input sizing is resolved here, before the job is queued, so the
     persisted width/height are the ones the job will actually use.
     """
@@ -359,13 +355,11 @@ def outpaint_extras(params: dict, raw: dict) -> dict:
 def build_params(kind: str, raw: dict, image_paths: Sequence[str] = (),
                  mask_path: str | None = None, *, edit: EditRequest | None = None,
                  path_of: Callable[[int], str] | None = None) -> dict:
-    """The complete params the generate route for `kind` would persist.
+    """The complete params an image job of `kind` persists.
 
-    For callers that already hold their inputs as files — Variant Set children
-    reuse a gallery asset rather than an upload — so they queue a job that is
-    indistinguishable from one a person submitted through the form. An edit
-    given references by role passes them as `edit`, with `path_of` to find
-    each asset's file, instead of `image_paths`.
+    Inputs are the files of gallery assets. An edit given references by role
+    passes them as `edit`, with `path_of` to find each asset's file, instead
+    of `image_paths`.
     """
     params = common_params(raw, kind)
     if kind == JobKind.control_local.value:
@@ -717,36 +711,6 @@ async def maybe_fanout(kind: str, params: dict, handler) -> dict | None:
     return await submit_fanout(kind, params, handler, variants)
 
 
-@router.post("/generate/image/local")
-async def gen_local(payload: str = Form(...)) -> dict:
-    require_local_gpu()
-    params = common_params(parse_payload(payload), JobKind.image_local.value)
-    require_model_access(params)
-    fanned = await maybe_fanout(JobKind.image_local.value, params, _txt2img_handler)
-    return fanned or await submit(JobKind.image_local.value, params, _txt2img_handler)
-
-
-@router.post("/generate/image/img2img")
-async def gen_img2img(payload: str = Form(...), image: UploadFile | None = None) -> dict:
-    require_local_gpu()
-    params = common_params(parse_payload(payload), JobKind.img2img.value)
-    require_model_access(params)
-    attach_inputs(JobKind.img2img.value, params, [require_upload(await save_upload(image))])
-    return await submit(JobKind.img2img.value, params, _img2img_handler)
-
-
-@router.post("/generate/image/inpaint")
-async def gen_inpaint(payload: str = Form(...), image: UploadFile | None = None,
-                      mask: UploadFile | None = None) -> dict:
-    require_local_gpu()
-    params = common_params(parse_payload(payload), JobKind.inpaint.value)
-    require_model_access(params)
-    image_path = require_upload(await save_upload(image))
-    mask_path = require_upload(await save_upload(mask), "mask image")
-    attach_inputs(JobKind.inpaint.value, params, [image_path], mask_path)
-    return await submit(JobKind.inpaint.value, params, _inpaint_handler)
-
-
 # ---- outpainting (local; inpaint on an extended canvas) -------------------
 def _outpaint_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
     from ..generators import local_image
@@ -843,17 +807,6 @@ def _outpaint_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
     return {"asset_ids": asset_ids}
 
 
-@router.post("/generate/image/outpaint")
-async def gen_outpaint(payload: str = Form(...), image: UploadFile | None = None) -> dict:
-    require_local_gpu()
-    raw = parse_payload(payload)
-    params = common_params(raw, JobKind.outpaint.value)
-    require_model_access(params)
-    attach_inputs(JobKind.outpaint.value, params, [require_upload(await save_upload(image))])
-    outpaint_extras(params, raw)
-    return await submit(JobKind.outpaint.value, params, _outpaint_handler)
-
-
 # ---- Remote GPU image (batched in a single round-trip) ----------------------
 def _remote_image_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
     from ..generators.base import res_for
@@ -929,14 +882,6 @@ def _remote_image_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
         asset_ids.append(persist_image(img, job_id=job_id, generator="colab_a100", meta=meta,
                                        tag="a100", params=params))
     return {"asset_ids": asset_ids}
-
-
-@router.post("/generate/image/remote")
-@router.post("/generate/image/colab", deprecated=True)
-async def gen_remote(payload: str = Form(...)) -> dict:
-    params = common_params(parse_payload(payload), JobKind.image_colab.value)
-    fanned = await maybe_fanout(JobKind.image_colab.value, params, _remote_image_handler)
-    return fanned or await submit(JobKind.image_colab.value, params, _remote_image_handler)
 
 
 # ---- Remote GPU image editing (Qwen-Image-Edit, 1-3 input images) -----------
@@ -1139,41 +1084,6 @@ def _remote_inpaint_handler(job_id: int, params: dict, cb: ProgressCb,
     return {"asset_ids": [aid]}
 
 
-@router.post("/generate/image/edit")
-async def gen_edit(payload: str = Form(...), image: UploadFile | None = None,
-                   image_2: UploadFile | None = None,
-                   image_3: UploadFile | None = None) -> dict:
-    params = common_params(parse_payload(payload), JobKind.image_edit.value)
-    paths = [await save_upload(f) for f in (image, image_2, image_3) if f is not None]
-    attach_inputs(JobKind.image_edit.value, params, [p for p in paths if p])
-    if not params["image_paths"]:
-        raise HTTPException(status_code=400, detail="input image required")
-    return await submit(JobKind.image_edit.value, params, _remote_edit_handler)
-
-
-@router.post("/generate/image/edit-local")
-async def gen_edit_local(payload: str = Form(...), image: UploadFile | None = None) -> dict:
-    require_local_gpu()
-    params = common_params(parse_payload(payload), JobKind.image_edit_local.value)
-    require_model_access(params)
-    attach_inputs(JobKind.image_edit_local.value, params,
-                  [require_upload(await save_upload(image))])
-    return await submit(JobKind.image_edit_local.value, params, _local_edit_handler)
-
-
-@router.post("/generate/image/inpaint-remote")
-async def gen_inpaint_remote(payload: str = Form(...), image: UploadFile | None = None,
-                             mask: UploadFile | None = None) -> dict:
-    params = common_params(parse_payload(payload), JobKind.inpaint_remote.value)
-    image_path = require_upload(await save_upload(image))
-    mask_file = await save_upload(mask)
-    mask_path = require_upload(mask_file, "mask image") if mask_file else None
-    if mask_path is None and not (params.get("region") or params.get("input_fidelity") == "high"):
-        raise HTTPException(status_code=400, detail="mask image required")
-    attach_inputs(JobKind.inpaint_remote.value, params, [image_path], mask_path)
-    return await submit(JobKind.inpaint_remote.value, params, _remote_inpaint_handler)
-
-
 # ---- local ControlNet (experimental; registry entry gated on ENABLE_CONTROLNET) ----
 def _control_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
     from ..generators import control_pre, local_image
@@ -1219,14 +1129,3 @@ def _control_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
         asset_ids.append(persist_image(img, job_id=job_id, generator="local_image:control",
                                         meta=meta, tag="control", params=params))
     return {"asset_ids": asset_ids}
-
-
-@router.post("/generate/image/control")
-async def gen_control(payload: str = Form(...), image: UploadFile | None = None) -> dict:
-    require_local_gpu()
-    p = parse_payload(payload)
-    params = common_params(p, JobKind.control_local.value)
-    control_extras(params, p)
-    attach_inputs(JobKind.control_local.value, params, [require_upload(await save_upload(image))])
-    return await submit(JobKind.control_local.value, params, _control_handler)
-

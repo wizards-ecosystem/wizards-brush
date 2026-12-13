@@ -35,7 +35,6 @@ from .routers import (
     collections,
     evaluations,
     grid,
-    images,
     job_api,
     jobs,
     library,
@@ -51,7 +50,6 @@ from .routers import (
     tools,
     training,
     variant_sets,
-    videos,
     wildcards,
 )
 from .routers import (
@@ -317,9 +315,7 @@ _API_TAGS = [
     {"name": "targets", "description": "Where work can run: capability reports and the "
                                        "routing policy."},
     {"name": "assets", "description": "The gallery: import, search, download, export."},
-    {"name": "images", "description": "Multipart image generation routes used by the UI."},
-    {"name": "videos", "description": "Multipart video generation routes used by the UI."},
-    {"name": "tools", "description": "Per-tool routes; `POST /api/jobs` covers them too."},
+    {"name": "tools", "description": "Library maintenance; tool jobs are `POST /api/jobs` kinds."},
     {"name": "openai", "description": "OpenAI-compatible image generation and edits."},
 ]
 
@@ -427,10 +423,8 @@ async def tag_client(request, call_next):
 
 app.add_middleware(BrowserSecurityMiddleware, settings=settings)
 
-# API routers (grid after images — it reuses images' registered handlers)
 # job_api precedes jobs: GET /jobs/kinds must match before GET /jobs/{job_id}.
 for r in (system.router, settings_router.router, remote_gpu_router.router,
-          images.router, videos.router,
           tools.router, job_api.router, jobs.router, assets.router, evaluations.router,
           library.router,
           wildcards.router, loras.router, collections.router, grid.router,

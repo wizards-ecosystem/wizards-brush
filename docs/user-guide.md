@@ -83,6 +83,15 @@ The launcher groups workflows by what you already have:
 - **Copy a pose or composition** uses local ControlNet when its optional dependencies and safe device settings are enabled.
 - **Animate an image** uses the selected Remote GPU video engine.
 
+An image or mask you upload to one of these forms is added to the library
+first, as an imported asset (a mask as a mask asset), and the job uses it from
+there. Picking an image from the library or remixing one reuses it without a
+copy. A mask must be the same size as its image and must not be empty.
+
+When a setting cannot run as asked, the job is not queued. The message appears
+beside that setting and says what would run instead, for example the nearest
+frame count a Wan video accepts or the size a Custom aspect snaps to.
+
 ## Prompts, presets, and wildcards
 
 Use `{red|blue|green}` for an inline choice. Use `__lighting__` or another

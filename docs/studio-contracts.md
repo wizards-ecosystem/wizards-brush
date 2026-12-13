@@ -49,10 +49,10 @@ not interchangeable:
 **Migrations.** Head is `0011_recipe_defaulted`; the runner refuses a database
 that records an id it does not know.
 
-**HTTP.** Every route is under `/api`: generation (`/generate/*`), the job API
+**HTTP.** Every route is under `/api`: the job API, the one way to queue work
 (`/jobs`, `/jobs/kinds`, `/jobs/{id}/wait`, cancel/skip/front/move/rerun, the
 job WebSocket), saved generators (`/recipes`), Variant Sets (`/variant-recipes`,
-`/variant-sets/*`), assets and library, tools (`/tools/*`), system and
+`/variant-sets/*`), X/Y grids (`/generate/grid`), assets and library, system and
 registry (`/system`, `/models`, `/presets`, `/backends`), settings, LoRAs,
 wildcards, collections, Remote GPU sessions (`/remote-gpu/session`), MCP
 (`/api/mcp`) and the OpenAI image API (`/api/openai/v1`).

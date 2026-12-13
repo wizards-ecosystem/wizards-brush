@@ -4,8 +4,6 @@ from __future__ import annotations
 import base64
 from collections.abc import Sequence
 
-from fastapi import APIRouter, Form, UploadFile
-
 from ..config import settings
 from ..models import JobKind
 from ..presets import CAMERA_OPTIONS, apply_camera, quality_steps
@@ -17,15 +15,9 @@ from .common import (
     as_float,
     as_int,
     normalize_request_id,
-    parse_payload,
     persist_video_file,
-    require_upload,
-    save_upload,
-    submit,
     video_meta_base,
 )
-
-router = APIRouter(tags=["videos"])
 
 
 def _video_params(p: dict, kind: str) -> dict:
@@ -129,10 +121,10 @@ def _video_handler(kind: str):
 
 def build_params(kind: str, raw: dict, image_paths: Sequence[str] = (),
                  last_image_path: str | None = None) -> dict:
-    """The complete params the generate route for video `kind` would persist.
+    """The complete params a video job of `kind` persists, its inputs given as files.
 
-    For callers that hold their inputs as files already (a gallery asset rather
-    than an upload), so the job is indistinguishable from a form submission.
+    The job API, Variant Sets and the resolver all build here, so a job does
+    not depend on which of them queued it.
     """
     if kind == JobKind.long_video.value:
         return _long_params(raw)
@@ -146,22 +138,6 @@ def build_params(kind: str, raw: dict, image_paths: Sequence[str] = (),
 
 _t2v_handler = _video_handler("t2v")
 _i2v_handler = _video_handler("i2v")
-
-
-@router.post("/generate/video/t2v")
-async def gen_t2v(payload: str = Form(...)) -> dict:
-    params = _video_params(parse_payload(payload), JobKind.t2v.value)
-    return await submit(JobKind.t2v.value, params, _t2v_handler)
-
-
-@router.post("/generate/video/i2v")
-async def gen_i2v(payload: str = Form(...), image: UploadFile | None = None,
-                  last_frame: UploadFile | None = None) -> dict:
-    params = _video_params(parse_payload(payload), JobKind.i2v.value)
-    params["image_path"] = require_upload(await save_upload(image))
-    if last_frame is not None:  # FLF2V (first+last frame) — optional
-        params["last_image_path"] = await save_upload(last_frame)
-    return await submit(JobKind.i2v.value, params, _i2v_handler)
 
 
 # ---- Long video: chained shots on the A100, stitched locally ---------------
@@ -241,9 +217,3 @@ def _long_video_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
             Path(p).unlink(missing_ok=True)  # concat unlink is a no-op after a successful move
 
     return {"asset_ids": [asset_id]}
-
-
-@router.post("/generate/video/long")
-async def gen_long(payload: str = Form(...)) -> dict:
-    params = _long_params(parse_payload(payload))
-    return await submit(JobKind.long_video.value, params, _long_video_handler)

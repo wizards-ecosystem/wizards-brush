@@ -1,22 +1,20 @@
-"""The unified job API: every generator and tool through one JSON endpoint.
+"""The job API: the one way a generator or tool job is submitted.
 
-The per-generator routes take multipart uploads because a browser form holds
-files. A program usually holds something better — gallery asset ids, from its
-own earlier jobs or from `POST /api/assets/import` — and wants one request
-shape for everything:
+The UI's forms use it as programs do. Inputs are gallery asset ids; a form
+imports its files with `POST /api/assets/import` first.
 
     GET  /api/jobs/kinds       every kind, the inputs it takes and a JSON
                                Schema for its settings
     POST /api/jobs             {"kind", "params", "inputs", "request_id"}
     GET  /api/jobs/{id}/wait   long-poll until the job settles, with its outputs
 
-There is no second implementation behind it. Settings go through the builders
-the upload routes use (`images.build_params`, `videos.build_params`,
-`tools.TOOLS`), so a job made here is indistinguishable from one made in the
-UI: rerun, retry, queue ordering and Variant Sets treat it the same. What it
-adds is strictness. The form routes clamp a bad value silently because a form
-cannot send one; a program can, so here an unknown setting or an out-of-range
-value is a 400 that names it.
+Settings are validated strictly against the kind's controls. An unknown
+setting, an out-of-range value, or a value the model would have to change (a
+size off its grid, a batch above the card's limit) is a 400 that names it and,
+where it can, the value that would run. Params are then built by
+`images.build_params`, `videos.build_params` or `tools.TOOLS`, which Variant
+Sets and the resolver share, so rerun, retry and queue ordering treat every
+job alike.
 """
 from __future__ import annotations
 

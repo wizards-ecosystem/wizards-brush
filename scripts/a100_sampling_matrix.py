@@ -31,7 +31,7 @@ from backend.app.generators import variants
 from scripts.benchmark_prompts import load_single, load_suite
 from scripts.sampling_matrix import wait_and_validate
 
-ENDPOINT = "/api/generate/image/remote"
+KIND = "image_colab"
 
 # Qwen-Image-2512's official Diffusers example uses 50 steps, true CFG 4.0,
 # 1056x1584 for 2:3, and this short Chinese quality negative. Flux2Klein's
@@ -211,7 +211,7 @@ def main() -> int:
                 candidate = f"a100/{variant}+{suffix}"
                 label = f"{candidate}/{bench.id}"
                 try:
-                    response = client.post(ENDPOINT, data={"payload": json.dumps(body)})
+                    response = client.post("/api/jobs", json={"kind": KIND, "params": body})
                     response.raise_for_status()
                     job_id = int(response.json().get("job_id"))
                     print(f"  queued job {job_id:>4}  {label}")

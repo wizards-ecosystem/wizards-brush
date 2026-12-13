@@ -96,7 +96,6 @@ export interface GeneratorSpec {
   kind: string;
   title: string;
   subtitle: string;
-  endpoint: string;
   output: "image" | "video";
   group?: string;
   device?: string;

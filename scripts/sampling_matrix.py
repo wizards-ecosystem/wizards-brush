@@ -50,7 +50,7 @@ from backend.app.loras import list_loras
 from backend.app.modelprobe import compatible
 from scripts.benchmark_prompts import load_single, load_suite
 
-ENDPOINT = "/api/generate/image/local"
+KIND = "image_local"
 
 # Model cards and maintained reference Spaces use these values for final
 # quality. Negative prompting is family-specific: Turbo at CFG 0 ignores it,
@@ -349,9 +349,7 @@ def main() -> int:
                 candidate = f"local/{variant}+{adapter['name'] if adapter else 'base'}"
                 label = f"{candidate}/{bench.id}"
                 try:
-                    # The routes take a JSON string in their form field so image
-                    # generators can share a signature with upload endpoints.
-                    response = client.post(ENDPOINT, data={"payload": json.dumps(body)})
+                    response = client.post("/api/jobs", json={"kind": KIND, "params": body})
                     response.raise_for_status()
                     job = response.json()
                     job_id = int(job.get("job_id") or job.get("id"))

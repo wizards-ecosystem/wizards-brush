@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,7 +27,7 @@ sys.path.insert(0, str(ROOT))
 
 from backend.app.generators import variants
 from backend.app.loras import list_loras
-from scripts.sampling_matrix import ENDPOINT, payload, wait_and_validate
+from scripts.sampling_matrix import KIND, payload, wait_and_validate
 
 
 def _weights(raw: str) -> list[float]:
@@ -113,7 +112,7 @@ def main() -> int:
                 print(f"  resuming job {existing_ids[position]:>4}  {label}")
                 continue
             try:
-                response = client.post(ENDPOINT, data={"payload": json.dumps(body)})
+                response = client.post("/api/jobs", json={"kind": KIND, "params": body})
                 response.raise_for_status()
                 job_id = int(response.json().get("job_id"))
                 print(f"  queued job {job_id:>4}  {label}")

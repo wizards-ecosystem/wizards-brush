@@ -179,7 +179,6 @@ beforeEach(() => {
         kind: "image_edit_local",
         title: "FLUX.2 klein",
         subtitle: "",
-        endpoint: "",
         output: "image",
         needs_image: false,
         needs_remote: false,
