@@ -495,6 +495,10 @@ on a file inside it. The retained decisions and evidence live in
   flag, so every remote edit ran without it. torch, numpy and the `nvidia-*` libraries stay
   out of the lock (the Dockerfile's torch install owns them, and `pip check` in the build
   fails on a conflict - which is how setuptools 84 vs torch's `<82` was caught).
+- **diffusers has a security floor of 0.42.1** (GHSA-4prv-5hj7-c2xr). Below it, the library
+  named for a component in a repository's `model_index.json` is imported, so a model could run
+  any module on `sys.path`, the checkout included. A test in `tests/test_engine_families.py`
+  loads a planted `model_index.json` through `resolve_classes` and fails if the module runs.
 - **`build_id()` hashes `worker/*.py`, the dependency lock and the Dockerfile**
   (`worker.build_inputs()`). The Dockerfile copies the latter two into `/app/worker` so an
   image fingerprints itself from the same bytes as the checkout. `local_build_id()` *is*
