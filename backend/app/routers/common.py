@@ -553,6 +553,12 @@ def resolve_finish(p: dict) -> tuple[str, bool, bool, bool]:
 
 
 # ---- post-processing applied inline after a generation --------------------
+def _post_failed(warnings: list[str] | None, step: str, error: Exception) -> None:
+    if warnings is not None:
+        reason = str(error).strip().splitlines()[0] if str(error).strip() else type(error).__name__
+        warnings.append(f"{step} did not run: {reason.rstrip('.')}.")
+
+
 def apply_image_post(
     img: Image.Image, params: dict, cb: ProgressCb, *, start: float = 0.85, end: float = 1.0,
     metrics: dict[str, float] | None = None, warnings: list[str] | None = None,
@@ -622,6 +628,7 @@ def apply_image_post(
             raise
         except Exception as e:  # noqa: BLE001
             logger.warning("auto-detail skipped: %s", e)
+            _post_failed(warnings, "Auto-detail", e)
             emit(hi, f"auto-detail skipped: {e}")
         else:
             emit(hi, "auto-detail complete")
@@ -636,6 +643,7 @@ def apply_image_post(
             raise
         except Exception as e:  # noqa: BLE001
             logger.warning("face restore skipped: %s", e)
+            _post_failed(warnings, "Face restore", e)
             emit(hi, f"face restore skipped: {e}")
         else:
             emit(hi, "face restore complete")
@@ -649,19 +657,24 @@ def apply_image_post(
                 img, scale=scale,
                 progress_cb=lambda f, m: emit(lo + (hi - lo) * f, m),
             )
+            clamped = img.size != (source_size[0] * scale, source_size[1] * scale)
             applied.append({
                 "operation": "upscale",
                 "scale": scale,
                 "requested_size": _size_record(
                     (source_size[0] * scale, source_size[1] * scale)
                 ),
-                "clamped": img.size != (source_size[0] * scale, source_size[1] * scale),
+                "clamped": clamped,
                 "max_side": pp.MAX_UPSCALE_SIDE,
             })
+            if clamped and warnings is not None:
+                warnings.append(f"Upscale ×{scale} was limited to {img.width}×{img.height} "
+                                f"by the {pp.MAX_UPSCALE_SIDE} px size ceiling.")
         except (CancelledJob, SkipItem):
             raise
         except Exception as e:  # noqa: BLE001
             logger.warning("upscale skipped: %s", e)
+            _post_failed(warnings, "Upscale", e)
             emit(hi, f"upscale skipped: {e}")
         else:
             emit(hi, "upscale complete")

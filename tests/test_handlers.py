@@ -276,3 +276,35 @@ def test_a_failed_post_step_does_not_claim_credit(client, no_queue, monkeypatch)
                                     lambda *a, **k: None)
     assert applied == []
     assert out.size == (32, 32)
+
+
+def test_a_failed_preset_step_is_reported_in_warnings(monkeypatch):
+    from backend.app.routers.common import apply_image_post
+
+    def boom(*a, **k):
+        raise RuntimeError("CUDA out of memory")
+
+    import backend.app.generators.postprocess as pp
+
+    monkeypatch.setattr(pp, "upscale_image", boom)
+    monkeypatch.setattr(pp, "restore_faces", boom)
+    warnings: list[str] = []
+    apply_image_post(Image.new("RGB", (32, 32)),
+                     {"post_upscale": True, "post_face": True, "post_scale": 4},
+                     lambda *a, **k: None, warnings=warnings)
+    assert warnings == [
+        "Face restore did not run: CUDA out of memory.",
+        "Upscale did not run: CUDA out of memory.",
+    ]
+
+
+def test_an_upscale_held_under_the_size_ceiling_says_so(monkeypatch):
+    import backend.app.generators.postprocess as pp
+    from backend.app.routers.common import apply_image_post
+
+    monkeypatch.setattr(pp, "upscale_image", lambda img, **k: img.resize((4096, 2048)))
+    warnings: list[str] = []
+    apply_image_post(Image.new("RGB", (2048, 1024)),
+                     {"post_upscale": True, "post_scale": 4},
+                     lambda *a, **k: None, warnings=warnings)
+    assert warnings == ["Upscale ×4 was limited to 4096×2048 by the 4096 px size ceiling."]
