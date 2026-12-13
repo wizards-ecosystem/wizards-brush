@@ -3,8 +3,8 @@
 A development and evaluation tool. Each scratch app has its own name and lives
 under `.runtime/tmp/<name>/`: its library and database in `output/`, its logs,
 the stand-in worker's secret, the PIDs and a `run/` directory for client logs
-and saved files. The local GPU is hidden from the app (`CUDA_VISIBLE_DEVICES`
-is empty and the device probe runs, so the probe answers "no GPU"), every job
+and saved files. The local GPU is hidden from the app (its device probe is
+answered "no GPU" before it runs, and `CUDA_VISIBLE_DEVICES` is empty), every job
 therefore runs on the Remote GPU lane, and that lane is the stand-in, which
 draws placeholders with Pillow. Nothing downloads (`HF_HUB_OFFLINE=1`).
 
@@ -156,14 +156,14 @@ def start(name: str, port: int, worker_args: list[str]) -> int:
                         *worker_args]),
             cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     (base / "worker.pid").write_text(str(worker.pid))
-    app_environment = {**os.environ, **app_env(name, port, worker_port, secret)}
-    app_environment.pop("FAKE_WORKER_SECRET", None)
+    overrides = base / "app-env.json"
+    overrides.write_text(json.dumps(app_env(name, port, worker_port, secret)))
+    overrides.chmod(0o600)
     with open(base / "app.log", "ab") as log:
         app = subprocess.Popen(
-            _contained([python, "scripts/dev_scratch_app.py", "_serve", str(port),
+            _contained([python, "scripts/dev_scratch_app.py", "_serve", str(overrides),
                         str(base / "imported-at-exit.json")]),
-            cwd=ROOT, env=app_environment, stdout=log, stderr=subprocess.STDOUT,
-            start_new_session=True)
+            cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     (base / "app.pid").write_text(str(app.pid))
     worker_ok = _wait_http(f"http://127.0.0.1:{worker_port}/health",
                            {"X-Gen-Secret": secret}, 30)
@@ -220,8 +220,44 @@ def status(name: str) -> int:
     return 0 if running == 2 else 1
 
 
-def _serve(port: int, report: str) -> int:
+def apply_overrides(path: Path) -> Path:
+    """Put the scratch app's environment in place and check where its library will be.
+
+    Applied inside the app's own process, after scripts/project-env.sh has run:
+    that script exports OUTPUT_DIR as the checkout's real output directory, so an
+    override passed through the parent's environment is silently replaced.
+    """
+    overrides = json.loads(path.read_text())
+    os.environ.update(overrides)
+    expected = Path(overrides["OUTPUT_DIR"]).resolve()
+    sys.path.insert(0, str(ROOT))
+    from backend.app.config import settings
+
+    real = (ROOT / "output").resolve()
+    actual = settings.output_path.resolve()
+    if actual != expected or actual == real or real in actual.parents:
+        raise Refused(f"refusing to serve: the app would use {actual}, not {expected}")
+    return actual
+
+
+def hide_local_gpu() -> None:
+    """Answer the app's device probe with "no GPU" before it runs.
+
+    The probe imports torch and asks CUDA, which opens the GPU driver even with
+    CUDA_VISIBLE_DEVICES empty. Its cached answer is all the app reads, so
+    setting it first keeps torch and the driver out of the process, and closes
+    the window after startup in which local generation looks available.
+    """
+    from backend.app.backends import local
+
+    local._DEVICE = ("hidden by the scratch app", 0.0)
+
+
+def _serve(overrides: Path, report: str) -> int:
     """Run the app in this process and record its heavy imports once it has shut down."""
+    port = int(json.loads(overrides.read_text())["PORT"])
+    apply_overrides(overrides)
+    hide_local_gpu()
 
     def record() -> None:
         loaded = sorted(m for m in HEAVY if m in sys.modules)
@@ -243,7 +279,6 @@ def _serve(port: int, report: str) -> int:
 
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, stopped)
-    sys.path.insert(0, str(ROOT))
     import uvicorn
 
     uvicorn.run("backend.app.main:app", host="127.0.0.1", port=port, log_level="info")
@@ -254,7 +289,7 @@ def _serve(port: int, report: str) -> int:
 def main(argv: list[str]) -> int:
     try:
         if argv[:1] == ["_serve"]:
-            return _serve(int(argv[1]), argv[2])
+            return _serve(Path(argv[1]), argv[2])
         if argv[:1] in (["stop"], ["status"]) and len(argv) == 2:
             return stop(argv[1]) if argv[0] == "stop" else status(argv[1])
         worker_args = DEFAULT_WORKER_ARGS

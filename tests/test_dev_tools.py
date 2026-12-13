@@ -84,7 +84,7 @@ def test_worker_answers_a_batch_at_the_requested_size_deterministically():
     assert worker.get(f"/result/{token}", headers=SECRET).status_code == 404
 
 
-def test_worker_edit_follows_the_first_input_and_night_is_clipped_black():
+def test_worker_edit_keeps_the_first_inputs_aspect_and_night_is_clipped_black():
     worker = _worker()
     source = io.BytesIO()
     Image.new("RGB", (600, 400), (200, 10, 10)).save(source, format="PNG")
@@ -92,9 +92,9 @@ def test_worker_edit_follows_the_first_input_and_night_is_clipped_black():
     token = worker.post("/edit", json={"prompt": "the street at night", "seed": 4,
                                        "images_b64": [raw]}, headers=SECRET).json()["token"]
     img = _png(_finish(worker, token)["result"]["image_b64"]).convert("L")
-    assert img.size == (600, 400)
+    assert img.size == (1248, 832)
     black = img.histogram()[0] + img.histogram()[1]
-    assert black / (600 * 400) > 0.25
+    assert black / (1248 * 832) > 0.25
 
 
 def test_worker_delay_cancel_and_failure():
@@ -168,3 +168,17 @@ def test_cli_counts_duplicated_structured_content_once():
     apart = CallToolResult(content=[TextContent(type="text", text="hello")],
                            structured_content=body)
     assert cli.answer_chars(apart) == 5 + len(json.dumps(body))
+
+
+def test_scratch_app_checks_the_library_inside_its_own_process(tmp_path, monkeypatch):
+    from backend.app.config import settings
+
+    current = str(settings.output_path)
+    monkeypatch.setenv("OUTPUT_DIR", current)
+    monkeypatch.setenv("PORT", "1")
+    overrides = tmp_path / "app-env.json"
+    overrides.write_text(json.dumps({"OUTPUT_DIR": current, "PORT": "1"}))
+    assert scratch.apply_overrides(overrides) == settings.output_path.resolve()
+    overrides.write_text(json.dumps({"OUTPUT_DIR": str(ROOT / "output"), "PORT": "1"}))
+    with pytest.raises(scratch.Refused):
+        scratch.apply_overrides(overrides)

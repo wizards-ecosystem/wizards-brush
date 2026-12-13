@@ -44,7 +44,7 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parents[1]
 DARK_WORDS = ("night", "midnight", "dark")
 MAX_SIDE = 4096
-EDIT_MAX_SIDE = 1024
+EDIT_AREA = 1024 * 1024
 FEATURES = ["cancel", "cancel_client", "edit", "ack", "edit_inpaint"]
 
 
@@ -136,9 +136,11 @@ def _decode(raw: Any) -> Image.Image:
         return opened.convert("RGB")
 
 
-def _fit(width: int, height: int, limit: int) -> tuple[int, int]:
-    scale = min(1.0, limit / max(width, height))
-    return max(16, round(width * scale)), max(16, round(height * scale))
+def edit_size(width: int, height: int, area: int = EDIT_AREA) -> tuple[int, int]:
+    """The first input's aspect at about `area` pixels, in multiples of 16, as an
+    edit model sizes its output."""
+    scale = (area / (width * height)) ** 0.5
+    return max(16, round(width * scale / 16) * 16), max(16, round(height * scale / 16) * 16)
 
 
 def render(path: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -156,7 +158,7 @@ def render(path: str, body: dict[str, Any]) -> dict[str, Any]:
         sources = [_decode(raw) for raw in body.get("images_b64") or []][:3]
         if not sources:
             raise ValueError("images_b64 required")
-        width, height = _fit(*sources[0].size, EDIT_MAX_SIDE)
+        width, height = edit_size(*sources[0].size)
         img = placeholder(str(body.get("prompt") or ""), int(body.get("seed") or 0),
                           width, height, inputs=sources, label="stand-in edit")
         return {"image_b64": _png_b64(img)}
