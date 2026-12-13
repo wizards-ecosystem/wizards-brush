@@ -136,6 +136,11 @@ def test_the_image_holds_its_build_inputs_where_the_checkout_does():
     assert ignore[0] == "*", "the build context is an allowlist: no .env, output or models"
 
 
+def test_the_image_holds_the_file_the_app_reads_its_version_from():
+    assert "COPY pyproject.toml /app/pyproject.toml" in DOCKERFILE.read_text()
+    assert "!pyproject.toml" in (ROOT / ".dockerignore").read_text().splitlines()
+
+
 def test_the_image_runs_the_app_as_a_session_host_and_carries_no_secret():
     body = DOCKERFILE.read_text()
     sources = [part for line in body.splitlines()

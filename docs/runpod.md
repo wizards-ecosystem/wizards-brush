@@ -90,8 +90,9 @@ docker build --platform=linux/amd64 -f docker/remote-gpu/Dockerfile \
   -t wizards-brush-remote-gpu:<build-id>-cu130 .
 ```
 
-The worker image was about **12 GB** (measured 2026-09-26); the session host image adds
-the app's other dependencies and has not been measured. It was 19.1 GB until the
+The worker image was about **12 GB** (measured 2026-09-26). The session host image adds
+the app's other dependencies and is 4.8 GB compressed in the registry (0.4.0, measured
+2026-12-13). The worker image was 19.1 GB until the
 `nvidia/cuda` base went:
 torch's cu128 wheels already pull `nvidia-cudnn-cu12` and friends, so the base
 was carrying a second copy of CUDA for ~7 GB. A plain `python:3.12-slim` base
@@ -232,6 +233,28 @@ time; Wan 22.5 GiB; the edit model 53.7 GiB on device and 54.5 GiB with its
 Lightning LoRA; Qwen-Image 54.6 GiB resident. Before the 0.1.7 fix the line
 after the edit LoRA read 78.7 GiB and the job died: that was the inpaint
 pipeline being `from_pipe`d, which casts the shared weights to float32.
+
+## Measured, 2026-12-13: the 0.4.0 session host image
+
+One A100-SXM4-80GB (Secure, $2.19/hr), fresh container disk, started from the app's
+**Start GPU** with `RUNPOD_IMAGE` empty, so the pod pulled the release's published
+image (`…/wizards-brush-remote-gpu:62af682320b7`) and reported that build. Jobs were
+sent through the job API at the shipped default model slots. Wall clock from submit
+to the output saved in the library here, so each model's first job includes its
+download.
+
+| Phase | Time |
+|---|---|
+| Start → session host connected (image pull + boot) | **2 min 29 s** |
+| Z-Image Turbo sent with `device: "remote"`, 768², 9 steps: download, 4-bit quantise, load | 126 s |
+| Qwen-Image-2512, 1024², 30 steps: ~58 GB download, load | 239 s |
+| Qwen-Image-2512 again, model resident | **18.5 s** |
+| Qwen-Image-Edit-2511, one image, 30 steps: download, model switch | 205 s |
+| Whole session, start to terminate | 12 min 38 s, about **$0.46** |
+
+Stop terminated the pod, and Runpod then answered 404 for it. The same run found the
+image reporting its version as `0.0.0+unknown` (its build id was right): the image did
+not hold `pyproject.toml`. It does from 0.4.1.
 
 ## Letting the app do it for you
 

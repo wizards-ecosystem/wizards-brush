@@ -93,14 +93,18 @@ RUN python -m pip uninstall -y torchao || true
 # and API_TOKEN arrive as deploy-time environment, so the image is publishable.
 COPY backend /app/backend
 COPY docker/remote-gpu/Dockerfile /app/docker/remote-gpu/Dockerfile
+# Where the app reads its version, which a host reports with its build.
+COPY pyproject.toml /app/pyproject.toml
 # This install's model slots as the app's .env; deploy-time environment beats it.
 COPY docker/remote-gpu/remote-gpu-config.env /app/.env
 
-# Prove the image can import what it will run, here on the build machine rather
-# than on a metered GPU.
+# Prove the image can import what it will run and name its own build and
+# version, here on the build machine rather than on a metered GPU.
 RUN python -c "import backend.app.main, diffusers, transformers, peft, accelerate, \
         imageio_ffmpeg, sentencepiece; \
-        from backend.app.version import build_id; print('build', build_id())"
+        from backend.app.version import UNKNOWN, build_id, get_version; \
+        assert build_id() and get_version() != UNKNOWN, (build_id(), get_version()); \
+        print('build', build_id(), 'version', get_version())"
 
 # Every mutable path lives under /app/data: weights, caches, the database and
 # the host's uploads and outputs. The app keeps its mutable paths inside its own
