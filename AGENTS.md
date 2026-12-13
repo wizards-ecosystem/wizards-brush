@@ -251,7 +251,13 @@
   it. URLs are built only through `routes/paths.ts` `paths`. A moved page adds a
   `LEGACY_REDIRECTS` row (query, hash and navigation state ride through; a classic form's
   prefill is state) and `App.test.tsx` lists every old URL by hand. Pages load through
-  `routes/lazyPage`; the Characters route is one `lazyPage` line in `App.tsx`
+  `routes/lazyPage`
+- `frontend/src/pages/Characters.tsx` + `components/characters/` + `lib/characters.ts` -
+  characters, outfits, styles and scenes over the reference-set API (profile kinds), with
+  detail views in the query (`?id=7&outfit=11`). Saves are the API's compare-and-set on
+  `revision`; a 409 never overwrites. Reference health is worded from the identity report
+  with numbers behind a disclosure. `lib/characterHandoff.ts` is the one shape passed to
+  Create in router state. Generic sets keep the older page at `/characters/sets`
 - **Subscribe narrowly.** A component that draws one job or one preview uses
   `store/selectors.ts` (`useJob`, `usePreview`, `useActiveJobIds`, `useJobsById`), never
   the whole `jobs` or `previews` map: both are replaced on every event and preview frame.

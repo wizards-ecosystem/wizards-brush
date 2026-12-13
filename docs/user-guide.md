@@ -13,7 +13,10 @@ The rail on the left (the bar at the bottom on a phone) has four places:
   and prompt history), **Tools** and **Canvas**.
 - **Library** holds everything you have made. Its **Trash** tab shows deleted
   items, which you can restore or purge.
-- **Characters** holds named reference sets.
+- **Characters** holds the people and creatures you return to: their ordered
+  reference pictures, a description, their outfits, and a reference health
+  check that says which pictures agree with each other. Styles and scenes
+  live there too, and general reference sets have their own page under it.
 - **Collections** holds variant sets, saved recipes and Studio presets.
 
 Below them, **Activity** shows running and queued work with progress and
