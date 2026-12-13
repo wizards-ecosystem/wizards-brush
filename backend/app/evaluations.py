@@ -134,8 +134,44 @@ def grouped(asset_id: int) -> dict[str, Any]:
                     "status": latest.status,
                     "results": [view(row) for row in by_method.values()]})
     return {"asset_id": asset_id, "evaluated": bool(rows), "checks": out,
-            "summary": db.evaluation_summaries([asset_id]).get(asset_id),
+            "summary": summaries([asset_id]).get(asset_id),
             "not_assessed": NOT_ASSESSED}
+
+
+_STATUS_RANK = {"pass": 0, "unavailable": 1, "warn": 2, "fail": 3}
+
+
+def summaries(asset_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """asset_id -> {counts: {status: n}, worst, findings} over each check's latest row.
+
+    `findings` names what was flagged, one entry per check and issue with how
+    many times it was found, so a tile can say what without a request of its
+    own. One query for a whole page. Unevaluated assets are absent.
+    """
+    from . import corrections
+
+    out: dict[int, dict[str, Any]] = {}
+    for row in db.latest_evaluations(asset_ids):
+        entry = out.setdefault(int(row.asset_id),
+                               {"counts": {}, "worst": "pass", "findings": []})
+        entry["counts"][row.status] = entry["counts"].get(row.status, 0) + 1
+        if _STATUS_RANK.get(row.status, 0) > _STATUS_RANK.get(entry["worst"], 0):
+            entry["worst"] = row.status
+        if row.status not in ("warn", "fail"):
+            continue
+        details = row.details
+        issues = [f.issue for f in corrections.findings(
+            row.check, row.status, row.tier, details, row.region,
+            str(details.get("message") or ""))] or [row.status]
+        for issue in issues:
+            same = next((f for f in entry["findings"]
+                         if f["check"] == row.check and f["issue"] == issue), None)
+            if same is not None:
+                same["count"] += 1
+            else:
+                entry["findings"].append({"check": row.check, "issue": issue,
+                                          "tier": row.tier, "status": row.status, "count": 1})
+    return out
 
 
 def stored_hashes(asset_ids: list[int]) -> dict[int, int]:

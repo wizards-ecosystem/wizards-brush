@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, Response
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from .. import db, scoring
+from .. import db, evaluations, scoring
 from ..asset_paging import InvalidCursor
 from ..config import settings
 from ..models import Asset, AssetKind, AssetRead
@@ -52,6 +52,9 @@ async def list_assets(
         "are added or trashed; not combinable with `offset`."))] = None,
     exclude_generator: Annotated[
         str | None, Query(description="Leave out this exact generator.")] = None,
+    has_findings: Annotated[bool, Query(description=(
+        "Only assets whose latest result of some check is a warning or a failure, "
+        "measured or estimated. Checks that could not run do not count."))] = False,
 ) -> dict:
     """The gallery query.
 
@@ -82,7 +85,7 @@ async def list_assets(
             kind=kind, generator=generator, exclude_generator=exclude_generator,
             favorite=favorite, min_rating=min_rating, q=q, since_days=since_days, sort=sort,
             limit=limit, offset=offset, cursor=cursor, collection_id=collection_id,
-            with_total=not cursor,
+            with_total=not cursor, has_findings=has_findings,
         )
     except InvalidCursor as error:
         raise HTTPException(status_code=400, detail=str(error)) from None
@@ -96,7 +99,7 @@ def _views(rows: list[Asset]) -> list[AssetRead]:
     query each for the whole page, never one per tile."""
     ids = [a.id for a in rows if a.id]
     counts = db.duplicate_counts(ids)
-    summaries = db.evaluation_summaries(ids)
+    summaries = evaluations.summaries(ids)
     return [AssetRead.of(a, counts.get(a.id or -1, 1), summaries.get(a.id or -1)) for a in rows]
 
 
@@ -165,7 +168,7 @@ async def get_asset(asset_id: int) -> AssetRead:
     a = db.get_asset(asset_id)
     if not a:
         raise HTTPException(status_code=404, detail="asset not found")
-    return AssetRead.of(a, evaluation=db.evaluation_summaries([asset_id]).get(asset_id))
+    return AssetRead.of(a, evaluation=evaluations.summaries([asset_id]).get(asset_id))
 
 
 @router.get("/assets/{asset_id}/file", response_class=FileResponse,

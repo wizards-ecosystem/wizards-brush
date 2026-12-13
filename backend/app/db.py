@@ -715,6 +715,7 @@ def page_assets(
     min_rating: int = 0, q: str | None = None, since_days: int | None = None,
     sort: str = "newest", limit: int = 120, offset: int = 0, cursor: str | None = None,
     deleted: bool = False, collection_id: int | None = None, with_total: bool = True,
+    has_findings: bool = False,
 ) -> AssetPage:
     """One page of the gallery, by OFFSET or by keyset `cursor`.
 
@@ -746,6 +747,13 @@ def page_assets(
                 (Asset.meta_json.ilike(like)) | (Asset.tags_json.ilike(like))  # type: ignore[attr-defined]
                 | (Asset.caption.ilike(like))  # type: ignore[attr-defined]  # Florence-2 captions are searchable
             )
+        if has_findings:
+            # The latest row of some check is a warning or a failure.
+            latest = select(func.max(Evaluation.id)).group_by(col(Evaluation.asset_id),
+                                                              col(Evaluation.check))
+            stmt = stmt.where(col(Asset.id).in_(
+                select(Evaluation.asset_id).where(col(Evaluation.id).in_(latest),
+                                                  col(Evaluation.status).in_(("warn", "fail")))))
         if collection_id is not None:
             member_ids = select(CollectionItem.asset_id).where(
                 CollectionItem.collection_id == collection_id)
@@ -1181,33 +1189,16 @@ def duplicate_counts(asset_ids: list[int]) -> dict[int, int]:
         return {aid: int(counts.get(cid) or 1) for aid, cid in wanted.items()}
 
 
-_STATUS_RANK = {"pass": 0, "unavailable": 1, "warn": 2, "fail": 3}
-
-
-def evaluation_summaries(asset_ids: list[int]) -> dict[int, dict[str, Any]]:
-    """asset_id -> {counts: {status: n}, worst} over each check's latest row.
-
-    One query for a whole page, like `duplicate_counts`. Unevaluated assets
-    are absent.
-    """
+def latest_evaluations(asset_ids: list[int]) -> list[Evaluation]:
+    """The newest row of each check of each asset, in one query for a whole page."""
     if not asset_ids:
-        return {}
+        return []
     with session() as s:
         latest = (select(func.max(Evaluation.id))
                   .where(col(Evaluation.asset_id).in_(asset_ids))
                   .group_by(col(Evaluation.asset_id), col(Evaluation.check)))
-        rows = s.exec(
-            select(Evaluation.asset_id, Evaluation.status, func.count())
-            .where(col(Evaluation.id).in_(latest))
-            .group_by(col(Evaluation.asset_id), col(Evaluation.status))
-        ).all()
-    out: dict[int, dict[str, Any]] = {}
-    for asset_id, status, n in rows:
-        entry = out.setdefault(int(asset_id), {"counts": {}, "worst": "pass"})
-        entry["counts"][status] = int(n)
-        if _STATUS_RANK.get(status, 0) > _STATUS_RANK.get(entry["worst"], 0):
-            entry["worst"] = status
-    return out
+        return list(s.exec(select(Evaluation).where(col(Evaluation.id).in_(latest))
+                           .order_by(col(Evaluation.id))))
 
 
 def sibling_assets(job_id: int | None, *, limit: int = 64) -> list[Asset]:

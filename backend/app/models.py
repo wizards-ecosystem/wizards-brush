@@ -1041,8 +1041,8 @@ class AssetRead(BaseModel):
     # Who submitted the job that produced this file. Empty for imports and for
     # files saved before client tagging.
     client: str = ""
-    # {counts: {status: n}, worst} over the latest row per check, or None when
-    # unevaluated. Supplied per page by db.evaluation_summaries, like `copies`.
+    # {counts: {status: n}, worst, findings} over the latest row per check, or
+    # None when unevaluated. Supplied per page by evaluations.summaries, like `copies`.
     evaluation: dict[str, Any] | None = None
 
     @classmethod

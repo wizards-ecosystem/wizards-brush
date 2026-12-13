@@ -289,7 +289,9 @@ def test_a_changed_method_is_kept_apart_and_the_newest_row_summarises(client):
     assert [r["measured_by"] for r in group["results"]] == [
         "pillow.laplacian-variance/1", "pillow.laplacian-variance/0"]
     assert [r["score"] for r in group["results"]] == [2.0, 40.0]
-    assert body["summary"] == {"counts": {"warn": 1}, "worst": "warn"}
+    assert body["summary"] == {"counts": {"warn": 1}, "worst": "warn", "findings": [
+        {"check": "sharpness", "issue": "warn", "tier": "objective", "status": "warn",
+         "count": 1}]}
     assert [a["aspect"] for a in body["not_assessed"]] == [
         "hands", "anatomy", "skin texture", "text legibility"]
 
@@ -336,7 +338,54 @@ def test_the_gallery_summary_costs_the_same_queries_for_any_page_size(client):
     large, eight = page("evalq-large", 8)
     assert len(two) == 2 and len(eight) == 8
     assert small == large
-    assert eight[0]["evaluation"] == {"counts": {"pass": 1, "warn": 1}, "worst": "warn"}
+    assert eight[0]["evaluation"] == {
+        "counts": {"pass": 1, "warn": 1}, "worst": "warn",
+        "findings": [{"check": "exposure", "issue": "clipped", "tier": "objective",
+                      "status": "warn", "count": 1}]}
+
+
+def test_the_summary_names_each_finding_and_its_tier(client):
+    asset_id = _soft_face_asset("summary-findings")
+    evaluations.record(asset_id, None, [Result("sharpness", "warn", "two soft faces", {
+        "soft_faces": [{"box": [100, 100, 200, 200], "variance": 1.2},
+                       {"box": [320, 100, 120, 120], "variance": 2.0}]},
+        method=technical.SHARPNESS_METHOD)], source="request")
+    summary = client.get(f"/api/assets/{asset_id}").json()["evaluation"]
+    assert summary["worst"] == "warn"
+    assert {(f["check"], f["issue"], f["tier"], f["count"]) for f in summary["findings"]} == {
+        ("sharpness", "soft_face", "objective", 2), ("faces", "small_face", "objective", 1),
+        ("identity", "warn", "estimate", 1)}
+    clean = _asset(_scene(31), "summary-clean")
+    evaluations.record(clean, None, [Result("exposure", "pass", "ok"),
+                                     Result("faces", "warn", "no detector", available=False)],
+                       source="request")
+    summary = client.get(f"/api/assets/{clean}").json()["evaluation"]
+    assert summary == {"counts": {"pass": 1, "unavailable": 1}, "worst": "unavailable",
+                       "findings": []}
+
+
+def test_the_library_lists_only_assets_whose_latest_result_is_a_finding(client):
+    prefix = "hasfind"
+    flagged = _asset(_scene(40), f"{prefix}-flagged", generator=prefix)
+    evaluations.record(flagged, None, [Result("exposure", "warn", "clipped")], source="request")
+    fixed = _asset(_scene(41), f"{prefix}-fixed", generator=prefix)
+    evaluations.record(fixed, None, [Result("exposure", "warn", "clipped")], source="request")
+    evaluations.record(fixed, None, [Result("exposure", "pass", "ok")], source="request")
+    estimate = _asset(_scene(42), f"{prefix}-estimate", generator=prefix)
+    evaluations.record(estimate, None, [Result("identity", "warn", "below", score=0.1,
+                                               threshold=0.363)], source="request")
+    unavailable = _asset(_scene(43), f"{prefix}-unavailable", generator=prefix)
+    evaluations.record(unavailable, None, [Result("faces", "warn", "x", available=False)],
+                       source="request")
+    _asset(_scene(44), f"{prefix}-unevaluated", generator=prefix)
+    page = client.get(f"/api/assets?generator={prefix}&has_findings=true&limit=1").json()
+    assert page["total"] == 2
+    ids = [a["id"] for a in page["items"]]
+    following = client.get(f"/api/assets?generator={prefix}&has_findings=true&limit=5"
+                           f"&cursor={page['next_cursor']}").json()
+    ids += [a["id"] for a in following["items"]]
+    assert ids == [estimate, flagged]
+    assert client.get(f"/api/assets?generator={prefix}").json()["total"] == 5
 
 
 # ---- corrections --------------------------------------------------------------------------

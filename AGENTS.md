@@ -143,7 +143,9 @@
   (`FIXES` maps objective findings to an existing tool), at most `MAX_ATTEMPTS` per finding
   counted from the root asset, confirmed by the same check on the output. Hands, anatomy,
   skin texture and text are `NOT_ASSESSED` and say so; never add a learned score as
-  pass/fail. conftest turns the pass off; tests inject `identity.detect`
+  pass/fail. `summaries()` is the one per-page summary on asset views (counts, worst, and
+  `findings` by check, issue and tier); `has_findings` filters the list by the same latest
+  rows. conftest turns the pass off; tests inject `identity.detect`
 - `backend/app/spritesheet.py` + `variant_sets/sprites.py` + `backend/app/artifacts.py` -
   grid sheets and shelf-packed atlases from a set's final stage (Pillow only, never under
   `GPU_LOCK`), validated by cutting every frame back out of the **written** PNG, then

@@ -424,7 +424,9 @@ asset.
 
 **List and search.** `GET /api/assets` filters by `q` (prompt, tags and
 caption), `kind`, `generator` (a prefix), `exclude_generator` (exact),
-`favorite`, `min_rating`, `since_days` and `collection_id`, ordered by `sort`:
+`favorite`, `min_rating`, `since_days`, `collection_id` and `has_findings`
+(the latest result of some [check](#evaluations-and-corrections) is a warning
+or failure, measured or estimated), ordered by `sort`:
 `newest` (the default), `oldest`, `rating`, `favorite`, `used` or
 `recently_used`. Every page returns `next_cursor`, which is `null` on the last
 page. Send it back as `cursor`, with the same filters and `sort`, to get the
@@ -1513,8 +1515,13 @@ from a changed method are kept apart from old ones. Variant Set stages record
 their validation results here as well; the item's own verdict is unchanged.
 
 `GET /api/assets` and `GET /api/assets/{id}` carry `evaluation`:
-`{"counts": {"pass": 3, "warn": 1}, "worst": "warn"}` over the latest result of
-each check, or `null` before any check ran. The asset WebSocket event
+`{"counts": {"pass": 3, "warn": 1}, "worst": "warn", "findings": [{"check":
+"sharpness", "issue": "soft_face", "tier": "objective", "status": "warn",
+"count": 1}]}` over the latest result of each check, or `null` before any
+check ran. `findings` names each flagged issue once with how often it was
+found, so a list can say what was flagged without a request per asset; an
+identity estimate below its bound appears with `tier: "estimate"`.
+`GET /api/assets?has_findings=true` lists only assets with a finding. The asset WebSocket event
 (`{"type": "asset", "id": ...}`) fires when a post-save pass lands.
 
 Results stay while an asset is in the trash and are deleted when it is purged.
