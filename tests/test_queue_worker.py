@@ -4,10 +4,12 @@ handler stands in for a real generator."""
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 
 from backend.app import db
 from backend.app import queue as qmod
+from backend.app.models import JobStatus
 from backend.app.queue import JobQueue, ProgressHub, _progress_stage
 
 
@@ -77,7 +79,7 @@ def test_pick_returns_db_order_and_drops_canceled(client, no_queue):
     lane._pending[b.id] = (lambda *x: {}, "image_local")
     assert lane._pick() == a.id
 
-    db.update_job(a.id, status="canceled")
+    db.set_job_status(a.id, JobStatus.canceled)
     qmod._CANCELLED.add(a.id)
     assert lane._pick() == b.id  # canceled job skipped
     assert a.id not in lane._pending  # and reaped from the pending map
@@ -276,4 +278,75 @@ def test_release_device_unblocks_the_remote_lane_for_the_next_submit(client, no_
     lane.release_device(a.id)
     picked = lane.next_pick()
     assert picked is not None and picked["job_id"] == a.id
+
+
+def test_release_device_from_a_handler_thread_runs_on_the_lane_loop(client, no_queue,
+                                                                     monkeypatch):
+    """Remote handlers release the device from their worker thread; the lane's
+    asyncio.Event is not thread-safe, so the release must land on its loop."""
+    lane = JobQueue("remote")
+    job = _mk("image_edit")
+    monkeypatch.setitem(qmod.LANES, "remote", lane)
+    set_on: list[int] = []
+
+    class RecordingEvent(asyncio.Event):
+        def set(self) -> None:
+            set_on.append(threading.get_ident())
+            super().set()
+
+    async def drive() -> int:
+        lane._task = asyncio.current_task()
+        lane._wake = RecordingEvent()
+        lane._device_job = job.id
+        lane._inflight.add(job.id)
+        await asyncio.to_thread(qmod.release_device, job.id)
+        await asyncio.wait_for(lane._wake.wait(), 1)
+        return threading.get_ident()
+
+    loop_thread = asyncio.run(drive())
+    assert set_on == [loop_thread]
+    assert lane._device_job is None
+
+
+def test_a_cancel_between_pick_and_start_on_the_remote_lane_is_final(client, no_queue,
+                                                                     monkeypatch):
+    """The remote lane starts a picked job in its own task. A cancel the loop
+    runs before that task's first step settles the queued row; the task must
+    then not start it, and listeners hear of the job once."""
+    lane = JobQueue("remote")
+    job = _mk("image_edit")
+    monkeypatch.setitem(qmod.LANES, "remote", lane)
+    heard: list[str] = []
+    monkeypatch.setitem(qmod._TERMINAL_LISTENERS, "test", lambda j: heard.append(j.status))
+    ran: list[int] = []
+
+    def handler(job_id, params, cb):
+        ran.append(job_id)
+        return {"asset_ids": []}
+
+    pick = lane._pick
+
+    def pick_then_cancel() -> int | None:
+        picked = pick()
+        if picked is not None:
+            asyncio.get_running_loop().call_soon(qmod.cancel, picked)
+        return picked
+
+    monkeypatch.setattr(lane, "_pick", pick_then_cancel)
+
+    async def drive() -> None:
+        lane._wake = asyncio.Event()
+        await lane.submit(job.id, handler, "image_edit")
+        runner = asyncio.create_task(lane._run())
+        for _ in range(50):
+            await asyncio.sleep(0)
+        runner.cancel()
+        while lane._overlap:
+            await asyncio.sleep(0.01)
+
+    asyncio.run(drive())
+    assert ran == []
+    assert db.get_job(job.id).status == JobStatus.canceled.value
+    assert heard == [JobStatus.canceled.value]
+    assert job.id not in qmod._CANCELLED
 

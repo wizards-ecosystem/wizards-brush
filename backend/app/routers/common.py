@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from .. import db, log
 from ..config import settings
-from ..models import AssetKind, Job
+from ..models import AssetKind, ExecutionPlan, Job
 from ..prompt_engine import MAX_PROMPT_CHARS, prepare_prompt, seed_for
 from ..queue import ProgressCb
 from ..queue import submit as enqueue
@@ -423,7 +423,7 @@ def _submission_response(job) -> dict[str, Any]:
 
 async def _create_and_enqueue(
     kind: str, params: dict[str, Any], handler: Callable, *, group_id: str | None,
-    request_id: str | None, record_history: bool = True, plan_id: int | None = None,
+    request_id: str | None, record_history: bool = True, plan: ExecutionPlan | None = None,
     request_digest: str | None = None, backend_id: str | None = None,
     model_key: str | None = None,
 ) -> tuple[Job, bool]:
@@ -437,7 +437,7 @@ async def _create_and_enqueue(
     job, created = db.create_job_once(
         kind, params, group_id=group_id,
         model_key=model_key if model_key is not None else model_key_for(kind, params),
-        request_id=request_id, plan_id=plan_id, request_digest=request_digest,
+        request_id=request_id, plan=plan, request_digest=request_digest,
         backend_id=backend_id,
     )
     register_handler(kind, handler)  # remember how to re-run this kind

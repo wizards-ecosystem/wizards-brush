@@ -479,6 +479,42 @@ def test_a_session_without_a_build_marker_is_unknown_not_stale(monkeypatch, remo
     assert asyncio.run(cc.remote_gpu_health())["build_stale"] is False
 
 
+def test_a_reader_on_another_thread_never_sees_a_half_replaced_health(monkeypatch,
+                                                                      remote_gpu_env):
+    """A remote handler refreshes health from its worker thread while the event
+    loop reads the cache. A read landing between emptying the cache and filling
+    it again would report a connected worker as disconnected."""
+    import asyncio
+    import threading
+
+    seen: list[dict] = []
+
+    class Interleaving(dict):
+        def clear(self) -> None:
+            super().clear()
+            reader = threading.Thread(target=lambda: seen.append(cc.last_health()))
+            reader.start()
+            reader.join(0.5)
+            readers.append(reader)
+
+    readers: list[threading.Thread] = []
+    monkeypatch.setattr(cc, "_LAST_HEALTH", Interleaving(connected=True, features=["image"]))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True, "features": ["image", "image_alt"]})
+
+    transport = httpx.MockTransport(handler)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(cc.httpx, "AsyncClient",
+                        lambda **kw: real(transport=transport, **{k: v for k, v in kw.items()
+                                                                  if k != "transport"}))
+    asyncio.run(cc.remote_gpu_health())
+    for reader in readers:
+        reader.join()
+    assert readers and all(snapshot.get("connected") for snapshot in seen)
+    assert seen[-1]["features"] == ["image", "image_alt"]
+
+
 # ---- preview frames --------------------------------------------------------
 #
 # The remote lane sends its latent preview base64-encoded, because it rides

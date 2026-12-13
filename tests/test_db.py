@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from backend.app import db
 from backend.app.config import settings
 from backend.app.models import JobStatus
@@ -29,6 +31,35 @@ def test_mark_error():
     db.mark_error(job.id, "boom")
     j = db.get_job(job.id)
     assert j.status == JobStatus.error.value and "boom" in j.error
+
+
+def test_a_settled_job_keeps_its_state():
+    job = db.create_job("image_local", {})
+    assert db.set_job_status(job.id, JobStatus.canceled, message="canceled")
+    assert not db.mark_running(job.id)
+    assert not db.mark_done(job.id, {"asset_ids": [1]})
+    assert not db.mark_error(job.id, "late")
+    j = db.get_job(job.id)
+    assert j.status == JobStatus.canceled.value and j.message == "canceled"
+    assert j.started_at is None and j.result == {}
+
+
+def test_only_a_queued_job_starts_and_only_a_failed_one_is_superseded():
+    job = db.create_job("image_local", {})
+    assert db.mark_running(job.id)
+    assert not db.mark_running(job.id)
+    assert not db.supersede_failed_job(job.id, "superseded")
+    assert db.mark_error(job.id, "boom")
+    assert db.supersede_failed_job(job.id, "superseded by retry #2")
+    assert not db.supersede_failed_job(job.id, "again")
+    assert db.get_job(job.id).message == "superseded by retry #2"
+
+
+def test_update_job_cannot_write_a_status():
+    job = db.create_job("image_local", {})
+    with pytest.raises(ValueError):
+        db.update_job(job.id, status=JobStatus.done.value)
+    assert db.get_job(job.id).status == JobStatus.queued.value
 
 
 def test_reconcile_orphans_cancels_stuck_jobs():

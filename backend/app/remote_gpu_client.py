@@ -11,6 +11,7 @@ import contextlib
 import io
 import json
 import shutil
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -288,6 +289,20 @@ def redacted(text: str) -> str:
 # guessing from the local .env — which is how the UI ended up offering speed
 # mode against a session whose Lightning LoRA never loaded.
 _LAST_HEALTH: dict = {"features": [], "connected": False}
+# The caches are written from worker threads too (a handler refreshes health
+# with its own event loop), so a reader must never see one half-replaced.
+_CACHE_LOCK = threading.Lock()
+
+
+def _replace(cache: dict, payload: dict) -> None:
+    with _CACHE_LOCK:
+        cache.clear()
+        cache.update(payload)
+
+
+def _snapshot(cache: dict) -> dict:
+    with _CACHE_LOCK:
+        return dict(cache)
 
 
 def last_features() -> set[str]:
@@ -296,7 +311,7 @@ def last_features() -> set[str]:
     Empty means "unknown", not "unsupported": callers should fall back to the
     configured capability so a not-yet-connected session doesn't hide controls
     the user is about to need."""
-    return set(_LAST_HEALTH.get("features") or [])
+    return set(_snapshot(_LAST_HEALTH).get("features") or [])
 
 
 def last_health() -> dict:
@@ -307,13 +322,13 @@ def last_health() -> dict:
     half-updated payload — or write to it. Three call sites in backends/remote_gpu.py
     reached across for the private name before this existed.
     """
-    return dict(_LAST_HEALTH)
+    return _snapshot(_LAST_HEALTH)
 
 
 def remote_gpu_seen() -> bool:
     """True once a /health call has succeeded, so callers can tell 'unknown'
     apart from 'known to lack this feature'."""
-    return bool(_LAST_HEALTH.get("connected"))
+    return bool(_snapshot(_LAST_HEALTH).get("connected"))
 
 
 # The last complete answer (with its reason, which _LAST_HEALTH drops on
@@ -332,14 +347,13 @@ async def remote_gpu_status(max_age: float = 15.0) -> dict:
     """
     if time.monotonic() - _LAST_CHECKED[0] > max_age:
         return await remote_gpu_health()
-    return dict(_LAST_ANSWER)
+    return _snapshot(_LAST_ANSWER)
 
 
 async def remote_gpu_health() -> dict:
     """Ask the Remote GPU's /health now, and remember the answer."""
     answer = await _check_health()
-    _LAST_ANSWER.clear()
-    _LAST_ANSWER.update(answer)
+    _replace(_LAST_ANSWER, answer)
     _LAST_CHECKED[0] = time.monotonic()
     return answer
 
@@ -364,8 +378,7 @@ async def _check_health() -> dict:
                 # "unknown" must not read as "out of date".
                 remote_build = out.get("build") or ""
                 out["build_stale"] = bool(remote_build) and remote_build != local_build_id()
-                _LAST_HEALTH.clear()
-                _LAST_HEALTH.update(out)
+                _replace(_LAST_HEALTH, out)
                 return out
             _LAST_HEALTH.update(connected=False, features=[])
             return {"connected": False, "url": url, "reason": f"http {status}"}

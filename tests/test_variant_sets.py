@@ -380,7 +380,7 @@ def test_a_restart_settles_what_it_interrupted_and_resumes_the_rest(client, enqu
     wood, steel = [i for i in _items(set_id) if i.stage == 0]
 
     # The old process: steel was mid-run; wood finished but nobody processed it.
-    db.update_job(steel.job_id, status=JobStatus.running.value)
+    db.set_job_status(steel.job_id, JobStatus.running)
     job = db.get_job(wood.job_id)
     asyncio.run(qmod.JobQueue("test")._execute(int(wood.job_id), common.get_handler(job.kind),
                                                job.kind))

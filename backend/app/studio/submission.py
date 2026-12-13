@@ -27,6 +27,7 @@ from collections import OrderedDict
 from typing import Any
 
 from .. import db, log
+from ..models import ExecutionPlan
 from ..problems import RequestError
 from . import contracts
 
@@ -199,7 +200,7 @@ async def submit_plan(body: Any, plan: dict[str, Any], request: Any) -> Any:
     if handler is None:  # pragma: no cover — every planned kind registers one at import
         raise RequestError(500, f"no handler for {kind}", code="internal")
     params = job_params(plan)
-    row = db.insert_plan(
+    plan_row = ExecutionPlan(
         request_id=request_id, request_digest=digest,
         creative_hash=plan["hashes"]["creative_request_hash"],
         execution_hash=plan["hashes"]["execution_plan_hash"],
@@ -211,7 +212,7 @@ async def submit_plan(body: Any, plan: dict[str, Any], request: Any) -> Any:
         plan_json=json.dumps(plan), request_json=json.dumps(request.model_dump(mode="json")),
     )
     job, created = await _create_and_enqueue(
-        kind, params, handler, group_id=None, request_id=request_id, plan_id=row.id,
+        kind, params, handler, group_id=None, request_id=request_id, plan=plan_row,
         request_digest=digest, backend_id=_backend_id(plan), model_key=_model_key(plan),
     )
     if not created:
@@ -220,7 +221,7 @@ async def submit_plan(body: Any, plan: dict[str, Any], request: Any) -> Any:
             raise RequestError(409, "this request_id was already used for a different request",
                                code="request_conflict", field="request_id", retryable=False)
         return JobSubmission(job_id=int(job.id or 0), job_ids=[int(job.id or 0)], duplicate=True)
-    logger.info("job %s runs plan %s (%s)", job.id, row.id, plan["hashes"]["creative_request_hash"])
+    logger.info("job %s runs plan %s (%s)", job.id, job.plan_id, plan["hashes"]["creative_request_hash"])
     return JobSubmission(job_id=int(job.id or 0), job_ids=[int(job.id or 0)])
 
 
@@ -383,7 +384,7 @@ async def replay_job(job_id: int, *, request_id: str | None = None) -> Any:
     if handler is None:  # pragma: no cover
         raise RequestError(500, f"no handler for {kind}", code="internal")
     rid = normalize_request_id(request_id) or f"replay-{secrets.token_hex(12)}"
-    copy = db.insert_plan(
+    replay_plan = ExecutionPlan(
         request_id=rid, request_digest=row.request_digest, creative_hash=row.creative_hash,
         execution_hash=row.execution_hash, material_hash=row.material_hash,
         schema_version=row.schema_version, resolver_version=row.resolver_version,
@@ -392,7 +393,7 @@ async def replay_job(job_id: int, *, request_id: str | None = None) -> Any:
         replay_of=row.id,
     )
     replayed, _created = await _create_and_enqueue(
-        kind, job_params(plan), handler, group_id=None, request_id=rid, plan_id=copy.id,
+        kind, job_params(plan), handler, group_id=None, request_id=rid, plan=replay_plan,
         request_digest=row.request_digest, backend_id=_backend_id(plan),
         model_key=_model_key(plan),
     )

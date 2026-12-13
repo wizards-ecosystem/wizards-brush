@@ -165,8 +165,8 @@ def _settle_leftover_jobs() -> None:
     db.init_db()
     for job in db.list_jobs(status=JobStatus.queued.value, limit=100_000):
         if job.id is not None:
-            db.update_job(job.id, status=JobStatus.canceled.value,
-                          message="canceled: left queued by an earlier test module")
+            db.set_job_status(job.id, JobStatus.canceled,
+                              message="canceled: left queued by an earlier test module")
 
 
 @pytest.fixture(scope="module")

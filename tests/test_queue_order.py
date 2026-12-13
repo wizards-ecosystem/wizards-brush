@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from backend.app import db
+from backend.app.models import JobStatus
 
 
 def _mk(kind="image_local", **kw):
@@ -14,7 +15,7 @@ def test_queued_ids_in_order_priority_then_id(client, no_queue):
     order = db.queued_ids_in_order([a.id, b.id, c.id])
     assert order == [b.id, a.id, c.id]
     # canceled jobs drop out
-    db.update_job(a.id, status="canceled")
+    db.set_job_status(a.id, JobStatus.canceled)
     assert db.queued_ids_in_order([a.id, b.id, c.id]) == [b.id, c.id]
 
 
@@ -68,7 +69,7 @@ def test_move_route_swaps_neighbors(client, no_queue):
 
 def test_move_conflicts_on_non_queued(client, no_queue):
     a = _mk()
-    db.update_job(a.id, status="done")
+    db.set_job_status(a.id, JobStatus.done)
     assert client.post(f"/api/jobs/{a.id}/move", json={"dir": "up"}).status_code == 409
     assert client.post(f"/api/jobs/{a.id}/front").status_code == 409
 

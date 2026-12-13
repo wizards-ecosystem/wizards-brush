@@ -23,7 +23,8 @@ def _db():
 def _mk(kind: str, status: str) -> int:
     job = db.create_job(kind, {"prompt": "x"})
     assert job.id is not None
-    db.update_job(job.id, status=status)
+    if status != JobStatus.queued.value:
+        db.set_job_status(job.id, JobStatus(status))
     return int(job.id)
 
 
@@ -66,7 +67,7 @@ def test_resume_is_idempotent_when_the_lane_already_has_the_job():
 
     for j in db.list_jobs(limit=200):
         if j.status == JobStatus.queued.value:
-            db.update_job(j.id, status=JobStatus.done.value)
+            db.set_job_status(j.id, JobStatus.done)
 
     register_handler("image_local", lambda job_id, params, cb: {"asset_ids": []})
     jid = _mk("image_local", JobStatus.queued.value)

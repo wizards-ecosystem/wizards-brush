@@ -243,7 +243,7 @@ def test_clear_all_removes_runs_but_keeps_recipes(client, enqueued, source):
 def test_history_pruning_keeps_jobs_a_set_points_at(client, enqueued, source):
     made = _create(client, _edit(source.id)).json()
     item = store.items_for_set(made["id"])[0]
-    db.update_job(item.job_id, status=JobStatus.error.value)
+    db.set_job_status(item.job_id, JobStatus.error)
     db.prune_job_history(keep=0)
     assert db.get_job(item.job_id) is not None
 
