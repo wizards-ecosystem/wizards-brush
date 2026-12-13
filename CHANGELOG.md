@@ -25,6 +25,12 @@ chosen per job.
   A model that is not cached is sized from the Hub before anything downloads,
   and refused in one line when the Hub cannot be reached.
 - A remote job shows its model's load stages.
+- A Colab provisioner (`REMOTE_GPU_PROVISIONER=colab`) starts a session host
+  on your own Google Colab account through the Colab CLI: it creates the
+  session, uploads this install, starts it, connects over an SSH forward and
+  stops it. The session control shows the rate and balance in compute units,
+  reconnects a closed forward, and stops a session left idle
+  (`COLAB_IDLE_STOP_MINUTES`). See `docs/colab.md`.
 - FLUX.2 klein runs image-to-image: the source is encoded and noised to the
   strength's point on klein's own 4-step schedule, so strength runs whole
   steps (0.35 runs one, 0.5 two), and identity references still condition it.
