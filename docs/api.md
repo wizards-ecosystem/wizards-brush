@@ -1033,8 +1033,10 @@ A session records a conversation over images as a tree of turns. A turn holds
 the person's words (`text`), a structured `intent`, the `state` carried after
 it, the jobs it ran and the outputs the person kept. Going back is a new turn
 whose `parent_id` is an earlier turn; nothing in a turn changes after its jobs
-are submitted except its selection. The server records `intent` as sent and
-does not act on it: the jobs are what runs.
+are submitted except its selection. A turn either sends its own `jobs`, and
+the server records `intent` as sent, or sends `"compile": true` and the server
+derives the jobs from the intent and the turn's state (see
+[Compiled turns](#compiled-turns)).
 
 ```http
 POST /api/sessions
@@ -1084,6 +1086,7 @@ stored state.
 | Route | Purpose |
 | --- | --- |
 | `GET /api/sessions?limit=50&offset=0` | Newest activity first, each with a `cover` asset and `turn_count`; `next_offset` pages |
+| `GET /api/sessions/intent-schema` | The intent's JSON Schema, the roles, the operations, the settings the compiler reads and its refusal codes |
 | `GET /api/sessions/{id}` | The session and a summary of every turn, with `children` and `status` |
 | `PATCH /api/sessions/{id}` | `title`, `archived`, or `head_turn_id` to move to another turn |
 | `DELETE /api/sessions/{id}` | Archive it; turns, jobs and assets are kept |
@@ -1098,6 +1101,163 @@ lists it under `missing` and keeps working.
 To follow a turn live, use the job ids it returned with the job WebSocket or
 `GET /api/jobs/{id}/wait`. Progress events carry the job id, `asset` events
 carry `job_id`, and terminal job events also carry the turn's `group_id`.
+
+### Compiled turns
+
+With `"compile": true` a turn sends no `jobs`: the server works them out from
+`intent` and the state the turn leaves behind, with no language model and no
+reading of free text. Sending both is `400 ambiguous_request`. The jobs are
+judged and created exactly as sent jobs are. The answer is the ordinary turn
+plus `compiled`, which is stored on the turn: reading the turn later, or
+resending its `request_id`, returns the same `compiled` without compiling
+again. Add `"dry_run": true` to see what would happen: nothing is stored or
+queued, and the answer is `{"dry_run": true, "state": ..., "compiled": ...}`.
+
+`compiled` holds:
+
+- `jobs`: the `POST /api/jobs` kind-form bodies that ran (`kind`, `params`, `inputs`);
+- `backend` (`local` or `remote`) and `backend_reason`, one sentence;
+- `prompt`: `{text, source}`, where `source` is `intent.prompt`, `text`,
+  `target`, `ancestor` or `none`;
+- `reference_plan` and `model_prompt` when the job is an edit with references,
+  as the job records them;
+- `decisions`: `[{code, message}]`, every choice that is not obvious, in order;
+- `unused`: `[{field, reason}]`, everything in the intent or state the chosen
+  kind cannot take. Nothing is dropped without being listed here.
+
+The rules:
+
+| `intent.operation` | Runs | Inputs |
+| --- | --- | --- |
+| `generate`, no image role bound | text to image (`image_local`, `image_colab`) | none; `count` is `batch` |
+| `generate`, an image role bound | reference edit (`image_edit_local`, `image_edit`) | the bound roles, no base image |
+| `edit` | reference edit | `target` as the image to edit, plus the bound roles |
+| `variations` | reference edit; text to image when nothing is kept | the kept roles, and roles this turn binds |
+| `inpaint` | `inpaint`, `inpaint_remote` | `target` and `intent.mask` |
+| `outpaint` | `outpaint` | `target` |
+| `upscale` | `upscale` | `target` |
+| `remove_background` | `matte` | `target` |
+| `other` | refused, `400 not_compilable` | send `jobs` instead |
+
+- **Image roles** are `identity`, `outfit`, `pose`, `scene` and `style`.
+  `lighting`, `composition` and `base` in the state go to `unused`: no edit
+  model takes those images. The image to edit is always `intent.target`.
+- **Variations.** A kept role that is bound uses its binding; a kept role
+  with nothing bound uses `target` for that role (`<role>_from_target`). Bound
+  roles that are neither kept nor bound by this turn are not sent
+  (`roles_not_kept`) and stay in the state. The target is never sent as the
+  image to edit (`target_not_base`): edit models keep the base image's
+  composition, so six edits of one photograph come back as six near copies of
+  it. What is kept reaches the model as references and each image gets its own
+  seed.
+- **Prompt.** `intent.prompt`, else the turn's `text`. A `variations` turn
+  does not use its text, which asks for the variations rather than describing
+  a picture: it reuses the prompt of the job that made `target` (or of the
+  turn that job ran under), else the nearest earlier turn's. The prompt is
+  not put in the state; it is recorded in `compiled.prompt`, which is where
+  later turns find it. `generate`, `edit` and `variations` with no prompt
+  anywhere are `400 missing_input` on `intent.prompt`.
+- **Backend.** `state.settings.backend` is `local`, `remote` or absent. Absent
+  means the local kind when it can run now, else the Remote GPU when its
+  worker is connected, else `503 unavailable`. An asked-for backend is never
+  swapped: it is used, or refused with `no_executor` (400) or `remote_offline`
+  / `unavailable` (503) on `state.settings.backend`.
+- **Count.** A kind with a `batch` setting gets `batch: count`; one without
+  (`image_edit`, `inpaint_remote`) gets `count` jobs (`one_job_per_image`),
+  with consecutive seeds when `state.settings.seed` is fixed. Tools make one
+  image, so `count` above 1 is `400` on `intent.count`.
+- **Settings.** Every other key in `state.settings` that is a setting of the
+  chosen kind is passed as a param and validated strictly, as `POST /api/jobs`
+  does; a bad value is refused naming `state.settings.<key>`. Keys the kind
+  does not have go to `unused`, as do `prompt` and `batch`, which come from
+  the intent.
+- **Inpaint** needs `intent.mask`, the asset id of a mask the size of the
+  target, white where it should change (`400 missing_input` names it
+  otherwise; make one with `region_mask` or `matte` in `mask` mode, or import
+  one). Other operations list a mask under `unused`.
+- **Refusals** from the job API are renamed to the field behind them:
+  `inputs.images` to `intent.target`, `inputs.mask` to `intent.mask`, a
+  role's references to `intent.references.<role>`, `state.references.<role>`
+  or `intent.target`, an over-capacity plan to `state.references` (or
+  `intent.keep` for variations), and a param to `state.settings.<key>`.
+
+The two-turn example: a character set (id 1, three faces) and an outfit set
+(id 2) are bound, a picture is made, then six more of the same person in the
+same clothes. The second turn's `target` (6) is an output of the first.
+
+```http
+POST /api/sessions/1/turns
+{"compile": true, "text": "A woman reading in a sunlit cafe, film photograph",
+ "intent": {"operation": "generate",
+            "references": {"identity": {"reference_set": 1},
+                           "outfit": {"reference_set": 2}}},
+ "request_id": "courier-turn-000000000001"}
+→ {"id": 1, "parent_id": null, "group_id": "turn-2730...", "status": "queued",
+   "state": {"references": {"identity": {"reference_set": 1, "revision": 1},
+                            "outfit": {"reference_set": 2, "revision": 1}},
+             "settings": {}},
+   "jobs": [{"id": 1, "kind": "image_edit_local", "status": "queued", ...}],
+   "compiled": {
+     "jobs": [{"kind": "image_edit_local",
+               "params": {"prompt": "A woman reading in a sunlit cafe, film photograph"},
+               "inputs": {"references": {"identity": {"reference_set": 1, "revision": 1},
+                                         "outfit": {"reference_set": 2, "revision": 1}}}}],
+     "backend": "local",
+     "backend_reason": "No backend was asked for, and the local GPU can run image_edit_local.",
+     "prompt": {"text": "A woman reading in a sunlit cafe, film photograph", "source": "text"},
+     "decisions": [
+       {"code": "generate_with_references",
+        "message": "Identity and outfit are bound, so the reference edit model makes the image instead of text alone."},
+       {"code": "prompt_from_text",
+        "message": "There is no intent.prompt, so the turn's text is the prompt."}],
+     "unused": [],
+     "reference_plan": [
+       {"index": 1, "role": "identity", "asset_id": 1, "reference_set": 1, "revision": 1},
+       {"index": 2, "role": "identity", "asset_id": 2, "reference_set": 1, "revision": 1},
+       {"index": 3, "role": "identity", "asset_id": 3, "reference_set": 1, "revision": 1},
+       {"index": 4, "role": "outfit", "asset_id": 4, "reference_set": 2, "revision": 1}],
+     "model_prompt": "A woman reading in a sunlit cafe, film photograph. Use the person from images 1, 2 and 3 and the clothing from image 4. The person: tall, short dark hair, round glasses. The clothing: a long green wool coat."},
+   "duplicate": false, ...}
+
+POST /api/sessions/1/turns
+{"parent_id": 1, "compile": true,
+ "text": "Keep the same character and outfit. Give me six more photographs",
+ "intent": {"operation": "variations", "target": 6, "count": 6,
+            "keep": ["identity", "outfit"]},
+ "request_id": "courier-turn-000000000002"}
+→ {"id": 2, "parent_id": 1, "status": "queued",
+   "state": {"references": {"identity": {"reference_set": 1, "revision": 1},
+                            "outfit": {"reference_set": 2, "revision": 1}},
+             "settings": {}},
+   "jobs": [{"id": 2, "kind": "image_edit_local", "status": "queued", ...}],
+   "compiled": {
+     "jobs": [{"kind": "image_edit_local",
+               "params": {"prompt": "A woman reading in a sunlit cafe, film photograph",
+                          "batch": 6},
+               "inputs": {"references": {"identity": {"reference_set": 1, "revision": 1},
+                                         "outfit": {"reference_set": 2, "revision": 1}}}}],
+     "backend": "local",
+     "backend_reason": "No backend was asked for, and the local GPU can run image_edit_local.",
+     "prompt": {"text": "A woman reading in a sunlit cafe, film photograph", "source": "target"},
+     "decisions": [
+       {"code": "target_not_base",
+        "message": "The target is not sent as the image to edit, so the new images are not near copies of it; what is kept reaches the model as references."},
+       {"code": "prompt_from_target",
+        "message": "There is no intent.prompt, so the prompt that made the target is used again; the turn's text asks for the variations and is not sent to the model."}],
+     "unused": [],
+     "reference_plan": [...the same four entries...],
+     "model_prompt": "A woman reading in a sunlit cafe, film photograph. Use the person from images 1, 2 and 3 and the clothing from image 4. ..."},
+   "duplicate": false, ...}
+```
+
+Months later, a turn with `"parent_id": 2` (or 1, to branch) inherits that
+turn's state, so "the same character" is still bound. Refusal codes:
+`ambiguous_request` (`compile` with `jobs`), `not_compilable`, `missing_input`
+(`intent.target`, `intent.mask`, `intent.prompt`), `invalid_request`,
+`invalid_option`, `out_of_range`, `invalid_type`,
+`no_executor`, `over_capacity`, `role_mismatch`, and the 503s `unavailable` and
+`remote_offline`. `GET /api/sessions/intent-schema` lists them with the rest of
+what a client or planner needs.
 
 ## Resources
 

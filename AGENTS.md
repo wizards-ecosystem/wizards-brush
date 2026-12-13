@@ -174,7 +174,17 @@
   instead of duplicating it. Jobs and outputs are found through the group id (no columns
   on `job`/`asset`; `prune_job_history` keeps turn jobs). State is carried per role and
   per settings key: absent inherits, a value replaces, `null` clears, and a role in
-  `intent.keep` may not also be replaced. `intent` is recorded, never interpreted here
+  `intent.keep` may not also be replaced. A turn sent with `compile: true` has its jobs
+  derived by `backend/app/intents.py`: one pure `compile(intent, state, context)` over the
+  turn's **resulting** state, with what it asks the app (availability, controls, the
+  target's prompt) passed in as `Context` so every rule is testable without a database.
+  No language model and no reading of free text; the kind comes from
+  `operations.executor_for`, never a hardcoded name per backend. Its account (`jobs`,
+  `backend_reason`, `decisions`, `unused`, `reference_plan`) is stored once in
+  `turn.compiled_json` (migration `0024`) and never recomputed, so a retried `request_id`
+  or a read months later returns the same answer. Anything the chosen kind cannot take is
+  listed in `unused`; what cannot be honoured is refused naming the intent or state field.
+  Without `compile`, `intent` is recorded and not interpreted
 - `backend/app/references.py` kinds + `backend/app/profiles.py` - character profiles are
   reference sets with a `kind` (migration `0021`), never a parallel store. `generic` keeps
   free-form roles and stores and digests exactly what it did before kinds; profile kinds take
