@@ -1,0 +1,457 @@
+"""Running a local kind on the connected session host.
+
+The queue calls `run` for a job whose kind runs locally and whose params say
+`device: "remote"`. It uploads the files the params name (once per content),
+submits the job to the host's `/api/host/jobs`, relays progress and previews,
+and saves each output as a local asset through `persist_image` /
+`persist_video_file` as the host persists it, so a batch arrives image by image.
+
+Which configured URL is a session host: the one Remote GPU URL is probed at
+`/api/host/health` by `remote_gpu_client`, which calls `remember` or `forget`.
+The transport, bounded reads and secret redaction are `remote_gpu_client`'s.
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import re
+import threading
+import time
+import uuid
+from collections.abc import Callable, Iterator, Mapping
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from .. import db, log, operations
+from ..config import settings
+from . import files
+
+logger = log.get("host-client")
+
+HEALTH_PATH = "/api/host/health"
+POLL_SECONDS = 1.0
+POLL_MISSES = 10
+STALL_SECONDS = 1800.0
+CONTROL_TIMEOUT = 30.0
+UPLOAD_TIMEOUT = 600.0
+DOWNLOAD_TIMEOUT = 300.0
+MAX_IMAGE_BYTES = 96 * 1024 * 1024
+MAX_VIDEO_BYTES = 512 * 1024 * 1024
+_NOT_SENT = ("device", "identity_ref", "face_identity_min")
+_TAG = re.compile(r"[^a-z0-9_-]")
+
+_HOST: dict[str, Any] = {}
+_LOCK = threading.Lock()
+_HASHES: dict[tuple[str, int, int], str] = {}
+
+
+class HostJobError(RuntimeError):
+    """A job the session host ran and could not finish. `tip` keeps the local
+    error rules from reading the host's failure as this machine's."""
+
+    def __init__(self, message: str, tip: str = "") -> None:
+        super().__init__(message)
+        self.tip = tip or "The job failed on the session host; its message says why."
+
+
+# ---- which host, and what it can do -----------------------------------------------------
+def remember(health: Mapping[str, Any]) -> None:
+    with _LOCK:
+        _HOST.clear()
+        _HOST.update(health)
+
+
+def forget() -> None:
+    with _LOCK:
+        _HOST.clear()
+
+
+def last_host() -> dict[str, Any] | None:
+    """The connected session host's last health answer, or None."""
+    with _LOCK:
+        return dict(_HOST) if _HOST else None
+
+
+def can_run(kind: str) -> bool:
+    host = last_host()
+    return host is not None and kind in (host.get("kinds") or [])
+
+
+def resident_models() -> tuple[str, ...]:
+    host = last_host()
+    return tuple(str(m) for m in (host or {}).get("resident_models") or [])
+
+
+async def status(max_age: float = 15.0) -> dict[str, Any] | None:
+    """The session host, re-probed with the Remote GPU when older than `max_age`."""
+    from .. import remote_gpu_client
+
+    await remote_gpu_client.remote_gpu_status(max_age)
+    return last_host()
+
+
+def blocker(kind: str, host: Mapping[str, Any] | None) -> str | None:
+    """Why `kind` cannot be sent to the session host now, or None."""
+    row = operations.find(kind)
+    if row is not None and row.host_refusal:
+        return f"{kind} cannot run on a session host: {row.host_refusal}"
+    if row is None or row.backend != "local":
+        return f"{kind} runs only on the Remote GPU worker; device does not apply to it."
+    if host is None:
+        return ("No session host is connected. Start a Brush install with SESSION_HOST=true "
+                "and API_TOKEN set, and put its URL and token in Settings -> Connections.")
+    if kind not in (host.get("kinds") or []):
+        return f"The connected session host cannot run {kind} now."
+    return None
+
+
+# ---- the transport ----------------------------------------------------------------------
+@contextlib.contextmanager
+def _session() -> Iterator[httpx.Client]:
+    from .. import remote_gpu_client
+
+    url, secret = remote_gpu_client.connection()
+    if not url:
+        raise RuntimeError("No session host is connected: no Remote GPU URL is set.")
+    with httpx.Client(base_url=url, headers={"X-API-Token": secret},
+                      timeout=CONTROL_TIMEOUT) as http:
+        yield http
+
+
+def _redacted(text: str) -> str:
+    from ..remote_gpu_client import redacted
+
+    return redacted(text)
+
+
+def _call(http: httpx.Client, method: str, path: str, *, limit: int,
+          timeout: float = CONTROL_TIMEOUT, **kwargs: Any) -> tuple[int, bytes]:
+    from ..remote_gpu_client import _sync_request
+
+    try:
+        return _sync_request(http, method, path, limit=limit, timeout=timeout, **kwargs)
+    except (httpx.TransportError, httpx.TimeoutException) as error:
+        raise RuntimeError(f"Session host unreachable: {_redacted(str(error))}") from error
+
+
+def _json(data: bytes) -> dict[str, Any]:
+    from ..remote_gpu_client import _json_object
+
+    return _json_object(data, "session host")
+
+
+def _refusal(code: int, data: bytes) -> tuple[str, str]:
+    """(message, code) from a host's problem body."""
+    try:
+        body = _json(data)
+    except RuntimeError:
+        return data[:300].decode("utf-8", errors="replace"), ""
+    return str(body.get("detail") or body), str(body.get("code") or "")
+
+
+# ---- uploads ----------------------------------------------------------------------------
+def _sha256(path: Path) -> str:
+    stat = path.stat()
+    key = (str(path), stat.st_size, stat.st_mtime_ns)
+    with _LOCK:
+        known = _HASHES.get(key)
+    if known is not None:
+        return known
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    value = digest.hexdigest()
+    with _LOCK:
+        _HASHES[key] = value
+    return value
+
+
+def _chunks(path: Path) -> Iterator[bytes]:
+    with path.open("rb") as handle:
+        yield from iter(lambda: handle.read(1 << 20), b"")
+
+
+def _upload(http: httpx.Client, sha: str, path: Path, *, force: bool = False) -> None:
+    from ..remote_gpu_client import MAX_CONTROL_RESPONSE_BYTES
+
+    if not force:
+        code, _ = _call(http, "HEAD", f"/api/host/files/{sha}", limit=MAX_CONTROL_RESPONSE_BYTES)
+        if code == 200:
+            return
+    code, data = _call(http, "PUT", f"/api/host/files/{sha}", limit=MAX_CONTROL_RESPONSE_BYTES,
+                       timeout=UPLOAD_TIMEOUT, content=_chunks(path),
+                       headers={"Content-Length": str(path.stat().st_size)})
+    if code != 200:
+        message, _ = _refusal(code, data)
+        raise RuntimeError(f"Session host refused an upload ({code}): {_redacted(message)}")
+
+
+def outgoing(kind: str, params: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Path],
+                                                            dict[str, Path], str | None]:
+    """(params to send, client path -> file, adapter name -> file, model repo).
+
+    An adapter missing here is dropped from what is sent, as the local
+    handler would drop it; the host never substitutes its own copy.
+    """
+    from .. import loras
+
+    sent = {key: value for key, value in params.items() if key not in _NOT_SENT}
+    if isinstance(sent.get("loras"), list):
+        sent["loras"] = list(sent["loras"])
+    if isinstance(sent.get("src_meta"), Mapping):
+        sent["src_meta"] = dict(sent["src_meta"])
+        if isinstance(sent["src_meta"].get("loras"), list):
+            sent["src_meta"]["loras"] = list(sent["src_meta"]["loras"])
+    adapters: dict[str, Path] = {}
+    for _where, entries, index in reversed(list(files.lora_entries(sent))):
+        name = files.lora_name(entries[index])
+        found = loras.resolve_path(name) if name else None
+        if found is None:
+            del entries[index]
+        else:
+            adapters[name] = found
+    inputs: dict[str, Path] = {}
+    for key, paths in files.file_values(sent).items():
+        for raw in paths:
+            path = Path(raw)
+            if not path.is_file():
+                raise RuntimeError(f"{key}: an input file is missing from disk; if this is a "
+                                   "rerun, the original upload may have been swept.")
+            inputs[raw] = path
+    row = operations.executor(kind)
+    model = None
+    if row.model_keyed:
+        from ..generators import variants
+
+        model = variants.resolve(params.get("model_variant"), lane=row.variant_lane)
+    return sent, inputs, adapters, model
+
+
+def _client_id(job_id: int) -> str:
+    """The host's idempotency key for this job: stored before submit, so a retry
+    after a lost response finds the same host job."""
+    job = db.get_job(job_id)
+    if job is not None and job.remote_client_id:
+        return job.remote_client_id
+    client_id = uuid.uuid4().hex
+    db.set_remote_identity(job_id, client_id)
+    return client_id
+
+
+def _submit(http: httpx.Client, kind: str, sent: dict[str, Any], inputs: dict[str, Path],
+            adapters: dict[str, Path], model: str | None, client_id: str) -> int:
+    from ..remote_gpu_client import MAX_CONTROL_RESPONSE_BYTES
+
+    shas = {raw: _sha256(path) for raw, path in inputs.items()}
+    adapter_shas = {name: _sha256(path) for name, path in adapters.items()}
+    every = {**{shas[r]: p for r, p in inputs.items()},
+             **{adapter_shas[n]: p for n, p in adapters.items()}}
+    body = {"kind": kind, "params": sent, "files": shas, "loras": adapter_shas,
+            "model": model, "request_id": client_id}
+    for attempt in range(2):
+        for sha, path in every.items():
+            _upload(http, sha, path, force=attempt > 0)
+        code, data = _call(http, "POST", "/api/host/jobs", limit=MAX_CONTROL_RESPONSE_BYTES,
+                           json=body)
+        if code == 200:
+            job_id = _json(data).get("job_id")
+            if not isinstance(job_id, int):
+                raise RuntimeError("Session host returned an invalid job id")
+            return job_id
+        message, problem = _refusal(code, data)
+        if problem == "missing_upload" and attempt == 0:
+            continue
+        if code >= 500:
+            raise RuntimeError(f"Session host error {code}: {_redacted(message)}")
+        raise HostJobError(f"Session host refused the job ({code}): {_redacted(message)}",
+                           tip="The session host refused this job; its message says what to "
+                               "change.")
+    raise RuntimeError("Session host kept losing the uploaded files")
+
+
+# ---- outputs ----------------------------------------------------------------------------
+def _download(http: httpx.Client, output: Mapping[str, Any]) -> bytes:
+    limit = MAX_VIDEO_BYTES if output.get("kind") == "video" else MAX_IMAGE_BYTES
+    code, data = _call(http, "GET", f"/api/host/assets/{int(output['asset_id'])}/file",
+                       limit=limit, timeout=DOWNLOAD_TIMEOUT)
+    if code != 200:
+        raise RuntimeError(f"Session host output download failed ({code})")
+    if hashlib.sha256(data).hexdigest() != output.get("sha256"):
+        raise RuntimeError("A session host output did not match its SHA-256")
+    return data
+
+
+def _image(data: bytes):
+    from PIL import Image
+
+    from ..remote_gpu_client import MAX_REMOTE_IMAGE_PIXELS, MAX_REMOTE_IMAGE_SIDE
+
+    try:
+        with Image.open(io.BytesIO(data)) as opened:
+            width, height = opened.size
+            if (width <= 0 or height <= 0 or max(width, height) > MAX_REMOTE_IMAGE_SIDE
+                    or width * height > MAX_REMOTE_IMAGE_PIXELS):
+                raise RuntimeError("A session host image exceeded the safe size limit")
+            opened.load()
+            return opened.copy()
+    except RuntimeError:
+        raise
+    except Exception as error:
+        raise RuntimeError("Session host returned an invalid image") from error
+
+
+def _meta(output: Mapping[str, Any], host: Mapping[str, Any], host_job: int) -> dict[str, Any]:
+    raw = output.get("meta")
+    meta = {k: v for k, v in (raw.items() if isinstance(raw, Mapping) else [])
+            if k not in ("client", "metadata_embed_error")}
+    device = host.get("device") if isinstance(host.get("device"), Mapping) else {}
+    meta["ran_on"] = {"device": "remote", "gpu": (device or {}).get("name"),
+                      "host_version": host.get("version"), "host_job_id": host_job}
+    return meta
+
+
+def _judge_identity(img: Any, params: Mapping[str, Any], meta: dict[str, Any]) -> None:
+    """The identity check the local handler would make, made here: a character
+    reference set and its face embeddings live in this install's database."""
+    if not params.get("identity_ref"):
+        return
+    from ..routers.images import _identity_check
+
+    warnings = list(meta.get("warnings") or [])
+    record = _identity_check(img.convert("RGB"), dict(params),
+                             list(params.get("reference_plan") or []),
+                             list(params.get("image_paths") or []), warnings)
+    if record is not None:
+        meta["identity"] = record
+    if warnings:
+        meta["warnings"] = warnings
+
+
+def _adopt(http: httpx.Client, job_id: int, params: Mapping[str, Any],
+           output: Mapping[str, Any], host: Mapping[str, Any], host_job: int) -> int:
+    from ..routers.common import persist_image, persist_video_file
+
+    data = _download(http, output)
+    generator = str(output.get("generator") or "remote")
+    tag = _TAG.sub("", generator.split(":")[-1].lower()) or "remote"
+    meta = _meta(output, host, host_job)
+    if output.get("kind") == "video":
+        from ..utils.io import stamp_name
+
+        settings.ensure_dirs()
+        temporary = settings.videos_dir / f"_persist_{stamp_name(tag, 'mp4')}"
+        temporary.write_bytes(data)
+        try:
+            return persist_video_file(temporary, job_id=job_id, generator=generator, meta=meta,
+                                      tag=tag, post_interpolate=False, cb=lambda *a, **k: None)
+        finally:
+            temporary.unlink(missing_ok=True)
+    img = _image(data)
+    _judge_identity(img, params, meta)
+    return persist_image(img, job_id=job_id, generator=generator, meta=meta, tag=tag)
+
+
+# ---- the job ----------------------------------------------------------------------------
+def run(job_id: int, kind: str, params: Mapping[str, Any],
+        cb: Callable[..., None]) -> dict[str, Any]:
+    """Run one job on the session host; the handler-shaped result with local ids."""
+    from ..queue import CancelledJob, SkipItem
+    from ..remote_gpu_client import MAX_CONTROL_RESPONSE_BYTES, MAX_PREVIEW_BYTES
+
+    host = last_host()
+    if (why := blocker(kind, host)) is not None:
+        raise HostJobError(why, tip=why)
+    assert host is not None
+    sent, inputs, adapters, model = outgoing(kind, params)
+    client_id = _client_id(job_id)
+    cb(0.01, "sending to the session host")
+    with _session() as http:
+        host_job = _submit(http, kind, sent, inputs, adapters, model, client_id)
+        adopted: dict[int, int] = {}
+        order: list[int] = []
+        last_seq = 0
+        misses = 0
+        last_change, last_seen = time.monotonic(), None
+        try:
+            while True:
+                try:
+                    code, data = _call(http, "GET", f"/api/host/jobs/{host_job}",
+                                       limit=MAX_CONTROL_RESPONSE_BYTES)
+                    if code >= 500:
+                        raise RuntimeError(f"Session host error {code}")
+                    if code != 200:
+                        message, _ = _refusal(code, data)
+                        raise HostJobError(f"Session host lost the job ({code}): "
+                                           f"{_redacted(message)}")
+                    state = _json(data)
+                    misses = 0
+                except HostJobError:
+                    raise
+                except RuntimeError as error:
+                    misses += 1
+                    if misses > POLL_MISSES:
+                        raise RuntimeError(f"Session host connection lost: {error}") from error
+                    cb(max(0.02, last_seen[0] if last_seen else 0.02),
+                       "session host link hiccup, retrying")
+                    time.sleep(min(POLL_SECONDS * misses, 15))
+                    continue
+                for output in state.get("outputs") or []:
+                    remote_id = int(output["asset_id"])
+                    if remote_id not in adopted:
+                        adopted[remote_id] = _adopt(http, job_id, params, output, host, host_job)
+                        order.append(remote_id)
+                status = str(state.get("status") or "")
+                progress = float(state.get("progress") or 0.0)
+                message = str(state.get("message") or status)
+                preview = None
+                seq = int(state.get("preview_seq") or 0)
+                if seq > last_seq:
+                    last_seq = seq
+                    with contextlib.suppress(RuntimeError):
+                        code, body = _call(http, "GET", f"/api/host/jobs/{host_job}/preview",
+                                           limit=MAX_PREVIEW_BYTES)
+                        preview = body if code == 200 and body else None
+                seen = (progress, message, status, len(adopted))
+                now = time.monotonic()
+                if seen != last_seen:
+                    last_change, last_seen = now, seen
+                if status == "done":
+                    _ack(http, host_job)
+                    return {"asset_ids": [adopted[i] for i in order], "host_job_id": host_job}
+                if status == "error":
+                    _ack(http, host_job)
+                    raise HostJobError(f"Session host job failed: "
+                                       f"{_redacted(str(state.get('error') or 'unknown'))}",
+                                       tip=_redacted(str(state.get("tip") or "")))
+                if status == "canceled":
+                    _ack(http, host_job)
+                    raise HostJobError("The job was canceled on the session host.")
+                try:
+                    cb(progress, f"session host: {message}" if message else "session host",
+                       preview=preview)
+                except SkipItem:
+                    with contextlib.suppress(RuntimeError):
+                        _call(http, "POST", f"/api/host/jobs/{host_job}/skip",
+                              limit=MAX_CONTROL_RESPONSE_BYTES)
+                if status == "running" and now - last_change > STALL_SECONDS:
+                    raise RuntimeError(f"Session host job stalled: no progress for "
+                                       f"{STALL_SECONDS:g} seconds")
+                time.sleep(POLL_SECONDS)
+        except CancelledJob:
+            _ack(http, host_job)
+            raise
+
+
+def _ack(http: httpx.Client, host_job: int) -> None:
+    """Let the host delete the job's outputs and uploads; its TTL reclaims them
+    when this never arrives."""
+    from ..remote_gpu_client import MAX_CONTROL_RESPONSE_BYTES
+
+    try:
+        _call(http, "POST", f"/api/host/jobs/{host_job}/ack", limit=MAX_CONTROL_RESPONSE_BYTES)
+    except Exception:
+        logger.debug("ack of host job %s failed", host_job, exc_info=True)

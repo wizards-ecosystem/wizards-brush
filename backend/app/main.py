@@ -33,6 +33,7 @@ from .routers import (
     collections,
     evaluations,
     grid,
+    host,
     job_api,
     jobs,
     library,
@@ -137,6 +138,10 @@ def _warm_and_sweep() -> None:
 async def lifespan(app: FastAPI):
     import threading
 
+    from .remote.host import startup_problem
+
+    if problem := startup_problem():
+        raise RuntimeError(problem)
     setup_hf_env()
     # NOTIFY_IDLE_SECONDS lives in settings; the watcher is built at import time
     # with a module default. Without this the setting is documented and inert.
@@ -421,7 +426,7 @@ for r in (system.router, settings_router.router, remote_gpu_router.router,
           wildcards.router, loras.router, collections.router, grid.router,
           variant_sets.router, recipes.router, studio.router, resources.router,
           resource_imports.router, targets.router, reference_sets.router,
-          artifacts.router, canvas.router, sessions.router, training.router):
+          artifacts.router, canvas.router, sessions.router, training.router, host.router):
     app.include_router(r, prefix="/api", responses=error_responses(401))
 
 # Streamable HTTP MCP. The mount matches /api/mcp/ and below. The exact route

@@ -12,6 +12,9 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 MAX_REQUEST_BYTES = 128 * 1024 * 1024
+# A session host takes adapter uploads, which outgrow MAX_REQUEST_BYTES.
+HOST_UPLOAD_PREFIX = "/api/host/files/"
+HOST_UPLOAD_BYTES = 4 * 1024 ** 3
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _FRAME_HEADERS = {
     "content-security-policy": "frame-ancestors 'none'",
@@ -180,10 +183,13 @@ class BrowserSecurityMiddleware:
             await self._http_error(response_send, 404, "not found")
             return
 
+        limit = self.max_body_bytes
+        if getattr(self.settings, "session_host", False) and path.startswith(HOST_UPLOAD_PREFIX):
+            limit = HOST_UPLOAD_BYTES
         content_length = headers.get("content-length")
         if content_length:
             try:
-                if int(content_length) > self.max_body_bytes:
+                if int(content_length) > limit:
                     await self._http_error(response_send, 413, "request body too large")
                     return
             except ValueError:
@@ -198,7 +204,7 @@ class BrowserSecurityMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 consumed += len(message.get("body", b""))
-                if consumed > self.max_body_bytes:
+                if consumed > limit:
                     raise _BodyTooLarge
             return message
 

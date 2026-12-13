@@ -357,13 +357,46 @@ async def remote_gpu_health() -> dict:
     return answer
 
 
+async def _session_host(c: httpx.AsyncClient, url: str, secret: str) -> dict | None:
+    """The URL's session host health when it is a Brush session host, else None.
+
+    One URL serves either kind of remote: an old worker answers this path 404.
+    """
+    from .remote import client
+
+    try:
+        async with c.stream(
+            "GET", f"{url}{client.HEALTH_PATH}",
+            headers={"X-API-Token": secret, "Accept-Encoding": "identity"},
+        ) as response:
+            status = response.status_code
+            data = await _aread_bounded(response, MAX_CONTROL_RESPONSE_BYTES)
+        if status == 200:
+            body = _json_object(data, "session host health")
+            if body.get("role") == "session_host":
+                client.remember(body)
+                return body
+    except Exception:  # noqa: BLE001 — not a session host; the worker probe follows
+        pass
+    client.forget()
+    return None
+
+
 async def _check_health() -> dict:
     url, secret = _base_and_secret()
     if not url:
+        from .remote import client
+
+        client.forget()
         _LAST_HEALTH.update(connected=False, features=[])
         return {"connected": False, "url": "", "reason": "no url set"}
     try:
         async with httpx.AsyncClient(timeout=8) as c:
+            if (host := await _session_host(c, url, secret)) is not None:
+                _LAST_HEALTH.update(connected=False, features=[])
+                return {"connected": False, "url": url, "session_host": host,
+                        "reason": "the URL is a Brush session host, which runs local kinds "
+                                  "sent with device remote, not a Remote GPU worker"}
             async with c.stream(
                 "GET", f"{url}/health",
                 headers={"X-Gen-Secret": secret, "Accept-Encoding": "identity"},

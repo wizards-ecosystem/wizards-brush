@@ -249,6 +249,9 @@ class Settings(BaseSettings):
     # Name recorded on jobs submitted with the API token (not the browser UI,
     # and not MCP). Empty means those jobs are tagged "api".
     api_token_name: str = Field(default="", alias="API_TOKEN_NAME")
+    # Serve /api/host/*: this install runs jobs other Brush installs send with
+    # `device: "remote"`. Refuses to start without API_TOKEN, which is the auth.
+    session_host: bool = Field(default=False, alias="SESSION_HOST")
     # File export privacy. Reproducibility metadata and the standardized AI
     # provenance declaration are separate choices because their audiences and
     # disclosure consequences differ.
