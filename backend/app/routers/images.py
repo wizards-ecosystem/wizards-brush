@@ -223,6 +223,7 @@ def common_params(p: dict, kind: str) -> dict:
         "post_scale": as_int(p.get("post_scale"), 4, 2, 4),
         "post_detail": post_detail,
         "detail_prompt": (p.get("detail_prompt", "") or "")[:MAX_PROMPT],
+        **({"detail_faces": _detail_faces(p.get("detail_faces"))} if post_detail else {}),
         "combinatorial": bool(p.get("combinatorial", False)),
         "speed_mode": speed,
         # New forms state their syntax. Legacy rows lack this key and handlers
@@ -280,6 +281,13 @@ def common_params(p: dict, kind: str) -> dict:
 
 
 _common_params = common_params  # the historical name, still imported by callers
+
+
+def _detail_faces(raw: object) -> str:
+    """Which faces a generation's detail pass re-renders; "small" unless asked."""
+    from ..generators.detailer import DETAIL_FACES
+
+    return str(raw) if raw in DETAIL_FACES else "small"
 
 
 def refuse_adjusted(raw: dict, params: dict) -> None:
@@ -628,6 +636,13 @@ def _reference_meta(plan: Sequence[dict[str, Any]], model_prompt: str,
     return out
 
 
+def identity_images(plan: Sequence[dict[str, Any]],
+                    images: Sequence[Image.Image]) -> list[Image.Image]:
+    """The images a reference plan sends in the identity role, in its order."""
+    return [image for entry, image in zip(plan, images, strict=False)
+            if entry.get("role") == "identity"]
+
+
 def _local_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
     """FLUX.2 klein reference editing: every image in `image_paths`, in order."""
     from ..generators import local_image
@@ -676,7 +691,8 @@ def _local_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
         gen_w, gen_h = img.size
         img, post = apply_image_post(
             img, params, cb, start=denoise_end, end=item_end, metrics=metrics,
-            warnings=warnings, seed=seed, model=model)
+            warnings=warnings, seed=seed, model=model,
+            identity_images=identity_images(plan, references))
         identity = _identity_check(img, params, plan, paths, warnings)
         meta = image_meta(params, img, prompt=prompt, seed=seed, negative_prompt=negative,
                           width=gen_w, height=gen_h, post=post,
@@ -914,7 +930,7 @@ def _remote_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
         cb=lambda f, m, preview=None: cb(0.05 + 0.85 * f, m, preview=preview))
     gen_w, gen_h = raw.size
     img, post = apply_image_post(raw, params, cb, start=0.9, end=1.0, warnings=warnings,
-                                 seed=seed)
+                                 seed=seed, identity_images=identity_images(plan, sources))
     identity = _identity_check(img, params, plan, paths, warnings)
     meta = image_meta(params, img, prompt=prompt, seed=seed, inputs=len(paths),
                       negative_prompt=negative,

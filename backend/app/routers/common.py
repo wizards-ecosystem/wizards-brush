@@ -502,6 +502,12 @@ def resolve_finish(p: dict) -> tuple[str, bool, bool, bool]:
 
 
 # ---- post-processing applied inline after a generation --------------------
+def _adapter_name(entry: Any) -> str:
+    if isinstance(entry, dict):
+        return str(entry.get("path") or entry.get("name") or "")
+    return str(entry)
+
+
 def _post_failed(warnings: list[str] | None, step: str, error: Exception) -> None:
     if warnings is not None:
         reason = str(error).strip().splitlines()[0] if str(error).strip() else type(error).__name__
@@ -512,6 +518,7 @@ def apply_image_post(
     img: Image.Image, params: dict, cb: ProgressCb, *, start: float = 0.85, end: float = 1.0,
     metrics: dict[str, float] | None = None, warnings: list[str] | None = None,
     seed: int | None = None, model: str | None = None,
+    identity_images: Sequence[Image.Image] = (),
 ) -> tuple[Image.Image, list[Any]]:
     """Run optional detailer / upscale / face-restore on a freshly generated image.
 
@@ -530,9 +537,14 @@ def apply_image_post(
     passes a list, and never appears in `applied`.
 
     `seed` is the batch item's own seed and `model` the local model that made
-    the image. A job from another lane passes no model: its variant name means
-    a different model here, so the detail pass runs the local default without
-    the job's adapters, and its record names the model that ran."""
+    the image, and `identity_images` the job's identity references, which the
+    detail pass conditions each face on where the model takes them. A job from
+    another lane passes no model: its variant name means a different model
+    here, so the detail pass runs the local default without the job's adapters
+    and says so, unless the job has adapters or an identity reference, when it
+    does not run at all (`detailer.choose_model`). `detail_faces` "small"
+    re-renders only faces below `detailer.SMALL_FACE_FRACTION`; a job stored
+    without it re-renders every face, as it did."""
     applied: list[Any] = []
     steps = params.get("finish_steps") or []
     if not (params.get("post_detail") or params.get("post_face") or params.get("post_upscale")
@@ -564,24 +576,33 @@ def apply_image_post(
         try:
             from ..generators import detailer, local_image, variants
 
-            detail_model = model or local_image.resolve_model(None)
+            loras = list(params.get("loras") or [])
+            detail_model, switched = detailer.choose_model(
+                model, default=local_image.resolve_model(None), adapters=loras,
+                identity=bool(identity_images or params.get("identity_ref")))
+            if switched and warnings is not None:
+                warnings.append(switched)
             recipe = variants.by_repo(detail_model)
             detail_seed = int(seed if seed is not None else params.get("seed", 0) or 0)
             detail_steps = recipe.refine_steps if recipe else None
             detail_guidance = recipe.guidance if recipe else None
-            img, regions = detailer.refine(
+            faces = str(params.get("detail_faces") or "all")
+            detail = detailer.refine(
                 img, prompt=params.get("detail_prompt", ""),
                 negative=params.get("negative_prompt", ""),
                 steps=detail_steps, guidance=detail_guidance, seed=detail_seed,
                 model=detail_model,
-                loras=list(params.get("loras") or []) if model else [],
+                loras=loras if model else [],
                 sampler=str(params.get("sampler") or "default") if model else "default",
+                references=list(identity_images) if model else [], faces=faces,
                 warnings=warnings, metrics=metrics,
                 progress_cb=lambda f, m, preview=None: emit(lo + (hi - lo) * f, m, preview),
             )
-            applied.append({"operation": "detail", "model": detail_model, "regions": regions,
-                            "seed": detail_seed, "steps": detail_steps,
-                            "guidance": detail_guidance})
+            img = detail.image
+            applied.append({"operation": "detail", "model": detail_model, **detail.record(),
+                            "faces": faces, "seed": detail_seed, "steps": detail_steps,
+                            "guidance": detail_guidance,
+                            "adapters": [_adapter_name(a) for a in loras] if model else []})
         except (CancelledJob, SkipItem):
             raise
         except Exception as e:  # noqa: BLE001
