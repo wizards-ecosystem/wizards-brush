@@ -34,7 +34,8 @@ from backend.app import queue as qmod
 from backend.app.backends import local as local_backend
 from backend.app.config import settings
 from backend.app.edit_references import RoleGroup, allocate, bind
-from backend.app.generators import identity, local_image
+from backend.app.engine.residency import Placement
+from backend.app.generators import components, identity, local_image
 from backend.app.models import Job, JobStatus
 from backend.app.problems import RequestError
 from backend.app.references import ROLES
@@ -412,7 +413,7 @@ def klein(monkeypatch, klein_slot):
             return SimpleNamespace(images=[out])
 
     @contextlib.contextmanager
-    def locked(model, rep):
+    def locked(model, rep, **kwargs):
         yield {"transformer": transformer}, (Flux2KleinPipeline, None, None)
 
     class Generator:
@@ -433,9 +434,11 @@ def klein(monkeypatch, klein_slot):
 
     monkeypatch.setattr(local_backend, "_DEVICE", ("test GPU", 16.0))
     monkeypatch.setattr(local_image, "_model_locked", locked)
-    monkeypatch.setitem(local_image._STATE, KLEIN, {
-        "components": {"transformer": transformer}, "classes": (),
-        "init_config": {"is_distilled": True}})
+    store = components.Store()
+    store.assemblies[KLEIN] = components.Assembly(
+        model=KLEIN, keys={}, aux={}, classes=(), init_config={"is_distilled": True},
+        placement=Placement.GPU)
+    monkeypatch.setattr(local_image, "_STORE", store)
     state.running = running
     return state
 

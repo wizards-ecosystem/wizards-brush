@@ -13,7 +13,8 @@ from PIL import Image
 
 from backend.app.backends import local as local_backend
 from backend.app.engine.families import Operation, by_id
-from backend.app.generators import local_image
+from backend.app.engine.residency import Placement
+from backend.app.generators import components, local_image
 from backend.app.generators.base import dims_for_ratio
 
 KLEIN = "black-forest-labs/FLUX.2-klein-4B"
@@ -64,7 +65,7 @@ def klein(monkeypatch):
             return SimpleNamespace(images=[_picture(kwargs["width"], kwargs["height"])])
 
     @contextlib.contextmanager
-    def locked(model, rep):
+    def locked(model, rep, **kwargs):
         yield {"transformer": transformer}, (Flux2KleinPipeline, None, None)
 
     class Generator:
@@ -78,9 +79,11 @@ def klein(monkeypatch):
         Generator=Generator, cuda=SimpleNamespace(is_available=lambda: False)))
     monkeypatch.setattr(local_backend, "_DEVICE", ("test GPU", 16.0))
     monkeypatch.setattr(local_image, "_model_locked", locked)
-    monkeypatch.setitem(local_image._STATE, KLEIN, {
-        "components": {"transformer": transformer}, "classes": (),
-        "init_config": {"is_distilled": True}})
+    store = components.Store()
+    store.assemblies[KLEIN] = components.Assembly(
+        model=KLEIN, keys={}, aux={}, classes=(), init_config={"is_distilled": True},
+        placement=Placement.GPU)
+    monkeypatch.setattr(local_image, "_STORE", store)
     return SimpleNamespace(built=built, calls=calls, transformer=transformer)
 
 
@@ -198,6 +201,19 @@ def test_cancellation_from_the_step_callback_stops_the_edit(klein, monkeypatch):
         _edit(progress_cb=progress)
 
 
+def test_an_offloaded_model_runs_and_the_job_is_told_why(klein):
+    assembly = local_image._STORE.assemblies[KLEIN]
+    assembly.placement = Placement.OFFLOAD
+    assembly.offload_reason = "it needs about 13.0 GB of GPU memory and at most 9.0 can be freed"
+    _, values = _edit()
+    assert len(klein.calls) == 1
+    assert any(w.startswith("FLUX.2-klein-4B ran with CPU offload")
+               and "at most 9.0 can be freed" in w for w in values["warnings"])
+    assembly.placement = Placement.GPU
+    _, values = _edit()
+    assert not any("CPU offload" in w for w in values["warnings"])
+
+
 def test_the_full_schedule_runs(klein):
     assert local_image.effective_step_count("reference_edit", 4, 0.3, KLEIN) == 4
 
@@ -215,14 +231,3 @@ def test_the_mirrored_reference_rules_match_the_installed_pipeline():
 def test_reference_editing_never_builds_a_pipeline_with_from_pipe():
     assert "from_pipe(" not in Path(local_image.__file__).read_text(encoding="utf-8")
     assert by_id("flux2").class_for(Operation.REFERENCE_EDIT) == "Flux2KleinPipeline"
-
-
-def test_declared_scalar_settings_are_kept_and_module_entries_are_not():
-    class Pipe:
-        def __init__(self, vae=None, scheduler=None, is_distilled=False):
-            pass
-
-    pipe = Pipe()
-    pipe.config = {"vae": ["diffusers", "AutoencoderKLFlux2"], "scheduler": None,
-                   "is_distilled": True, "_class_name": "Flux2KleinPipeline"}
-    assert local_image._init_config(pipe) == {"is_distilled": True}

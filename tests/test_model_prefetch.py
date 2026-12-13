@@ -1,7 +1,7 @@
 """First-use model bytes are fetched before the process-global GPU section."""
 from __future__ import annotations
 
-from backend.app.generators import local_image, quant
+from backend.app.generators import components, local_image, quant
 from backend.app.generators.base import LoadReporter
 
 
@@ -40,7 +40,7 @@ def test_model_prefetch_finishes_before_gpu_lock(monkeypatch):
         events.append(f"prefetch:{force_base}")
         return force_base
 
-    def get(model, rep, *, local_files_only=False, force_base=False):
+    def get(model, rep, *, working=0, local_files_only=False, force_base=False):
         assert lock.active
         assert local_files_only is True
         events.append("load")
@@ -68,7 +68,7 @@ def test_nunchaku_fallback_fetches_base_after_releasing_gpu(monkeypatch):
         force_values.append(force_base)
         return force_base
 
-    def get(model, rep, *, local_files_only=False, force_base=False):
+    def get(model, rep, *, working=0, local_files_only=False, force_base=False):
         nonlocal loads
         assert lock.active
         loads += 1
@@ -94,7 +94,7 @@ def test_nunchaku_prefetch_omits_the_repositories_full_transformer(monkeypatch):
         def download(cls, model, **kwargs):
             captured.update(kwargs)
 
-    local_image._STATE.clear()
+    monkeypatch.setattr(local_image, "_STORE", components.Store())
     monkeypatch.setattr(local_image, "resolve_classes", lambda model: (Pipeline, None, None))
     monkeypatch.setattr(local_image, "_assert_download_space", lambda model, rep: None)
     monkeypatch.setattr(local_image, "_pipeline_policy", lambda cls: {})
@@ -115,7 +115,7 @@ def test_missing_nunchaku_checkpoint_prefetches_the_base_transformer(monkeypatch
         def download(cls, model, **kwargs):
             captured.update(kwargs)
 
-    local_image._STATE.clear()
+    monkeypatch.setattr(local_image, "_STORE", components.Store())
     monkeypatch.setattr(local_image, "resolve_classes", lambda model: (Pipeline, None, None))
     monkeypatch.setattr(local_image, "_assert_download_space", lambda model, rep: None)
     monkeypatch.setattr(local_image, "_pipeline_policy", lambda cls: {})

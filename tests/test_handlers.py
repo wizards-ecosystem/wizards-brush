@@ -203,10 +203,11 @@ def test_controlnet_refuses_to_run_under_cpu_offload(monkeypatch):
     import pytest
     from PIL import Image as _Image
 
+    from backend.app.engine.residency import OffloadMode
     from backend.app.generators import local_image
 
-    monkeypatch.setattr(local_image.settings, "local_offload", True)
-    with pytest.raises(RuntimeError, match="LOCAL_OFFLOAD=false"):
+    monkeypatch.setattr(local_image.settings, "local_offload", OffloadMode.ON)
+    with pytest.raises(RuntimeError, match="LOCAL_OFFLOAD=on"):
         local_image.generate_control(
             prompt="x", seed=1, width=512, height=512,
             control_image=_Image.new("RGB", (512, 512)),

@@ -60,7 +60,7 @@ def test_raise_non_oom_preserves_the_original_exception():
 @pytest.mark.parametrize(("exc", "expect"), [
     (RuntimeError("CUDA out of memory"), "lower quality tier"),
     (RuntimeError("mat1 and mat2 shapes cannot be multiplied"), "different model"),
-    (RuntimeError("ControlNet needs LOCAL_OFFLOAD=false"), "CPU offload"),
+    (RuntimeError("ControlNet cannot run with CPU offload: LOCAL_OFFLOAD=on"), "CPU-offloaded"),
     (RuntimeError("Remote GPU is not connected — paste the URL"), "HTTPS URL"),
     (RuntimeError("Remote GPU lost this job — the worker was restarted"), "queue the job again"),
     (RuntimeError("401 Client Error: Unauthorized"), "Hugging Face token"),

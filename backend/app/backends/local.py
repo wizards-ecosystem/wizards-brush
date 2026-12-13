@@ -7,6 +7,7 @@ is a function call, and the lane already dispatches those.
 from __future__ import annotations
 
 import sys
+from typing import Any
 
 from ..config import settings
 from .base import Backend, BackendKind, Health, ModelInfo
@@ -147,12 +148,57 @@ def unavailable_reason() -> str:
 
 def _resident() -> tuple[str, ...]:
     try:
-        from ..generators.local_image import resident_model
+        from ..generators.local_image import resident_models
 
-        m = resident_model()
-        return (m,) if m else ()
+        return resident_models()
     except Exception:  # noqa: BLE001
         return ()
+
+
+_OFFLOAD_MEANING = {
+    "auto": "models stay on the GPU when they fit and are CPU-offloaded only when they cannot",
+    "on": "every model runs CPU-offloaded, which is slower; auto keeps a model on the GPU "
+          "when it fits",
+    "off": "a model that does not fit the free GPU memory fails instead of offloading",
+}
+
+
+def gpu_state() -> dict[str, Any]:
+    """The local GPU and what it holds now, so a client can tell whether a job will load.
+
+    Read-only: it never loads a model and never imports torch. Free memory is
+    reported only once torch is already loaded (a generation has run); before
+    that it is None, as are the device fields until the startup probe answers.
+    """
+    import os
+
+    from ..generators import local_image
+
+    device, total = _device_info()
+    free = None
+    if "torch" in sys.modules:
+        from ..generators import vram
+
+        free_bytes = vram.free_vram_bytes()
+        free = None if free_bytes is None else round(free_bytes / 1024 ** 3, 1)
+    mode = settings.local_offload.value
+    if "LOCAL_OFFLOAD" in os.environ:
+        source = "LOCAL_OFFLOAD in the environment"
+    elif "local_offload" in settings.model_fields_set:
+        source = "LOCAL_OFFLOAD in .env"
+    else:
+        source = "the default"
+    state = local_image.engine_state()
+    return {
+        "device": device or None,
+        "vram_gb": total,
+        "free_vram_gb": free,
+        "available": not unavailable_reason(),
+        "quant": settings.local_quant,
+        "offload": {"setting": mode, "set_by": source, "meaning": _OFFLOAD_MEANING[mode]},
+        "resident_models": state["models"],
+        "components": state["components"],
+    }
 
 
 def _free_gb() -> float | None:

@@ -32,7 +32,7 @@ async def queue_eta() -> dict:
     from .. import eta
     from ..queue import LANES
 
-    resident = _resident_model()
+    resident = _resident_models()
     out: dict[str, dict] = {}
     for lane in LANES:
         kinds = _lane_kinds(lane)
@@ -41,7 +41,7 @@ async def queue_eta() -> dict:
                 and j.status in (JobStatus.queued.value, JobStatus.running.value)]
         jobs.sort(key=lambda j: (j.status != JobStatus.running.value,
                                  -(j.priority or 0), j.id or 0))
-        total = eta.queue_total(jobs, resident_model=resident)
+        total = eta.queue_total(jobs, resident=resident)
         out[lane] = {
             "seconds": total.seconds,
             "human": eta.humanize(total.seconds),
@@ -54,22 +54,22 @@ async def queue_eta() -> dict:
     return {"lanes": out}
 
 
-def _job_estimate(job, resident: str | None) -> dict:
+def _job_estimate(job, resident: tuple[str, ...]) -> dict:
     from .. import eta
 
     est = (eta.for_running(job) if job.status == JobStatus.running.value
-           else eta.for_queued(job, resident_model=resident))
+           else eta.for_queued(job, resident=resident))
     return {"seconds": est.seconds, "human": eta.humanize(est.seconds),
             "confidence": est.confidence, "includes_swap": est.includes_swap}
 
 
-def _resident_model() -> str | None:
+def _resident_models() -> tuple[str, ...]:
     try:
-        from ..generators.local_image import resident_model
+        from ..generators.local_image import resident_models
 
-        return resident_model()
+        return resident_models()
     except Exception:  # noqa: BLE001 — an ETA must never raise into a request
-        return None
+        return ()
 
 
 @router.get("/jobs/next")

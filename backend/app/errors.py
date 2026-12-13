@@ -159,9 +159,9 @@ _rule(r"could not disable prior LoRAs|resident model state vanished",
       "The resident model could not reset its adapter state and was unloaded. "
       "Retry the job; if it repeats, check that the selected LoRA is valid.",
       clears_gpu=True)
-_rule(r"LOCAL_OFFLOAD",
-      "ControlNet cannot run with CPU offload enabled. Turn LOCAL_OFFLOAD off "
-      "in Settings and restart.")
+_rule(r"ControlNet cannot run with CPU offload",
+      "ControlNet cannot run while the model is CPU-offloaded. Set LOCAL_OFFLOAD to "
+      "auto or off and restart, or free GPU memory so the model fits on the GPU.")
 _rule(r"(?:Remote GPU|Colab) is not connected|no url set",
       "No Remote GPU service is configured. Paste its HTTPS URL into Settings.")
 _rule(r"(?:Remote GPU|Colab) lost this job|session expired",

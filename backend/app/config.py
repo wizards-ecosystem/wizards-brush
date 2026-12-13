@@ -18,9 +18,11 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from pydantic import AliasChoices, Field, ValidationError
+from pydantic import AliasChoices, Field, ValidationError, field_validator
 from pydantic_core import PydanticUndefined
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .engine.residency import OffloadMode
 
 # Repo root = three levels up from this file (backend/app/config.py -> repo).
 ROOT = Path(__file__).resolve().parents[2]
@@ -134,7 +136,9 @@ class Settings(BaseSettings):
     # local image model perf
     local_quant: str = Field(
         default="4bit", alias="LOCAL_QUANT")  # nunchaku | 4bit | fp8 | none
-    local_offload: bool = Field(default=True, alias="LOCAL_OFFLOAD")
+    # auto: the loader offloads only a model that does not fit the GPU beside
+    # this request's working memory, and says so. on/off force it either way.
+    local_offload: OffloadMode = Field(default=OffloadMode.AUTO, alias="LOCAL_OFFLOAD")
     # Preload the local model at startup so the first generation isn't a cold stall.
     warm_up: bool = Field(default=True, alias="WARM_UP")
     # Detect the GPU at startup, in the background. Separate from warm_up on
@@ -142,7 +146,7 @@ class Settings(BaseSettings):
     # user does not want a pipeline pre-loaded. Off in tests, which must never
     # import torch.
     probe_device: bool = Field(default=True, alias="PROBE_DEVICE")
-    # How ControlNet behaves when LOCAL_OFFLOAD is on.
+    # How ControlNet behaves when the model is CPU-offloaded.
     #   "refuse"  — today's behaviour: fail early with a clear message.
     #   "rehook"  — re-own device placement so both can run. See generators/offload.py.
     # Defaults to refuse because the failure mode is an uncatchable CUDA abort
@@ -261,7 +265,20 @@ class Settings(BaseSettings):
     hf_home: str = Field(default="./models/huggingface", alias="HF_HOME")
     weights_dir: str = Field(default="./models/weights", alias="WEIGHTS_DIR")
     training_dir: str = Field(default="./models/training", alias="TRAINING_DIR")
+    # The root for model caches without their own setting: pre-quantised
+    # components and the torch, sentence-transformers, Keras and ONNX homes.
+    models_dir: str = Field(default="./models", alias="MODELS_DIR")
     runtime_dir: str = Field(default="./.runtime", alias="RUNTIME_DIR")
+
+    @field_validator("local_offload", mode="before")
+    @classmethod
+    def _offload_from_boolean(cls, value: Any) -> Any:
+        """The setting used to be a boolean; an explicit true or false still means on or off."""
+        if isinstance(value, bool):
+            return OffloadMode.ON if value else OffloadMode.OFF
+        text = str(value).strip().lower()
+        return {"true": "on", "1": "on", "yes": "on", "false": "off", "0": "off",
+                "no": "off"}.get(text, text)
 
     # ---- derived paths -------------------------------------------------
     @staticmethod
@@ -331,6 +348,15 @@ class Settings(BaseSettings):
         return self._inside_project(self.weights_dir, "WEIGHTS_DIR")
 
     @property
+    def models_path(self) -> Path:
+        return self._inside_project(self.models_dir, "MODELS_DIR")
+
+    @property
+    def quantized_path(self) -> Path:
+        """Pre-quantised model components written by the local loader."""
+        return self._inside_project(str(self.models_path / "quantized"), "quantized model cache")
+
+    @property
     def loras_dir(self) -> Path:
         """Where local LoRA .safetensors live. Outside output/ on purpose: these
         are curated inputs, not generated artefacts, so `make clean-gens` and the
@@ -389,8 +415,8 @@ class Settings(BaseSettings):
             "HF_ASSETS_CACHE": self.hf_home_path / "assets",
             "HF_MODULES_CACHE": self.hf_home_path / "modules",
             "HUGGINGFACE_HUB_CACHE": self.hf_hub_path,
-            "SENTENCE_TRANSFORMERS_HOME": ROOT / "models" / "sentence-transformers",
-            "TORCH_HOME": ROOT / "models" / "torch",
+            "SENTENCE_TRANSFORMERS_HOME": self.models_path / "sentence-transformers",
+            "TORCH_HOME": self.models_path / "torch",
             "TORCH_EXTENSIONS_DIR": cache / "torch-extensions",
             "TORCHINDUCTOR_CACHE_DIR": cache / "torch-inductor",
             "TRITON_CACHE_DIR": cache / "triton",
@@ -398,8 +424,8 @@ class Settings(BaseSettings):
             "NUMBA_CACHE_DIR": cache / "numba",
             "MPLCONFIGDIR": config / "matplotlib",
             "IMAGEIO_USERDIR": data / "imageio",
-            "KERAS_HOME": ROOT / "models" / "keras",
-            "ONNX_HOME": ROOT / "models" / "onnx",
+            "KERAS_HOME": self.models_path / "keras",
+            "ONNX_HOME": self.models_path / "onnx",
             "CARGO_HOME": self.runtime_path / "cargo",
             "RUSTUP_HOME": self.runtime_path / "rustup",
             "CCACHE_DIR": cache / "ccache",
@@ -413,6 +439,7 @@ class Settings(BaseSettings):
             "LORA_DIR": self.loras_dir,
             "WEIGHTS_DIR": self.weights_path,
             "TRAINING_DIR": self.training_path,
+            "MODELS_DIR": self.models_path,
             "RUNTIME_DIR": self.runtime_path,
             "TMPDIR": self.temp_path,
             "TMP": self.temp_path,

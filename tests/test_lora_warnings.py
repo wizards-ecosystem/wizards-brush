@@ -124,14 +124,17 @@ def _no_file_conversion(monkeypatch):
 
 @pytest.fixture()
 def apply(monkeypatch):
-    from backend.app.generators import local_image
+    from backend.app.engine.residency import Placement
+    from backend.app.generators import components, local_image
 
-    prepared: set[str] = set()
+    store = components.Store()
+    monkeypatch.setattr(local_image, "_STORE", store)
 
     def run(pipe, model, loras):
-        if model not in prepared:
-            monkeypatch.setitem(local_image._STATE, model, {"components": {}, "classes": ()})
-            prepared.add(model)
+        if model not in store.assemblies:
+            store.assemblies[model] = components.Assembly(
+                model=model, keys={}, aux={}, classes=(), init_config={},
+                placement=Placement.GPU)
         return local_image._apply_loras(pipe, model, loras)
 
     return run

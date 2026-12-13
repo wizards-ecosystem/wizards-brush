@@ -90,8 +90,8 @@ def prepare_controlnet_pipeline(components: dict[str, Any], controlnet: Any,
     **The caller must drop the cached base pipeline afterwards.** Its components
     have been mutated: whatever hooks they arrived with are gone, so the next
     ordinary generation would run an unhooked pipeline that believes it is
-    offloaded. `local_image.generate_control` clears `_STATE` in its finally
-    block for exactly this reason.
+    offloaded. `local_image.generate_control` evicts the model's components
+    afterwards for exactly this reason.
     """
     import torch
 

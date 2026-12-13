@@ -187,6 +187,7 @@ def main() -> None:
         "Hugging Face models": settings.hf_home_path,
         "Hugging Face hub": settings.hf_hub_path,
         "tool weights": settings.weights_path,
+        "quantized models": settings.quantized_path,
         "LoRAs": settings.loras_dir,
     }
     checks.update(app_paths)

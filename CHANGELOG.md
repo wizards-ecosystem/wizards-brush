@@ -143,6 +143,19 @@ contributors know which user-facing changes need release notes.
   still sets its steps, guidance and quality, and the stored params record them.
 - Corrections run their tool through `POST /api/jobs`, so a proposal is
   validated like any other request.
+- Local models load into a shared component store and stay on the GPU when
+  they fit. `LOCAL_OFFLOAD` is now `auto` (the default), `on` or `off`; `auto`
+  offloads a model to the CPU only when it cannot fit, and says why in the job.
+  Several models can stay loaded at once, and Z-Image and FLUX.2 klein share one
+  text encoder. Quantised weights are cached under `models/quantized` after the
+  first load. Measured on an RTX 4070 Ti SUPER (16 GB), Z-Image-Turbo at
+  1024x1024, 9 steps: a warm image took 9.2 s instead of 17.1 s, a second start
+  was ready in 8.3 s instead of 38.9 s, and the process peaked at 1.5 GB of host
+  memory instead of 12.4 GB. Images are pixel-identical to before.
+- An existing `.env` that still says `LOCAL_OFFLOAD=true` (the old shipped
+  default) is honoured as `on` and keeps offloading every model. Diagnosis, the
+  Connection page and MCP `capabilities` say so; change it to `auto` to get the
+  numbers above.
 
 ### Removed
 

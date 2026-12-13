@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Literal
 
@@ -120,14 +121,13 @@ def for_params(kind: str, params: dict) -> Estimate:
     return Estimate(cost_of(params) * rate, "estimated")
 
 
-def for_queued(job: Job, *, resident_model: str | None = None) -> Estimate:
+def for_queued(job: Job, *, resident: Collection[str] = ()) -> Estimate:
     """How long `job` will take once it starts, including a swap if it needs one."""
     rate, samples = rate_for(job.kind)
     if rate is None:
         return Estimate(None, "unknown" if samples == 0 else "estimating")
     seconds = cost_of(job.params) * rate
-    needs_swap = bool(job.model_key) and resident_model is not None \
-        and job.model_key != resident_model
+    needs_swap = bool(job.model_key) and bool(resident) and job.model_key not in resident
     if needs_swap:
         seconds += swap_seconds()
     return Estimate(seconds, "estimated", includes_swap=needs_swap)
@@ -148,24 +148,26 @@ def for_running(job: Job, *, now: float | None = None) -> Estimate:
     return Estimate(max(0.0, total - elapsed), "measured")
 
 
-def queue_total(jobs: list[Job], *, resident_model: str | None = None) -> Estimate:
+def queue_total(jobs: list[Job], *, resident: Collection[str] = ()) -> Estimate:
     """Total remaining time for a whole lane, in the order it will run.
 
-    Walks the queue tracking which model would be resident at each point, so the
-    swaps counted are the ones that will actually happen rather than one per job
-    that differs from what is loaded right now.
+    Walks the queue tracking which models would be resident at each point, so the
+    loads counted are the ones that will actually happen rather than one per job
+    that differs from what is loaded right now. A model once loaded is counted
+    as staying: the local card holds several, and evictions depend on sizes an
+    estimate does not know.
     """
     total = 0.0
     known_any = False
-    resident = resident_model
+    loaded = set(resident)
     for job in jobs:
         est = (for_running(job) if job.status == JobStatus.running.value
-               else for_queued(job, resident_model=resident))
+               else for_queued(job, resident=loaded))
         if est.seconds is not None:
             total += est.seconds
             known_any = True
         if job.model_key:
-            resident = job.model_key
+            loaded.add(job.model_key)
     return Estimate(total if known_any else None,
                     "estimated" if known_any else "unknown")
 

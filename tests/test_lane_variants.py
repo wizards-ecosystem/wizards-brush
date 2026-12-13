@@ -95,7 +95,7 @@ def test_affinity_uses_the_right_device_per_lane():
     model — that would group the queue by the wrong device entirely."""
     from backend.app import queue as q
 
-    assert q._resident_for_lane("local") is None or isinstance(
-        q._resident_for_lane("local"), str)
+    local = q._resident_for_lane("local")
+    assert isinstance(local, tuple) and all(isinstance(m, str) for m in local)
     # No health snapshot in tests -> no resident remote model, and no crash.
-    assert q._resident_for_lane("remote") is None
+    assert q._resident_for_lane("remote") == ()

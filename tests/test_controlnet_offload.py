@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from backend.app.config import settings
+from backend.app.engine.residency import OffloadMode
 from backend.app.generators import offload
 
 
@@ -17,12 +18,13 @@ def test_defaults_to_refusing(monkeypatch):
 def test_refusal_names_the_setting_that_changes_it(monkeypatch):
     from backend.app.generators import local_image
 
-    monkeypatch.setattr(settings, "local_offload", True)
+    monkeypatch.setattr(settings, "local_offload", OffloadMode.ON)
     monkeypatch.setattr(settings, "controlnet_offload", "refuse")
     with pytest.raises(RuntimeError) as e:
         local_image.generate_control(
             prompt="x", seed=1, width=64, height=64, control_image=None)
-    assert "LOCAL_OFFLOAD=false" in str(e.value)
+    assert "LOCAL_OFFLOAD=on" in str(e.value)
+    assert "LOCAL_OFFLOAD=auto" in str(e.value), "say how to keep the model on the GPU"
     assert "CONTROLNET_OFFLOAD" in str(e.value), "say how to opt in"
 
 
@@ -33,7 +35,7 @@ def test_refusal_happens_before_anything_is_loaded(monkeypatch):
 
     from backend.app.generators import local_image
 
-    monkeypatch.setattr(settings, "local_offload", True)
+    monkeypatch.setattr(settings, "local_offload", OffloadMode.ON)
     with pytest.raises(RuntimeError):
         local_image.generate_control(
             prompt="x", seed=1, width=64, height=64, control_image=None)
