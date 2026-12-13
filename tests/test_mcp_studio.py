@@ -455,3 +455,46 @@ def test_variant_sets_match_http(client, enqueued, local_ready, monkeypatch):
     status = _ok("variant_set", {"action": "status", "variant_set": made["id"]})
     assert status["settled"] is False
     assert _ok("variant_set", {"action": "cancel", "variant_set": made["id"]})["canceled"] == 2
+
+
+def test_a_wait_that_is_not_a_number_of_seconds_is_refused(client, no_queue):
+    job_id = _ok("run", {"wait": False, "request": {
+        "kind": "image_local", "params": {"prompt": "a cup"}}})["job_id"]
+    for name, args in (
+        ("job", {"job_id": job_id, "action": "wait", "timeout": "nan"}),
+        ("job", {"job_id": job_id, "action": "wait", "timeout": 600}),
+        ("session", {"action": "read_turn", "session_id": 1, "turn_id": 1, "wait": "inf"}),
+        ("variant_set", {"action": "status", "variant_set": 1, "timeout": "nan"}),
+    ):
+        assert _problem(_call(name, args))["code"], (name, args)
+
+
+def test_a_first_turn_sent_again_returns_the_turn_it_made(client, no_queue):
+    body = {"text": "a lighthouse at dusk", "request_id": f"first-{uuid.uuid4().hex}",
+            "intent": {"operation": "generate"}}
+    first = _ok("turn", {"wait": False, "body": body})
+    jobs = len(db.list_jobs(limit=100_000))
+    sessions_before = [row["id"] for row in _ok("session", {"action": "list"})["sessions"]]
+    again = _ok("turn", {"wait": False, "body": body})
+    assert (again["id"], again["session_id"]) == (first["id"], first["session_id"])
+    assert len(db.list_jobs(limit=100_000)) == jobs
+    assert [row["id"] for row in _ok("session", {"action": "list"})["sessions"]] \
+        == sessions_before
+
+
+def test_list_options_of_the_wrong_type_are_a_problem_object(client):
+    for body in ({"limit": "abc"}, {"offset": -1}, {"page": 2}):
+        refused = _problem(_call("session", {"action": "list", "body": body}))
+        assert refused["code"], body
+
+
+def test_a_refused_import_or_annotation_makes_no_collection(client):
+    def names() -> list[str]:
+        return [c.name for c, _n in db.list_collections()]
+
+    before = names()
+    _problem(_call("import_asset", {"data_url": "data:image/png;base64,AAAA",
+                                    "collection": "never made by import"}))
+    _problem(_call("annotate_assets", {"asset_ids": [10_000_000],
+                                       "collection_add": ["never made by annotate"]}))
+    assert names() == before

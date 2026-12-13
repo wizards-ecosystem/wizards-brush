@@ -447,6 +447,7 @@ function CharacterDetail({ read, setRead, reload }: DetailProps) {
           />
           <div className="border-t border-edge/60 pt-6">
             <CheckImage
+              key={read.revision}
               setId={read.id}
               revision={read.revision}
               usable={health?.state === "ready" ? health.report.usable : null}

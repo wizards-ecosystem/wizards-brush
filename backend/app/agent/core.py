@@ -15,7 +15,7 @@ from typing import Any, Literal, NamedTuple
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..models import AssetRead, JobRead
 from ..problems import RequestError, close_suggestions
@@ -436,8 +436,10 @@ async def image_id(value: int | str, *, role: Literal["source", "mask"] = "sourc
     return prepared.asset_id
 
 
-def _collection_id(value: int | str, field: str) -> int:
-    """A collection by id, or by name; a new name makes a new collection."""
+def _collection(value: int | str, field: str, *, create: bool = True) -> int | str:
+    """A collection id for an id or a known name. A new name is returned as it is,
+    to be made by `_made` once the request is known to be good; with `create`
+    off an unknown name is refused."""
     from .. import db
 
     known = {int(c.id or 0): c.name for c, _n in db.list_collections()}
@@ -453,8 +455,18 @@ def _collection_id(value: int | str, field: str) -> int:
     for cid, existing in known.items():
         if existing == name:
             return cid
-    made = db.create_collection(name)
-    return int(made.id or 0)
+    if not create:
+        raise RequestError(404, f"collection '{name}' not found", code="not_found",
+                           field=field, valid_options=sorted(known.values()))
+    return name
+
+
+def _made(collection: int | str) -> int:
+    from .. import db
+
+    if isinstance(collection, int):
+        return collection
+    return int(db.create_collection(collection).id or 0)
 
 
 async def import_asset(data_url: str, *, role: Literal["source", "mask"],
@@ -485,9 +497,13 @@ async def import_asset(data_url: str, *, role: Literal["source", "mask"],
                          f"{source.width}x{source.height}; a mask must match its image",
                     code="invalid_mask", field="data_url",
                     suggestions=["Make the mask at the source image's size."])
-    collection_id = None if collection is None else _collection_id(collection, "collection")
-    return await import_image(data, role=role, filename=filename or f"{role}.png",
-                              tags=tags, collection_id=collection_id)
+    target = None if collection is None else _collection(collection, "collection")
+    stored = await import_image(data, role=role, filename=filename or f"{role}.png",
+                                tags=tags,
+                                collection_id=target if isinstance(target, int) else None)
+    if isinstance(target, str):
+        db.add_to_collection(_made(target), [int(stored.id)])
+    return stored
 
 
 # ---- the gallery ---------------------------------------------------------------------------
@@ -534,15 +550,18 @@ def annotate(asset_ids: list[int], *, rating: int | None, favorite: bool | None,
     if missing:
         raise RequestError(404, f"asset {missing[0]} does not exist", code="not_found",
                            field="asset_ids")
+    adding = [_collection(v, "collection_add") for v in collection_add or []]
+    removing = [_collection(v, "collection_remove", create=False)
+                for v in collection_remove or []]
     live = {int(a.id) for a in db.get_assets(asset_ids) if a.id is not None}
-    if trash is False:
-        db.restore_assets(asset_ids)
-        live = set(asset_ids)
     edits = (rating, favorite, tags, add_tags)
-    if any(v is not None for v in edits) and (gone := [i for i in asset_ids if i not in live]):
+    if trash is not False and any(v is not None for v in edits) \
+            and (gone := [i for i in asset_ids if i not in live]):
         raise RequestError(409, f"asset {gone[0]} is in the trash; restore it first",
                            code="conflict", field="asset_ids",
                            suggestions=["Send trash: false to restore it."])
+    if trash is False:
+        db.restore_assets(asset_ids)
     clean = None if tags is None else [t.strip()[:64] for t in tags if t.strip()][:20]
     for asset_id in asset_ids:
         fields: dict[str, Any] = {}
@@ -560,10 +579,10 @@ def annotate(asset_ids: list[int], *, rating: int | None, favorite: bool | None,
             fields["tags"] = current
         if fields:
             db.update_asset(asset_id, **fields)
-    for value in collection_add or []:
-        db.add_to_collection(_collection_id(value, "collection_add"), asset_ids)
-    for value in collection_remove or []:
-        db.remove_from_collection(_collection_id(value, "collection_remove"), asset_ids)
+    for target in adding:
+        db.add_to_collection(_made(target), asset_ids)
+    for target in removing:
+        db.remove_from_collection(_made(target), asset_ids)
     if trash:
         db.delete_assets(asset_ids)
     return _json({"assets": assets_by_id(asset_ids, include_trashed=True)})
@@ -639,6 +658,14 @@ async def evaluate(asset_id: int, action: str, *, checks: list[str] | None,
 
 
 # ---- sessions ------------------------------------------------------------------------------
+class SessionListOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    limit: int = Field(default=20, ge=1, le=200)
+    offset: int = Field(default=0, ge=0)
+    include_archived: bool = False
+
+
 def _session_row(row: dict[str, Any]) -> dict[str, Any]:
     cover = row.get("cover") or {}
     return {"id": row["id"], "title": row["title"], "head_turn_id": row["head_turn_id"],
@@ -656,17 +683,10 @@ async def session(action: str, session_id: int | None, body: dict[str, Any] | No
         return _json(await asyncio.to_thread(sessions.create_session, made.title,
                                              client=client_tag.current()))
     if action == "list":
-        options = dict(body or {})
-        limit = int(options.pop("limit", 20))
-        offset = int(options.pop("offset", 0))
-        archived = bool(options.pop("include_archived", False))
-        if options:
-            name = min(options)
-            raise RequestError(400, f"body.{name} is not a list option", code="invalid_request",
-                               field=f"body.{name}",
-                               valid_options=["limit", "offset", "include_archived"])
-        found = await asyncio.to_thread(sessions.list_sessions, limit=max(1, min(limit, 200)),
-                                        offset=max(0, offset), include_archived=archived)
+        options = parse(SessionListOptions, body or {})
+        found = await asyncio.to_thread(sessions.list_sessions, limit=options.limit,
+                                        offset=options.offset,
+                                        include_archived=options.include_archived)
         return _json({"sessions": [_session_row(r) for r in found["sessions"]],
                       "next_offset": found["next_offset"]})
     sid = need(session_id, "session_id", action)
@@ -710,6 +730,8 @@ async def send_turn(session_id: int | None, body: dict[str, Any]) -> dict[str, A
     if "compile" not in raw and not raw.get("jobs"):
         raw["compile"] = True
     turn = parse(TurnCreate, raw)
+    if session_id is None and turn.request_id:
+        session_id = await asyncio.to_thread(sessions.session_of_request, turn.request_id)
     started = session_id is None
     if session_id is None:
         if turn.parent_id is not None:

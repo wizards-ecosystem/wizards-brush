@@ -581,6 +581,19 @@ def _by_request(request_id: str) -> Turn | None:
         return s.exec(select(Turn).where(Turn.request_id == request_id)).first()
 
 
+def session_of_request(request_id: str | None) -> int | None:
+    """The session a request id already made a turn in, if any: how a first turn
+    sent without a session id finds its session when it is sent again."""
+    from .routers.common import normalize_request_id
+
+    try:
+        rid = normalize_request_id(request_id)
+    except HTTPException as error:
+        raise as_request_error(error) from None
+    prior = _by_request(rid) if rid else None
+    return int(prior.session_id) if prior is not None else None
+
+
 async def _replayed(session_id: int, turn: Turn) -> dict[str, Any]:
     if turn.session_id != session_id:
         raise RequestError(409, f"request_id already made turn {turn.id} in session "

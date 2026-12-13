@@ -66,6 +66,10 @@ _INSTRUCTIONS = (
 Body = Annotated[dict[str, Any] | None, Field(description="The HTTP API's JSON body for the action.")]
 
 
+def _seconds(description: str) -> Any:
+    return Field(description=description, ge=0, le=core.WAIT_MAX_SECONDS, allow_inf_nan=False)
+
+
 class BrushServer(MCPServer):
     """Arguments the SDK rejects come back as problem objects too."""
 
@@ -279,12 +283,15 @@ async def _wait_job(job_id: int, budget: float, ctx: Context) -> core.JobWait:
         view = await core.wait(job_id, min(WAIT_SLICE_SECONDS, remaining))
 
 
-def _job_answer(view: core.JobWait, *, full: bool, inline: bool,
-                extra: dict[str, Any] | None = None) -> CallToolResult:
-    assets = [core.asset_view(a, full=full) for a in view.assets]
-    data = {**(extra or {}), "settled": view.settled,
-            "job": core.job_view(view.job, full=full), "assets": assets}
-    return _result(data, assets=assets, inline=inline)
+async def _job_answer(view: core.JobWait, *, full: bool, inline: bool,
+                      extra: dict[str, Any] | None = None) -> CallToolResult:
+    def build() -> CallToolResult:
+        assets = [core.asset_view(a, full=full) for a in view.assets]
+        data = {**(extra or {}), "settled": view.settled,
+                "job": core.job_view(view.job, full=full), "assets": assets}
+        return _result(data, assets=assets, inline=inline)
+
+    return await asyncio.to_thread(build)
 
 
 async def _submitted(result: JobSubmission | DryRunResult | PreparedPlan, *, wait: bool,
@@ -297,7 +304,7 @@ async def _submitted(result: JobSubmission | DryRunResult | PreparedPlan, *, wai
     head = {**(extra or {}), "job_id": result.job_id, "job_ids": list(result.job_ids),
             "duplicate": result.duplicate}
     view = await _wait_job(result.job_id, WAIT_BUDGET_SECONDS if wait else 0.0, ctx)
-    return _job_answer(view, full=full, inline=inline, extra=head)
+    return await _job_answer(view, full=full, inline=inline, extra=head)
 
 
 async def _settled_turn(session_id: int, turn_id: int, budget: float,
@@ -319,10 +326,13 @@ async def _settled_turn(session_id: int, turn_id: int, budget: float,
         await asyncio.sleep(min(WAIT_SLICE_SECONDS, remaining))
 
 
-def _turn_answer(view: dict[str, Any], *, full: bool, inline: bool) -> CallToolResult:
-    data = core.turn_view(view, full=full)
-    data["settled"] = view.get("status") not in ("queued", "running")
-    return _result(data, assets=data["outputs"], inline=inline)
+async def _turn_answer(view: dict[str, Any], *, full: bool, inline: bool) -> CallToolResult:
+    def build() -> CallToolResult:
+        data = core.turn_view(view, full=full)
+        data["settled"] = view.get("status") not in ("queued", "running")
+        return _result(data, assets=data["outputs"], inline=inline)
+
+    return await asyncio.to_thread(build)
 
 
 # ---- discover ------------------------------------------------------------------------------
@@ -362,7 +372,7 @@ async def turn(
                                 WAIT_BUDGET_SECONDS if wait else 0.0, ctx))
     if sent.get("duplicate") is not None:
         view["duplicate"] = sent["duplicate"]
-    return _turn_answer(view, full=full, inline=inline_images)
+    return await _turn_answer(view, full=full, inline=inline_images)
 
 
 @_tool
@@ -372,8 +382,8 @@ async def session(
     session_id: int | None = None,
     turn_id: int | None = None,
     body: Body = None,
-    wait: Annotated[float, Field(description="read_turn: seconds to wait for its jobs, "
-                                             "at most 60.")] = 0,
+    wait: Annotated[float, _seconds("read_turn: seconds to wait for its jobs, "
+                                    "at most 60.")] = 0,
     full: bool = False,
     inline_images: bool = False,
 ) -> CallToolResult:
@@ -387,9 +397,8 @@ async def session(
     if action == "select":
         view = await core.select(sid, tid, body)
     else:
-        budget = max(0.0, min(float(wait), core.WAIT_MAX_SECONDS))
-        view = await _settled_turn(sid, tid, budget, ctx)
-    return _turn_answer(view, full=full, inline=inline_images)
+        view = await _settled_turn(sid, tid, wait, ctx)
+    return await _turn_answer(view, full=full, inline=inline_images)
 
 
 # ---- direct jobs ---------------------------------------------------------------------------
@@ -425,8 +434,8 @@ async def job(
     job_id: int,
     ctx: Context,
     action: Literal["get", "wait", "cancel", "retry", "replay"] = "get",
-    timeout: Annotated[float | None, Field(description=(
-        "wait: seconds, default 30, at most 60. cancel: seconds to wait for it to settle."))]
+    timeout: Annotated[float | None, _seconds(
+        "wait: seconds, default 30, at most 60. cancel: seconds to wait for it to settle.")]
     = None,
     reseed: Annotated[bool, Field(description="retry: a new seed (make more) instead of "
                                               "the same one.")] = False,
@@ -440,13 +449,12 @@ async def job(
     """A job by id: get (with outputs; full adds params and its plan), wait until it settles,
     cancel (says whether it was removed, asked to stop or already settled), retry or replay."""
     if action in ("get", "wait"):
-        budget = 0.0 if action == "get" else min(max(float(timeout or 30.0), 0.0),
-                                                 core.WAIT_MAX_SECONDS)
+        budget = 0.0 if action == "get" else (30.0 if timeout is None else timeout)
         view = await _wait_job(job_id, budget, ctx)
         extra: dict[str, Any] = {}
         if full and view.job.plan_id is not None:
             extra["plan"] = await core.stored_plan(int(view.job.plan_id))
-        return _job_answer(view, full=full, inline=inline_images, extra=extra)
+        return await _job_answer(view, full=full, inline=inline_images, extra=extra)
     if action == "cancel":
         return _result(await core.cancel(job_id, wait_seconds=float(timeout or 0.0)))
     if action == "retry":
@@ -492,7 +500,8 @@ async def fetch_asset(asset_id: int) -> CallToolResult:
 
 @_tool
 async def import_asset(
-    data_url: Annotated[str, Field(description="data:image/...;base64,... at most 16 MB. "
+    data_url: Annotated[str, Field(description="data:image/...;base64,... at most 40 MB, "
+                                               "a mask 16 MB. "
                                                "http URLs are refused.")],
     role: Literal["source", "mask"] = "source",
     source_asset_id: Annotated[int | None, Field(description="mask: the image it is for; "
@@ -601,7 +610,7 @@ async def variant_set(
     variant_set: int | None = None,
     item: int | None = None,
     body: Body = None,
-    timeout: Annotated[float, Field(description="status: seconds to wait, at most 60.")] = 0,
+    timeout: Annotated[float, _seconds("status: seconds to wait, at most 60.")] = 0,
     items: bool = False,
 ) -> CallToolResult:
     """Batches over axes (see docs/api.md#variant-sets). preview and create take {recipe |
