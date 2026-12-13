@@ -373,6 +373,12 @@ environment, then review its license and provenance before using the result.
 
 The **Finish** preset expands into recorded detail, face-restoration, and
 upscale steps. These operations are explicit and appear in the saved metadata.
+The detail step re-renders small faces with the image's own model, its LoRAs
+and, for a reference edit, its identity references, keeping the head's pose
+and lighting and blending back only the face itself. **Faces to detail**
+switches between small faces only (the default) and every face. A
+conversation turn with a character whose trained adapter applies turns it on
+by itself; `face_detail: false` in the turn's settings turns that off.
 Upscaling is tiled and local CPU work is capped so finishing does not monopolize
 the workstation. Any image generation and every variant set stage can add
 further named steps, such as background removal to a real PNG alpha channel and

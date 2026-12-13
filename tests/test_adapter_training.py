@@ -1129,6 +1129,52 @@ def test_the_stored_job_and_its_rerun_carry_the_adapter(trained, no_queue):
     assert rerun.params["prompt"] == stored.params["prompt"]
 
 
+def test_a_turn_with_the_characters_adapter_details_its_small_faces(trained, no_queue):
+    compiled = _turn(trained["set_id"])
+    params = compiled["jobs"][0]["params"]
+    assert (params["finish"], params["post_detail"], params["detail_faces"]) == (
+        "custom", True, "small")
+    assert (params["post_face"], params["post_upscale"]) == (False, False)
+    message = _decision(compiled, "face_detail_on")
+    assert "adapter and identity references" in message
+    assert "state.settings.face_detail to false" in message
+
+    sent = _tool_ok("turn", {"wait": False, "body": {
+        "text": "walking on a pier at dusk", "intent": {
+            "operation": "generate", "references": {"identity": {"reference_set": trained["set_id"]}}}}})
+    stored = db.get_job(sent["jobs"][0]["id"])
+    assert (stored.params["post_detail"], stored.params["detail_faces"]) == (True, "small")
+    again = _tool_ok("job", {"job_id": stored.id, "action": "retry"})
+    rerun = db.get_job(int(again["job_id"]))
+    assert (rerun.params["post_detail"], rerun.params["detail_faces"]) == (True, "small")
+
+
+def test_face_detail_keeps_an_upscale_and_has_an_off_switch(trained):
+    params = _turn(trained["set_id"], finish="upscale")["jobs"][0]["params"]
+    assert (params["finish"], params["post_detail"], params["post_upscale"]) == (
+        "custom", True, True)
+
+    compiled = _turn(trained["set_id"], face_detail=False)
+    assert "post_detail" not in compiled["jobs"][0]["params"]
+    assert "face_detail is false" in _decision(compiled, "face_detail_off")
+    assert not [u for u in compiled["unused"] if "face_detail" in u["field"]]
+
+    photoreal = _turn(trained["set_id"], finish="photoreal")
+    assert "post_detail" not in photoreal["jobs"][0]["params"]
+    assert "finish is photoreal" in _decision(photoreal, "face_detail_not_applied")
+
+    bad = _tool("turn", {"body": {"dry_run": True, "text": "x", "state": {
+        "settings": {"face_detail": "no"}}, "intent": {
+        "operation": "generate", "references": {"identity": {"reference_set": trained["set_id"]}}}}})
+    assert bad.is_error and bad.structured_content["field"] == "state.settings.face_detail"
+
+
+def test_no_adapter_means_no_automatic_face_detail(trained):
+    compiled = _turn(trained["set_id"], character_adapters=False)
+    assert "post_detail" not in compiled["jobs"][0]["params"]
+    assert not [d for d in compiled["decisions"] if d["code"].startswith("face_detail")]
+
+
 def test_mcp_resume_queues_an_interrupted_run_again(client, faces, offline, no_queue):
     set_id, ids = _character(faces)
     started = _mcp_ok({"action": "start", "character": set_id,

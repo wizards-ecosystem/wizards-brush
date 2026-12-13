@@ -77,15 +77,28 @@
   drift. A variant is offered only when its `.env` setting names a repo. **Variant names are
   persisted in job params and replayed on rerun - they are API, never rename one.**
 - `backend/app/engine/` - torch-free model **families** as data (`families.py` `FamilySpec`):
-  pipeline classes, the diffusers class per operation (absent = cannot; FLUX.2 klein has no
-  image-to-image but has reference editing), denoiser, text encoders, quantised components,
+  pipeline classes, the diffusers class per operation (absent = cannot), denoiser, text encoders, quantised components,
   scheduler kind, guidance semantics, adapter key. `identify.for_model()` identifies a model
   by the `_class_name` in its **cached** `model_index.json` and falls back to the repo name
   only when none is readable, reporting which (`Evidence`); it never downloads. Ask it, not
   the repo name, about a model: `modelprobe` matches names only for an adapter's declared
   base-model string. Family ids are the persisted keys (`zimage`, `flux2`, `sdxl`, ...) -
   never rename one. The registry offers a model only for operations its family has, and
-  `common_params` / `local_image.generate` refuse the rest by name
+  `common_params` / `local_image.generate` refuse the rest by name. A `latent_start`
+  family (FLUX.2 klein, which diffusers gives no image-to-image pipeline) runs
+  image-to-image as its text-to-image class from the VAE-encoded source noised to the
+  first kept sigma (`generators/latent_start.py`), references still conditioning:
+  strength keeps the nearest whole number of the model's own steps, never zero, and
+  `scripts/check_latent_start.py` holds the schedule to diffusers' scheduler (CPU)
+- `backend/app/generators/detailer.py` - the detail pass (`post_detail`, the `detail`
+  tool). A face is a square crop 2.6 face sides across, image-to-image at low strength
+  with the image's own model, `loras` and identity references, pasted back through a
+  feathered mask from its five YuNet landmarks (no hair or shoulders): pixels outside
+  it are the source's, bit for bit. `detail_faces: small` skips faces at or above
+  `SMALL_FACE_FRACTION` (measured on klein); absent means every face, as stored jobs
+  ran. `choose_model` never swaps in another model when the image has adapters or
+  identity references: it refuses. klein's detail runs its 4-step schedule, so
+  denoise 0.35 is one step from sigma ~0.74
 - `backend/app/generators/local_image.py` - model-agnostic local pipeline (task classes from
   the model's family; derived from the class name only for an unknown family). Several
   models stay resident as **components** in one store (`generators/components.py`), keyed
@@ -228,7 +241,9 @@
   (`intents._apply_adapters`, facts from `adapters.attached` and
   `images.local_model_for`): only when the job's model fits it, never by switching
   models, with a `compiled.decisions` line either way; `state.settings.character_adapters:
-  false` is the off switch. The adapter lands in `params.loras`, so rerun replays it
+  false` is the off switch. The adapter lands in `params.loras`, so rerun replays it.
+  An applied adapter also turns on small-face detail (`_detail_small_faces`, a
+  `face_detail_*` decision); `state.settings.face_detail: false` is its off switch
 - `backend/app/canvas.py` + `routers/canvas.py` - canvas projects (migration `0019`):
   a layered document over gallery assets with **append-only revisions** behind a
   `base_revision` compare-and-set. Layers only reference assets - deleting a project

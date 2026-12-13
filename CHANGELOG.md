@@ -25,9 +25,26 @@ chosen per job.
   A model that is not cached is sized from the Hub before anything downloads,
   and refused in one line when the Hub cannot be reached.
 - A remote job shows its model's load stages.
+- FLUX.2 klein runs image-to-image: the source is encoded and noised to the
+  strength's point on klein's own 4-step schedule, so strength runs whole
+  steps (0.35 runs one, 0.5 two), and identity references still condition it.
+- Face detail keeps the character. Each face is re-rendered from a crop around
+  it by image-to-image with the image's own model, LoRAs and, on klein, its
+  identity references, so pose and lighting stay, and is blended back through
+  a mask from its landmarks that leaves hair, shoulders and everything else
+  bit-identical. `detail_faces` (`small` or `all`) chooses which faces;
+  generations default to small faces only, the `detail` tool to all. The
+  output records regions refined and skipped, strength, mask, model, adapters
+  and references.
+- A compiled turn whose character adapter applies details small faces by
+  itself; `state.settings.face_detail: false` turns it off.
 
 ### Changed
 
+- The detail pass no longer re-renders a character's face with a different
+  model: when the image's model does not run here and the image has an
+  adapter or identity reference, it is refused instead.
+- FLUX.2 klein's detail pass runs its 4-step schedule instead of 8 steps.
 - The large pipelines run in the app (`generators/pipelines.py`), under the
   GPU lock, on either device. The guarantees they had on the worker hold:
   one large model resident at a time, a cancel reports canceled, the SDXL-only

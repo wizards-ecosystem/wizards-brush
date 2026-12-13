@@ -216,7 +216,7 @@ the kinds and settings available on yours.
 | `i2v` | remote | 1 image (+ `last_frame`) | Image to video |
 | `upscale` | local | 1 image | Real-ESRGAN ×2/×4 (`scale`) |
 | `face_restore` | local | 1 image | GFPGAN |
-| `detail` | local | 1 image | Re-render faces/hands (`targets`, `denoise`, `prompt`) |
+| `detail` | local | 1 image | Re-render faces/hands with the image's own model, adapters and identity references (`targets`, `denoise`, `prompt`, `detail_faces`); see [Face detail](#face-detail) |
 | `matte` | local | 1 image | Background matte: `mode` = `cutout` (transparent PNG), `mask` (subject), `inverse_mask` (surroundings) |
 | `region_mask` | local | 1 image | SCHP / BiSeNet mask for hair, face, clothes, mouth or eyes (`region`, or `click_x` / `click_y`) |
 | `interpolate` | local | 1 video | Multiply the frame rate (`factor`, `method`) |
@@ -225,10 +225,15 @@ the kinds and settings available on yours.
 
 A kind offers in `model_variant` only the models whose family can run it. The
 family comes from the `_class_name` in the model's `model_index.json`, and
-from the repository name only until the model is downloaded. FLUX.2 klein has
-no image-to-image pipeline, so `img2img` does not offer it and a request that
-names it is 400. The `sampler` choices are flow-matching samplers; for an SDXL
-model the job runs the model's own scheduler.
+from the repository name only until the model is downloaded. diffusers has no
+FLUX.2 klein image-to-image pipeline, so `img2img` on klein encodes the source,
+noises it to the strength's point on klein's own schedule and runs the
+text-to-image pipeline from there. Strength runs whole steps of that schedule,
+rounded to the nearest and never fewer than one: at klein's 4 steps, 0.35 runs
+1 step and 0.5 runs 2. The output's metadata records `strength_effective` and
+`start_sigma`, and a strength that was rounded is named in `warnings`. The
+`sampler` choices are flow-matching samplers; for an SDXL model the job runs
+the model's own scheduler.
 
 ## Queuing a job
 
@@ -1733,6 +1738,39 @@ reinterpret an old set.
 
 A preset's `validation` list (`{validator, required, options}`) compiles into
 the same spec. The plan shows the result as `validation_spec`.
+
+### Face detail
+
+`post_detail` (on with the `faces` and `faces + upscale` presets) and the
+`detail` tool re-render faces after generation. Each face is cropped to a
+square 2.6 face-widths across, scaled to 768-1024 px, re-rendered by
+image-to-image at low strength, and blended back through a mask built from its
+five landmarks: eyes, nose and mouth, a little brow and chin, not the hair or
+shoulders. Pixels outside the mask are the source's, bit for bit. Pose and
+lighting come from the source pixels; identity from the same model, the job's
+adapters (`loras`) and, on FLUX.2 klein, the job's identity references as
+conditioning images. A model without image-to-image uses a masked inpaint.
+
+`detail_faces` chooses which faces: `small` (the default for `post_detail`)
+re-renders only faces whose box side is under 11% of the square root of the
+image's area, about 85 px at 768x768, and leaves the rest as they are; `all`
+(the default for the `detail` tool) re-renders every face, up to four. A job
+stored before this setting existed re-renders every face.
+
+The pass never switches models on a character. When the model that made the
+image does not run here, an image with no adapter and no identity reference is
+detailed by the local default model with a warning, and one with either is not
+detailed: a generation keeps its image with a warning, the `detail` tool
+fails naming why.
+
+The output's `post` record (or the tool's `details`) lists what ran:
+`regions`, `detected`, `skipped_large`, `faces`, `references`, `adapters`,
+`model`, `seed`, and per region in `passes` the face `box`, `crop`, `render`
+size, `mode`, `mask` (`landmarks`, or `box` when the landmarks were unusable),
+`mask_area`, `references`, `denoise`, and the strength and steps that ran
+(`strength_effective`, `steps_run`, `start_sigma` and `sigmas` on klein). On
+klein the pass runs the 4-step schedule, so the default `denoise` 0.35 runs one
+step from noise level about 0.74.
 
 ## Endpoint index
 

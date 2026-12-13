@@ -42,6 +42,7 @@ from .sessions import Intent, SetBinding, State, StateChange
 Backend = Literal["local", "remote"]
 BACKEND_KEY = "backend"
 ADAPTERS_KEY = "character_adapters"
+FACE_DETAIL_KEY = "face_detail"
 RESERVED = {
     "prompt": "The prompt comes from intent.prompt or the turn's text.",
     "batch": "The number of images comes from intent.count.",
@@ -424,7 +425,7 @@ class _Build:
         params: dict[str, Any] = {}
         for key, value in self.state.settings.items():
             where = f"state.settings.{key}"
-            if key in (BACKEND_KEY, ADAPTERS_KEY):
+            if key in (BACKEND_KEY, ADAPTERS_KEY, FACE_DETAIL_KEY):
                 continue
             if key in RESERVED:
                 self.leave(where, RESERVED[key])
@@ -491,32 +492,44 @@ def compile(intent: Intent, state: State, context: Context, *, text: str = "",
     if op == "inpaint":
         inputs["mask"] = intent.mask
         build.blame["inputs.mask"] = "intent.mask"
-    prompt = _apply_adapters(build, row, params, references, known) or prompt
+    adapted = _apply_adapters(build, row, params, references, known)
+    prompt = adapted.prompt or prompt
+    if adapted.applied:
+        _detail_small_faces(build, params, known, adapted.who,
+                            has_identity_images=row.operation == "edit"
+                            and "identity" in references)
     jobs = _spread(build, row, params, inputs, intent.count, known)
     return Compiled(jobs=jobs, backend=backend, backend_reason=reason, prompt=prompt,
                     prompt_source=source, decisions=build.decisions, unused=build.unused,
                     blame=build.blame)
 
 
-def _adapters_on(state: State) -> bool:
-    value = state.settings.get(ADAPTERS_KEY, True)
+def _switch(state: State, key: str) -> bool:
+    value = state.settings.get(key, True)
     if not isinstance(value, bool):
-        raise RequestError(400, f"state.settings.{ADAPTERS_KEY} must be true or false",
-                           code="invalid_type", field=f"state.settings.{ADAPTERS_KEY}")
+        raise RequestError(400, f"state.settings.{key} must be true or false",
+                           code="invalid_type", field=f"state.settings.{key}")
     return value
 
 
+@dataclass(frozen=True)
+class _Adapted:
+    prompt: str | None = None
+    applied: bool = False
+    who: str = ""
+
+
 def _apply_adapters(build: _Build, row: operations.Executor, params: dict[str, Any],
-                    references: Mapping[str, Any], known: Collection[str]) -> str | None:
-    """Add the identity character's fitting adapters to `params`; the new prompt
-    when a trigger was added to it."""
-    enabled = _adapters_on(build.state)
+                    references: Mapping[str, Any], known: Collection[str]) -> _Adapted:
+    """Add the identity character's fitting adapters to `params`: the new prompt
+    when a trigger was added to it, and whether any adapter was applied."""
+    enabled = _switch(build.state, ADAPTERS_KEY)
     binding = references.get("identity")
     if not isinstance(binding, SetBinding):
-        return None
+        return _Adapted()
     character = build.context.character(binding.reference_set, binding.revision)
     if not character or not character.get("adapters"):
-        return None
+        return _Adapted()
     from .training.adapters import fits as _fits
 
     who = character["name"]
@@ -555,15 +568,60 @@ def _apply_adapters(build: _Build, row: operations.Executor, params: dict[str, A
             build.decide("adapter_applied",
                          f"Applied adapter {name} at {scale:g} for {who}{note}.")
     if not added:
-        return None
+        return _Adapted()
     present = list(params.get("loras") or [])
     paths = {str(item.get("path")) for item in present if isinstance(item, dict)}
     params["loras"] = present + [a for a in added if a["path"] not in paths]
     build.blame.setdefault("params.loras", build.origin("identity"))
     if "prompt" in params and params["prompt"] != prompt:
         params["prompt"] = prompt
-        return prompt
-    return None
+        return _Adapted(prompt, True, who)
+    return _Adapted(None, True, who)
+
+
+_FINISH_WITH_DETAIL = {"faces", "faces + upscale"}
+_FINISH_FLAGS = {"none": (False, False), "upscale": (False, True)}
+
+
+def _detail_small_faces(build: _Build, params: dict[str, Any], known: Collection[str],
+                        who: str, *, has_identity_images: bool) -> None:
+    """Turn on the detail pass for small faces when a character's adapter was
+    applied, unless state.settings.face_detail is false or the finishing set in
+    the state cannot carry it."""
+    key = f"state.settings.{FACE_DETAIL_KEY}"
+    if not _switch(build.state, FACE_DETAIL_KEY):
+        build.decide("face_detail_off", f"Small faces are not re-rendered: {key} is false. "
+                                        "Clear it with null to turn it back on.")
+        return
+    if not {"post_detail", "detail_faces", "finish"} <= set(known):
+        return
+    finish = str(params.get("finish") or "none").strip().lower()
+    if params.get("post_detail") is not None or finish in _FINISH_WITH_DETAIL:
+        build.decide("face_detail_as_set",
+                     "Face detailing is left as state.settings sets it.")
+        return
+    if finish == "custom":
+        face, upscale = bool(params.get("post_face")), bool(params.get("post_upscale"))
+    elif finish in _FINISH_FLAGS:
+        face, upscale = _FINISH_FLAGS[finish]
+    else:
+        build.decide("face_detail_not_applied",
+                     f"Small faces are not re-rendered: state.settings.finish is {finish}, "
+                     "which does not combine with a detail pass. Set it to custom with "
+                     "post_detail true to have both.")
+        return
+    params.update(finish="custom", post_detail=True, post_face=face, post_upscale=upscale,
+                  detail_faces="small")
+    origin = build.origin("identity")
+    for name in ("finish", "post_detail", "post_face", "post_upscale", "detail_faces"):
+        build.blame.setdefault(f"params.{name}", origin)
+    from .generators.detailer import SMALL_FACE_FRACTION
+
+    using = "its adapter and identity references" if has_identity_images else "its adapter"
+    build.decide("face_detail_on",
+                 f"Faces smaller than {SMALL_FACE_FRACTION:.0%} of the image's side are "
+                 f"re-rendered after generation with the same model and {using}, so a "
+                 f"full-body shot keeps {who}'s likeness. Set {key} to false to turn it off.")
 
 
 def _for(adapter: Mapping[str, Any]) -> str:
@@ -625,6 +683,12 @@ def schema() -> dict[str, Any]:
         "settings": {
             "backend": "local, remote, or absent for automatic: local when it can run the "
                        "operation, else the Remote GPU.",
+            FACE_DETAIL_KEY: "true (the default) or false. When a character's adapter is "
+                             "applied, its job re-renders faces smaller than about a ninth "
+                             "of the image's side after generation (finish custom with "
+                             "post_detail and detail_faces small), with the same model, "
+                             "adapter and identity references. false leaves the finishing "
+                             "as set.",
             ADAPTERS_KEY: "true (the default) or false. A character bound to identity brings "
                           "the adapters trained for it: each one that fits the job's model is "
                           "added to params.loras at its stored scale, with its trigger in the "
