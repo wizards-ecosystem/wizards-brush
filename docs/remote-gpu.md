@@ -23,6 +23,45 @@ business, not the worker's.
 hardware. The image is provider-neutral and runs anywhere that can run a
 container with a GPU, including one you own.
 
+## Session host
+
+A session host is a second install of The Wizard's Brush, not the worker. Start
+it on the GPU machine with `SESSION_HOST=true` and `API_TOKEN` set (it refuses
+to start without the token), then put its URL in Settings -> Connections with
+that token as the secret. The app probes the URL at `/api/host/health`: when it
+answers, the URL is a session host and every local kind it can run accepts
+`params.device = "remote"` ([HTTP API](api.md#where-a-job-runs-paramsdevice)).
+Otherwise the URL is treated as the worker described below, and the
+Remote-GPU-only kinds keep working as before. One URL is one or the other.
+
+The host runs each job as an ordinary job on its own local lane, with its own
+database, gallery and model slots:
+
+- `GET /api/host/health` reports the version, device and VRAM, the kinds it can
+  run, the repo behind each model slot, resident models, free disk and queue
+  depth.
+- `HEAD`/`PUT /api/host/files/{sha256}` stores an upload under
+  `output/host-files/` after checking the bytes against the hash.
+- `POST /api/host/jobs` takes `{kind, params, files, loras, model, request_id}`.
+  Every param ending in `_path` or `_paths` must be mapped by `files` to an
+  uploaded hash and is rewritten to the host's copy; any other absolute path in
+  the params is refused with 400 naming it. `loras` places each adapter at the
+  same name under the host's `LORA_DIR` and refuses to replace a different file.
+  A different resolved model is a 409. A repeated `request_id` returns the same
+  job.
+- `GET /api/host/jobs/{id}` reports status, progress, message, error and the
+  outputs saved so far with their SHA-256; `/preview` returns the latest
+  preview JPEG, and `/cancel`, `/skip` and `/ack` act on the job.
+  `GET /api/host/assets/{id}/file` returns an output. Only jobs made through
+  this API are visible.
+- After `ack` the host deletes the job's outputs and the uploads no unfinished
+  job reads. Outputs and uploads older than six hours are reclaimed anyway.
+
+What the client keeps: identity checks against a character reference set run
+on the client after download, because the set and its face embeddings are in
+the client's database. `adapter_train` does not run on a host: its run state is
+the client's `trainingrun` table and `TRAINING_DIR`.
+
 ## Before you start
 
 Provision a remote environment with:

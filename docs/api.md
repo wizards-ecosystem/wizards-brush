@@ -301,6 +301,31 @@ A `remote` kind is refused with 503 while the Remote GPU is not connected,
 rather than queued only to fail. The request is still validated first, so a
 malformed one gets its 400.
 
+### Where a job runs: `params.device`
+
+Every kind whose `backend` is `local`, tools included, takes
+`params.device`: `"local"` (the default) or `"remote"`. With `"remote"` the job
+runs on the connected session host, another install of this app started with
+`SESSION_HOST=true` (see [Remote GPU deployment](remote-gpu.md#session-host)).
+Inputs and LoRA files are uploaded to it, its outputs are saved here as
+ordinary assets with `meta.ran_on.device = "remote"`, and the job sits on the
+`remote` lane. A job stored without `device` runs where its kind always ran.
+
+- `device` is accepted whether or not a host is connected. `"remote"` with no
+  session host, or with one that cannot run the kind now, is 503
+  `remote_offline` naming `params.device`.
+- `GET /api/jobs/kinds` lists `device` in a kind's `params` schema only while
+  the connected host can run it, and the generator form shows the "Run on"
+  picker under the same rule.
+- `adapter_train` and `refine` take no `device`; a `remote` kind (such as
+  `image_colab`) refuses `"local"`.
+- The host refuses with 409 `model_mismatch` when its `model_variant` resolves
+  to a different repo than this install's, rather than running another model.
+- A conversation turn that asks for `state.settings.backend = "remote"` uses the
+  local kind with `device: "remote"` when the Remote GPU worker has no
+  executor for the operation, or cannot run it now, and a session host can.
+  `compiled.decisions` says so (`device_remote`).
+
 Two refused requests and their answers:
 
 ```

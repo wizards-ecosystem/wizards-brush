@@ -54,8 +54,12 @@
   `model_access`, `fans_out`, `gridable`, `composite`, `set_note`). Lanes, model keys,
   `/api/jobs/kinds`, the resolver's `executor_for(operation, backend)`, error hints, IPTC
   labels, grids and Variant Set operations are all queries on it, never their own tables.
-  Torch-free. `tests/test_operations.py` holds every surface to it
-- `backend/app/queue.py` - two lanes: `local` (DB-priority-ordered, serialized) and `remote` (Remote GPU, network-bound); `GPU_LOCK` in `generators/base.py` serializes ALL local GPU ops; cooperative cancel + skip via sets checked in `progress_cb`; `progress_cb(frac, msg, preview=...)` takes raw JPEG **bytes** and fans them out as a binary WebSocket frame only (never the DB, never base64 - see `app/wsframe.py`, which must stay in step with `frontend/src/lib/wsframe.ts`)
+  Torch-free. `tests/test_operations.py` holds every surface to it. **Where a job runs is
+  `operations.device(kind, params)`**: `params.device` (`local` | `remote`) for a local
+  kind, else the row's backend, so a job stored without it replays as before. A local
+  kind with `device: "remote"` runs on the session host (`host_refusal` excludes
+  `adapter_train`)
+- `backend/app/queue.py` - two lanes, chosen by the job's device (`lane_of(job)`), not its kind: `local` (DB-priority-ordered, serialized) and `remote` (Remote GPU, network-bound; a local kind sent to a session host runs here through `remote.client.run` instead of its handler); `GPU_LOCK` in `generators/base.py` serializes ALL local GPU ops; cooperative cancel + skip via sets checked in `progress_cb`; `progress_cb(frac, msg, preview=...)` takes raw JPEG **bytes** and fans them out as a binary WebSocket frame only (never the DB, never base64 - see `app/wsframe.py`, which must stay in step with `frontend/src/lib/wsframe.ts`)
 - `backend/app/generators/registry.py` - **single source of truth for UI controls**; the frontend renders `GET /api/models` dynamically - never hardcode generator controls in React. New generator = registry entry + `JobKind` + an executor row in `operations.py` naming its module-level handler (that's what makes rerun and restart work) + route. Another backend for an existing operation is the same list with the same `operation`; `studio/contracts.Operation` grows only for a new operation. Controls carry `tier`: `"basic"` ones make up the **Simple form** (the default), everything else appears only under "Full controls". Hiding a control never changes the request - its default still ships - so every non-basic control must have a sane `default`, and a test asserts every generator's Simple form at least has a prompt
 - `backend/app/generators/variants.py` - **the model catalogue for BOTH lanes**, keyed by
   `lane` ("local" | the legacy internal key `"colab"`): which models each `model_variant` picker offers and each one's
@@ -122,6 +126,18 @@
   **router**, not the handler: `loras` is user-supplied, persisted into job params and
   replayed verbatim on rerun, so a traversal path accepted once is replayed forever
 - `backend/app/outpaint.py` - pure outpaint geometry (plan/build/composite), no torch
+- `backend/app/remote/` - **session host**: another install of this app with `SESSION_HOST=true`
+  (refuses to start without `API_TOKEN`) runs local kinds sent with `device: "remote"`.
+  The one Remote GPU URL is probed at `/api/host/health`; answering makes it a session host,
+  else it is the old worker. `files.py` is the one rule for params that carry files (names
+  ending `_path`/`_paths`, adapters in `loras` and `src_meta.loras`). `host.py` +
+  `routers/host.py` take content-addressed uploads, rewrite exactly those params to host
+  copies, refuse any other absolute path, refuse a different resolved model (409), and run
+  an ordinary job; `ack` and a 6 h TTL delete its outputs and uploads. `client.py` uploads,
+  submits under the job's `remote_client_id`, relays progress and previews, and saves each
+  output through `persist_image` as it lands (`meta.ran_on`). Identity checks against a
+  reference set run on the client after download. Tests run host and client in one process
+  (`tests/test_session_host.py`)
 - `backend/app/remote_gpu_client.py` - submit+poll protocol (Cloudflare ~100s limit ⇒ token/poll), bounded retry, **secret redaction on every surfaced error**
 - `worker/` - the operator-controlled Remote GPU worker, a package deployed as a
   container image (`docker/remote-gpu/Dockerfile`). It was one pasted file shaped by
