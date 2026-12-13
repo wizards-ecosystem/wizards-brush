@@ -181,14 +181,14 @@ def test_near_duplicate_compares_across_a_group_and_passes_different_images(clie
     assert a != b
 
 
-def test_identity_against_assets_fails_below_the_general_bound(client, monkeypatch):
+def test_identity_against_assets_warns_below_the_general_bound(client, monkeypatch):
     reference = _asset(_scene(9), "id-ref")
     job = _job({"prompt": "x", "identity_ref": {"asset_ids": [reference]}})
     out = _asset(_scene(10), "id-out", job_id=job)
     monkeypatch.setattr(identity, "_COMPARE", lambda a, b: 0.2)
     row = next(r for r in evaluations.evaluate_asset(out, source="request", checks=["identity"])
                if r.check == "identity")
-    assert row.status == "fail" and row.tier == "estimate"
+    assert row.status == "warn" and row.tier == "estimate"
     assert row.threshold == identity.SAME_PERSON_MIN
     assert row.details["threshold_source"] == "general"
     monkeypatch.setattr(identity, "_COMPARE", lambda a, b: 0.8)
@@ -213,7 +213,7 @@ def test_identity_against_a_reference_set_uses_the_profile_score(client, monkeyp
     row = next(r for r in evaluations.evaluate_asset(out, source="request", checks=["identity"])
                if r.check == "identity")
     assert seen == {"set_id": 4, "asset_ids": [out], "revision": 2}
-    assert row.status == "fail" and row.threshold == 0.5
+    assert row.status == "warn" and row.threshold == 0.5
     assert row.details["threshold_source"] == "profile" and row.measured_by == profiles.MODEL_ID
 
 
@@ -352,7 +352,7 @@ def _soft_face_asset(name: str, job_id: int | None = None) -> int:
         Result("faces", "warn", "small", {"faces": [
             {"box": [300, 300, 40, 40], "size_px": 40.0, "issues": ["small"]}]},
             region=(300, 300, 40, 40), method=technical.FACES_METHOD),
-        Result("identity", "fail", "below", {}, score=0.1, threshold=0.363,
+        Result("identity", "warn", "below", {}, score=0.1, threshold=0.363,
                method="opencv.sface"),
     ], source="request")
     return asset_id
@@ -388,7 +388,7 @@ def test_two_attempts_per_finding_then_a_refusal_that_shows_it(client, no_queue)
     assert body["code"] == "correction_limit"
     assert body["state"]["finding"]["finding"] == key and len(body["state"]["attempts"]) == 2
     estimate = client.post(f"/api/assets/{asset_id}/corrections",
-                           json={"finding": "identity:fail@image"})
+                           json={"finding": "identity:warn@image"})
     assert estimate.status_code == 400 and estimate.json()["code"] == "not_correctable"
 
 

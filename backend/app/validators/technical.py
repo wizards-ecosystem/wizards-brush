@@ -322,8 +322,8 @@ def _against_set(ctx: ValidationContext, ref: dict[str, Any], rgb: Image.Image) 
     if similarity is None:
         return Result("identity", "warn", f"no scoreable face ({row.get('status')})", details,
                       available=False, method=profiles.MODEL_ID)
-    status: Status = "fail" if similarity + 1e-9 < bound["value"] else "pass"
-    verb = "below" if status == "fail" else "at or above"
+    status: Status = "warn" if similarity + 1e-9 < bound["value"] else "pass"
+    verb = "below" if status == "warn" else "at or above"
     return Result("identity", status,
                   f"similarity to {found['name']} {similarity:.3f} is {verb} "
                   f"{bound['value']:.3f} ({bound['source']} threshold)", details,
@@ -351,10 +351,10 @@ def _against_asset(ref_id: int, rgb: Image.Image) -> Result:
         return Result("identity", "warn", "no face on the reference or the output", details,
                       available=False, method=method)
     bound = identity.SAME_PERSON_MIN
-    status: Status = "fail" if similarity + 1e-9 < bound else "pass"
+    status: Status = "warn" if similarity + 1e-9 < bound else "pass"
     return Result("identity", status,
                   f"similarity to asset {ref_id} {similarity:.3f} "
-                  f"{'below' if status == 'fail' else 'at or above'} {bound}", details,
+                  f"{'below' if status == 'warn' else 'at or above'} {bound}", details,
                   score=float(similarity), threshold=bound, method=method)
 
 
