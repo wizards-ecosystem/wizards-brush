@@ -8,6 +8,10 @@ contributors know which user-facing changes need release notes.
 
 ### Fixed
 
+- Qwen's requested guidance stays active with an empty negative prompt. Cached
+  Qwen edit checkpoints retain their family-specific reference labels.
+- Colab connection setup retries a stale SSH slot after a forced reconnect is
+  temporarily refused, with bounded, cancellable backoff.
 - Face detection retries tilted views when the ordinary full-resolution and
   reduced-resolution passes find no face. Face detail and identity checks
   can now use those detections, with boxes and landmarks mapped back to the
@@ -16,6 +20,10 @@ contributors know which user-facing changes need release notes.
 
 ### Changed
 
+- Qwen editing can fall back to NF4 when bf16 does not fit and `LOCAL_QUANT`
+  permits it. Tensor headers size loading and generation memory before downloading;
+  job warnings report precision and placement. This fallback skips Lightning and
+  refuses speed mode rather than loading unbudgeted adapter weights.
 - Compiled turns expose the prepared execution plan, including the resolved
   model, dimensions, sampling and finishing settings. MCP dry-run estimates
   use every expanded job's prepared settings; stored plans remain unchanged

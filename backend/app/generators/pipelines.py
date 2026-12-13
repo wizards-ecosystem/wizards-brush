@@ -192,10 +192,15 @@ _FLOAT_DTYPES = {"F64", "F32", "F16", "BF16"}
 
 @dataclass(frozen=True)
 class Weights:
-    """A model's load size in bf16 per component (top-level folder), and what a
-    download of it would still fetch."""
+    """Resident bytes per component and source bytes still to download.
+
+    Quantized streaming loads also name their host and device loading peaks;
+    ordinary bf16 pipelines are assembled whole in host RAM.
+    """
     components: Mapping[str, int]
     download: int
+    host_peak: int | None = None
+    load_peak: int | None = None
 
     @property
     def total(self) -> int:
@@ -341,6 +346,62 @@ def weights(repo: str) -> Weights | None:
     return found
 
 
+def _quantized_edit_weights(repo: str) -> Weights:
+    from ..engine.weights import Tensor, device_bytes, read_header
+
+    snapshot = _local_snapshot(repo)
+    headers: dict[str, list[Tensor]] = {}
+    cached = snapshot is not None and _complete(snapshot)
+    try:
+        if cached and snapshot is not None:
+            sizes = {p.relative_to(snapshot).as_posix(): p.stat().st_size
+                     for p in snapshot.rglob("*") if p.is_file()}
+            for name in _chosen(sizes):
+                if not name.endswith(".safetensors"):
+                    raise ValueError("a component has no safetensors headers")
+                headers[name] = read_header(snapshot / name)
+        else:
+            from huggingface_hub import HfApi
+
+            api = HfApi(token=settings.hf_token or None)
+            revision = revision_for(repo)
+            info = api.model_info(repo, revision=revision, files_metadata=True)
+            sizes = {s.rfilename: int(s.size or 0) for s in info.siblings or []}
+            for name in _chosen(sizes):
+                if not name.endswith(".safetensors"):
+                    raise ValueError("a component has no safetensors headers")
+                meta = api.parse_safetensors_file_metadata(repo, name, revision=revision)
+                headers[name] = [Tensor(key, value.dtype, tuple(value.shape), value.data_offsets)
+                                 for key, value in meta.tensors.items()]
+        components: dict[str, int] = {}
+        shard_peak, tensor_peak = 0, 0
+        for name, tensors in headers.items():
+            if not tensors:
+                raise ValueError("a component's safetensors header is empty")
+            part = name.split("/", 1)[0]
+            quantized = part in {"transformer", "text_encoder"}
+            size = sum(device_bytes([tensor], "4bit" if quantized and
+                                    tensor.dtype in _FLOAT_DTYPES and
+                                    not tensor.name.endswith("lm_head.weight") else "none")
+                       for tensor in tensors)
+            components[part] = components.get(part, 0) + size
+            shard_peak = max(shard_peak, sizes[name], device_bytes(tensors, "none"),
+                             max(t.offsets[1] for t in tensors))
+            if quantized:
+                tensor_peak = max(tensor_peak, max(device_bytes([t], "none") for t in tensors))
+        if not {"transformer", "text_encoder"} <= components.keys():
+            raise ValueError("transformer and text_encoder headers are required")
+    except Exception as error:  # noqa: BLE001
+        reason = (str(error).strip().splitlines() or [type(error).__name__])[0][:200]
+        raise DoesNotFit(f"{repo} could not be sized for NF4 from safetensors headers "
+                         f"({reason}); no quantized load was attempted.") from None
+    total = sum(components.values())
+    download = sum(max(sizes[name], max(t.offsets[1] for t in tensors))
+                   for name, tensors in headers.items())
+    return Weights(components, 0 if cached else download,
+                   host_peak=total + shard_peak, load_peak=total + tensor_peak)
+
+
 @dataclass(frozen=True)
 class Device:
     """Memory a load may use: GPU memory free once everything this process holds
@@ -374,6 +435,7 @@ def _gb(n: int | None) -> str:
 class Plan:
     placement: Placement
     warnings: list[str] = field(default_factory=list)
+    quantization: Literal["none", "4bit"] = "none"
 
 
 def plan(repo: str, *, working: int, offloadable: bool = True,
@@ -382,9 +444,9 @@ def plan(repo: str, *, working: int, offloadable: bool = True,
 
     On the GPU when its weights plus `working` plus 1 GiB fit the free memory;
     with Diffusers model offload when its largest component plus `working` fits
-    there; either way all of its weights must fit host RAM, which a pipeline is
-    built in before it moves to the GPU; otherwise refused. A model whose
-    cached model whose size cannot be read loads on the GPU, with a warning that
+    there. Its host loading peak must fit RAM; by default that is the full bf16
+    pipeline. A streamed quantized load checks its transient device peak before
+    offload too. A cached model whose size cannot be read loads with a warning that
     it was not sized; an uncached one is sized from the Hub or refused.
     `LOCAL_OFFLOAD` on forces offload and off forbids it.
     """
@@ -405,9 +467,13 @@ def plan(repo: str, *, working: int, offloadable: bool = True,
     offloaded = sizes.largest + working + HEADROOM
     from .vram import HOST_SAFETY
 
-    host_need = int(sizes.total * HOST_SAFETY)
+    host_need = int((sizes.host_peak if sizes.host_peak is not None else sizes.total)
+                    * HOST_SAFETY)
     host_fits = device.host_ram is None or host_need <= device.host_ram
     vram = device.vram
+    if sizes.load_peak is not None and (vram is None or sizes.load_peak + HEADROOM > vram):
+        raise DoesNotFit(f"{repo} needs {_gb(sizes.load_peak + HEADROOM)} of GPU memory "
+                         f"while loading before model offload; this device has {_gb(vram)}.")
     if mode != "on" and vram is not None and on_gpu <= vram and host_fits:
         return Plan("gpu")
     if offloadable and mode != "off" and vram is not None and offloaded <= vram and host_fits:
@@ -426,12 +492,30 @@ def plan(repo: str, *, working: int, offloadable: bool = True,
                      f"and {_gb(device.host_ram)} of host RAM available.")
 
 
+def _edit_plan(repo: str, *, working: int) -> Plan:
+    device = device_memory()
+    try:
+        return plan(repo, working=working, device=device)
+    except DoesNotFit:
+        if not device.cuda or settings.local_quant not in {"4bit", "nunchaku"}:
+            raise
+    sizes = _quantized_edit_weights(repo)
+    decided = plan(repo, working=working, sizes=sizes, device=device)
+    decided.quantization = "4bit"
+    decided.warnings.append(
+        f"{repo} ran with bitsandbytes NF4 on transformer and text_encoder, bf16 on "
+        f"other weights, placement={decided.placement}; bf16 did not fit this device.")
+    return decided
+
+
 # ---- resident pipelines -------------------------------------------------------------------
 _PIPES: dict[str, Any] = {"image": None, "image_variant": None, "edit": None,
                           "edit_inpaint": None, "video": None, "video_mode": None,
                           "video_engine": None, "image_speed": False, "edit_speed": False,
-                          "video_speed": False}
+                          "video_speed": False, "edit_warnings": [], "edit_quantization": "none"}
 _RESIDENT_KEYS = ("image", "edit", "video")
+_NF4_SPEED_REFUSAL = ("Speed mode is unavailable with the NF4 edit fallback: Lightning's "
+                      "additional memory is not included in its fit check. Turn speed mode off.")
 
 
 def resident_models() -> tuple[str, ...]:
@@ -474,7 +558,8 @@ def evict() -> None:
     if not any(_PIPES[k] is not None for k in _RESIDENT_KEYS) and not _PIPES["edit_inpaint"]:
         return
     _PIPES.update(image=None, image_variant=None, edit=None, edit_inpaint=None,
-                  video=None, video_mode=None, video_engine=None)
+                  video=None, video_mode=None, video_engine=None, edit_warnings=[],
+                  edit_quantization="none")
     free_memory()
     _vram_line("evict")
     import torch
@@ -488,14 +573,15 @@ def evict() -> None:
 
 
 def _claim(repo: str, *, working: int, offloadable: bool = True,
-           warnings: list[str] | None = None, report: LoadReporter | None = None) -> Placement:
+           warnings: list[str] | None = None, report: LoadReporter | None = None,
+           prepared: Plan | None = None) -> Placement:
     """Plan `repo`, then free the device for it: the store's components and any
     resident large pipeline. Refuses before freeing anything."""
     from .base import claim_device
 
     if report is not None:
         report.stage("planning", repo)
-    decided = plan(repo, working=working, offloadable=offloadable)
+    decided = prepared or plan(repo, working=working, offloadable=offloadable)
     if warnings is not None:
         warnings.extend(decided.warnings)
     claim_device("pipelines")
@@ -600,6 +686,8 @@ def _require_speed(kind: str) -> None:
     only makes sense with a Lightning LoRA active; without one a non-distilled
     model runs 4 steps and returns noise with no error anywhere.
     """
+    if kind == "edit" and _PIPES["edit_quantization"] == "4bit":
+        raise DoesNotFit(_NF4_SPEED_REFUSAL)
     if not _PIPES.get(f"{kind}_speed"):
         setting = {"video": "VIDEO", "edit": "EDIT"}.get(kind, "IMAGE")
         raise RuntimeError(f"Speed mode was requested but no Lightning LoRA is loaded for the "
@@ -768,24 +856,50 @@ def get_image_pipe(variant: str, *, working: int, warnings: list[str] | None = N
 
 
 def get_edit_pipe(*, working: int, warnings: list[str] | None = None,
-                  report: LoadReporter | None = None) -> Any:
+                  report: LoadReporter | None = None, speed: bool = False) -> Any:
     if _PIPES["edit"] is not None:
+        if speed:
+            _require_speed("edit")
+        if warnings is not None:
+            warnings.extend(w for w in _PIPES["edit_warnings"] if w not in warnings)
         return _PIPES["edit"]
     model = settings.qwen_edit_model
-    placement = _claim(model, working=working, warnings=warnings, report=report)
+    decided = _edit_plan(model, working=working)
+    if decided.quantization == "4bit":
+        if speed:
+            raise DoesNotFit(_NF4_SPEED_REFUSAL)
+        if settings.edit_lightning_lora:
+            decided.warnings.append("Configured Lightning adapter was not loaded for the NF4 "
+                                    "edit fallback; its fit check excludes adapter memory. "
+                                    "Speed mode is unavailable.")
+    placement = _claim(model, working=working, warnings=warnings, report=report,
+                       prepared=decided)
     import diffusers
     import torch
 
+    extra: dict[str, Any] = {}
+    if decided.quantization == "4bit":
+        from .local_image import _bnb_config
+
+        transformer = _bnb_config("diffusers", "4bit")
+        text_encoder = _bnb_config("transformers", "4bit")
+        text_encoder.llm_int8_skip_modules = ["lm_head"]
+        extra = {"quantization_config": diffusers.PipelineQuantizationConfig(
+            quant_mapping={"transformer": transformer, "text_encoder": text_encoder}),
+            "low_cpu_mem_usage": True}
     cls = (getattr(diffusers, "QwenImageEditPlusPipeline", None)
            or getattr(diffusers, "QwenImageEditPipeline", None) or diffusers.DiffusionPipeline)
     pipe = cls.from_pretrained(model, torch_dtype=torch.bfloat16, add_watermarker=False,
-                               **_hub(model))
+                               **extra, **_hub(model))
     _place(pipe, placement)
     _vram_line("edit model on device")
-    _PIPES["edit_speed"] = _try_lightning(pipe, settings.edit_lightning_lora, "edit")
+    _PIPES["edit_speed"] = (decided.quantization == "none" and
+                            _try_lightning(pipe, settings.edit_lightning_lora, "edit"))
     _try_fbcache(pipe)
     _try_sage(pipe)
     _PIPES["edit"] = pipe
+    _PIPES["edit_warnings"] = decided.warnings
+    _PIPES["edit_quantization"] = decided.quantization
     return pipe
 
 
@@ -831,9 +945,10 @@ def _ensure_edit_inpaint(plus_pipe: Any) -> None:
 
 
 def get_edit_inpaint_pipe(*, working: int, warnings: list[str] | None = None,
-                          report: LoadReporter | None = None) -> tuple[Any, Any]:
+                          report: LoadReporter | None = None,
+                          speed: bool = False) -> tuple[Any, Any]:
     """(edit pipe, inpaint pipe sharing its modules), built on first use."""
-    plus = get_edit_pipe(working=working, warnings=warnings, report=report)
+    plus = get_edit_pipe(working=working, warnings=warnings, report=report, speed=speed)
     if _PIPES.get("edit_inpaint") is None:
         _ensure_edit_inpaint(plus)
     pipe = _PIPES.get("edit_inpaint")
@@ -989,7 +1104,7 @@ def _cfg_call(sig: Mapping[str, Any], call: dict[str, Any], guidance: float,
               negative: str) -> None:
     """Negative prompt and CFG the way this pipeline takes them: Qwen-Image uses
     `true_cfg_scale` for real CFG and keeps `guidance_scale` at 1.0."""
-    if negative and "negative_prompt" in sig:
+    if "negative_prompt" in sig and (negative or ("true_cfg_scale" in sig and guidance > 1)):
         call["negative_prompt"] = negative
     if "true_cfg_scale" in sig:
         call["true_cfg_scale"] = guidance
@@ -1043,7 +1158,7 @@ def edit_image(images: list[Image.Image], *, prompt: str, negative: str, seed: i
     with GPU_LOCK:
         pipe = get_edit_pipe(working=working_bytes(first.width, first.height,
                                                    sum(i.width * i.height for i in images)),
-                             warnings=warnings, report=report)
+                             warnings=warnings, report=report, speed=speed)
         if report is not None:
             report.stage("ready")
         if speed:
@@ -1073,7 +1188,7 @@ def inpaint_image(image: Image.Image, mask: Image.Image, *, prompt: str, negativ
         mask = mask.resize(image.size, Image.Resampling.NEAREST)
     with GPU_LOCK:
         plus, pipe = get_edit_inpaint_pipe(working=working_bytes(image.width, image.height),
-                                           warnings=warnings, report=report)
+                                           warnings=warnings, report=report, speed=speed)
         if report is not None:
             report.stage("ready")
         if speed:

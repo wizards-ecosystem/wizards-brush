@@ -755,7 +755,7 @@ class ColabProvisioner:
         _close_forward()
         log_path = _state_dir() / "forward.log"
         force = False
-        for _ in range(3):
+        for attempt in range(3):
             with log_path.open("w", encoding="utf-8") as log_file:
                 log_path.chmod(0o600)
                 proc = subprocess.Popen(
@@ -778,10 +778,12 @@ class ColabProvisioner:
             if alive:
                 raise ProvisionerError("the forward is up but the session host does not answer "
                                        f"within {HEALTH_WAIT:.0f} s")
-            if _busy(said) and not force:
+            if _busy(said) and attempt < 2:
                 # The connection holding the slot is this app's: the setup that has
                 # just exited, or the forward this session recorded.
                 force = True
+                if _CANCEL.wait(2.0 * (attempt + 1)):
+                    raise _Canceled
                 continue
             if "already in use" in said.lower():
                 port = _free_port()

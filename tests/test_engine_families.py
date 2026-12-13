@@ -134,6 +134,20 @@ def test_the_declared_class_beats_a_misleading_repository_name(hub):
     assert identified.pipeline_class == "ChromaPipeline"
 
 
+@pytest.mark.parametrize("class_name", ["QwenImageEditPipeline", "QwenImageEditPlusPipeline"])
+def test_cached_qwen_edit_keeps_family_specific_reference_labels(hub, class_name):
+    from backend.app.edit_prompt import compose
+
+    hub("someone/editor", class_name)
+    identified = for_model("someone/editor")
+    assert (identified.family, identified.evidence) == ("qwen", Evidence.CLASS_NAME)
+    references = [{"role": "identity", "index": 1}, {"role": "identity", "index": 2}]
+    assert compose("new scene", references, {}, identified.family) == (
+        "new scene. Use the person from Pictures 1 and 2.")
+    text_model = by_class("QwenImagePipeline")
+    assert text_model is not None and not text_model.can(Operation.REFERENCE_EDIT)
+
+
 def test_the_name_is_only_a_fallback_and_says_so(hub):
     guessed = for_model("org/my-sdxl-model")
     assert (guessed.family, guessed.evidence) == ("sdxl", Evidence.NAME_GUESS)

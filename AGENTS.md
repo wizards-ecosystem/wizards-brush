@@ -223,7 +223,12 @@
   whole pipeline is (`_complete`); otherwise it is sized from Hub file metadata **before
   any download**, and refused in one line when the Hub cannot be reached. Only a cached
   model with unreadable sizes loads unsized, with a warning. `DoesNotFit` is a `refusal`,
-  so the job error is its message without a traceback. Config comes from `Settings`
+  so the job error is its message without a traceback. Qwen edit can fall back to
+  NF4 when bf16 does not fit and `LOCAL_QUANT` permits 4-bit loading; exact tensor
+  headers size the loading peaks and resident weights, with full download bytes
+  retained. NF4 skips Lightning and refuses speed mode before loading. Qwen true
+  CFG requires an explicitly supplied negative prompt, including an empty one.
+  Config comes from `Settings`
 - `backend/app/version.py` `build_id()` - hashes `backend/app/**/*.py`, `uv.lock`, the
   image's requirement scripts and the Dockerfile; host health reports it and the client compares it with its own,
   so both must hash the same files the same way

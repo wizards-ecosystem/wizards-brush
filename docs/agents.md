@@ -221,6 +221,13 @@ These prepared params describe execution and are not a request body to resubmit.
 A shaped-mask dry run shows `mask_shape` instead of a path to an unwritten mask.
 A dry run reserves nothing: pin a seed in the request to reuse it, and check
 the submitted job and output metadata for what actually ran.
+
+A Qwen edit uses bf16 when it fits, otherwise checks an NF4 fit from tensor headers
+when `LOCAL_QUANT` permits 4-bit loading. Its job warnings record the precision and
+placement, including on warm runs. NF4 skips the optional Lightning adapter and
+refuses speed mode; retry with speed mode off to use this fallback. A memory
+fit is not an image-quality verdict.
+
 A compact turn leaves out `compiled.jobs` and `compiled.execution` once its
 jobs exist and says a warning every output carries once, as `warnings`;
 a dry-run turn lists identical entries once (`compiled.job_count` says how

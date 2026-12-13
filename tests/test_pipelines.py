@@ -21,6 +21,7 @@ QWEN = Weights({"transformer": int(40.9 * GIB), "text_encoder": int(15.4 * GIB),
                 "vae": int(0.25 * GIB)}, 0)
 THIS_MACHINE = Device(cuda=True, vram=15 * GIB, host_ram=18 * GIB, disk=400 * GIB)
 A100 = Device(cuda=True, vram=79 * GIB, host_ram=200 * GIB, disk=400 * GIB)
+L4 = Device(cuda=True, vram=22 * GIB, host_ram=50 * GIB, disk=100 * GIB)
 
 
 @pytest.fixture(autouse=True)
@@ -28,7 +29,8 @@ def _auto_offload(monkeypatch):
     monkeypatch.setattr(settings, "local_offload", "auto")
     yield
     pipelines._PIPES.update(image=None, image_variant=None, edit=None, edit_inpaint=None,
-                            video=None, video_mode=None, video_engine=None)
+                            video=None, video_mode=None, video_engine=None, edit_warnings=[],
+                            edit_quantization="none")
 
 
 # ---- fit ------------------------------------------------------------------------------
@@ -45,6 +47,202 @@ def test_qwen_image_is_refused_on_a_16_gb_card_with_20_gb_of_ram_naming_both():
 def test_a_model_that_fits_loads_on_the_gpu():
     decided = pipelines.plan("Qwen/Qwen-Image-2512", working=2 * GIB, sizes=QWEN, device=A100)
     assert decided.placement == "gpu" and decided.warnings == []
+
+
+def test_quantized_edit_sizes_keep_embeddings_heads_and_download_bytes(monkeypatch, tmp_path):
+    import json
+    import struct
+
+    from backend.app.engine.weights import device_bytes, read_header
+
+    snap = tmp_path / "snapshot"
+    snap.mkdir()
+    index = {part: ["diffusers", "Model"] for part in ("transformer", "text_encoder", "vae")}
+    (snap / "model_index.json").write_text(json.dumps(index))
+    for part in index:
+        folder = snap / part
+        folder.mkdir()
+        (folder / "config.json").write_text("{}")
+        tensors = {
+            "linear.weight": {"dtype": "BF16", "shape": [64, 64], "data_offsets": [0, 8192]},
+            "embed_tokens.weight": {"dtype": "BF16", "shape": [64, 64],
+                                    "data_offsets": [8192, 16384]},
+            "lm_head.weight": {"dtype": "BF16", "shape": [64, 64],
+                               "data_offsets": [16384, 24576]},
+        }
+        header = json.dumps(tensors).encode()
+        (folder / "model.safetensors").write_bytes(struct.pack("<Q", len(header)) + header)
+    monkeypatch.setattr(pipelines, "_local_snapshot", lambda repo: snap)
+    found = pipelines._quantized_edit_weights("Qwen/edit")
+    expected = int(4096 * (0.5 + 4 / 64) + 2 * 8192)
+    assert found.components == {"transformer": expected, "text_encoder": expected,
+                                "vae": 24576}
+    assert found.download == 0
+    assert found.host_peak == found.total + 24576
+    assert found.load_peak == found.total + 8192
+    all_tensors = read_header(snap / "text_encoder/model.safetensors")
+    assert found.components["text_encoder"] > device_bytes(all_tensors, "4bit")
+
+
+def test_edit_falls_back_to_sized_nf4_only_when_bf16_cannot_fit(monkeypatch):
+    quantized = Weights({"transformer": 11 * GIB, "text_encoder": 5 * GIB,
+                        "vae": GIB // 4}, 57 * GIB, host_peak=22 * GIB,
+                       load_peak=18 * GIB)
+    monkeypatch.setattr(settings, "local_quant", "4bit")
+    monkeypatch.setattr(pipelines, "weights", lambda repo: QWEN)
+    calls: list[str] = []
+
+    def quantized_weights(repo: str) -> Weights:
+        calls.append(repo)
+        return quantized
+
+    monkeypatch.setattr(pipelines, "_quantized_edit_weights", quantized_weights)
+    monkeypatch.setattr(pipelines, "device_memory", lambda: A100)
+    native = pipelines._edit_plan("Qwen/edit", working=9 * GIB)
+    assert native.placement == "gpu" and native.quantization == "none" and calls == []
+    monkeypatch.setattr(pipelines, "device_memory", lambda: L4)
+    decided = pipelines._edit_plan("Qwen/edit", working=9 * GIB)
+    assert decided.placement == "offload" and decided.quantization == "4bit"
+    assert any("NF4" in warning and "transformer" in warning for warning in decided.warnings)
+    assert calls == ["Qwen/edit"]
+    monkeypatch.setattr(settings, "local_quant", "none")
+    with pytest.raises(DoesNotFit):
+        pipelines._edit_plan("Qwen/edit", working=9 * GIB)
+    assert calls == ["Qwen/edit"]
+
+
+def test_quantized_pipeline_loading_peak_must_fit_before_offload():
+    sizes = Weights({"transformer": 11 * GIB, "text_encoder": 5 * GIB}, 0,
+                    host_peak=22 * GIB, load_peak=23 * GIB)
+    with pytest.raises(DoesNotFit, match="while loading"):
+        pipelines.plan("Qwen/edit", working=9 * GIB, sizes=sizes, device=L4)
+
+
+def test_quantized_edit_refuses_unreadable_headers_instead_of_estimating_a_ratio(monkeypatch):
+    calls: list[str] = []
+    _hub(monkeypatch, QWEN_FILES, calls)
+    monkeypatch.setattr(pipelines, "_local_snapshot", lambda repo: None)
+    with pytest.raises(DoesNotFit, match="could not be sized for NF4 from safetensors headers"):
+        pipelines._quantized_edit_weights("Qwen/edit")
+
+
+def test_quantized_edit_uses_hub_tensor_headers_and_counts_full_download(monkeypatch):
+    from types import SimpleNamespace
+
+    import huggingface_hub
+
+    files = {"transformer/model.safetensors": 10 * GIB,
+             "text_encoder/model.safetensors": 4 * GIB,
+             "vae/model.safetensors": GIB}
+
+    class Hub:
+        def __init__(self, **kwargs):
+            pass
+
+        def model_info(self, *args, **kwargs):
+            return SimpleNamespace(siblings=[_Sibling(name, size) for name, size in files.items()])
+
+        def parse_safetensors_file_metadata(self, repo, name, **kwargs):
+            size = files[name]
+            return SimpleNamespace(tensors={"linear.weight": SimpleNamespace(
+                dtype="BF16", shape=(size // 128, 64), data_offsets=(0, size))})
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", Hub)
+    monkeypatch.setattr(pipelines, "_local_snapshot", lambda repo: None)
+    sized = pipelines._quantized_edit_weights("Qwen/edit")
+    assert sized.download == 15 * GIB
+    assert sized.components["vae"] == GIB
+    assert sized.components["transformer"] == int(10 * GIB * (0.5 + 4 / 64) / 2)
+    assert sized.host_peak == sized.total + 10 * GIB
+    tight = Device(cuda=True, vram=80 * GIB, host_ram=200 * GIB, disk=14 * GIB)
+    with pytest.raises(DoesNotFit, match="disk to download"):
+        pipelines.plan("Qwen/edit", working=0, sizes=sized, device=tight)
+
+
+@pytest.mark.parametrize("quantization,placement", [("none", "gpu"), ("4bit", "offload")])
+def test_edit_loader_forwards_component_quantization_and_repeats_provenance(
+        monkeypatch, quantization, placement):
+    import sys
+    from types import SimpleNamespace
+
+    from backend.app.generators import local_image
+
+    calls = []
+    notes = [f"precision={quantization}; placement={placement}"]
+    decided = pipelines.Plan(placement, notes, quantization)
+    monkeypatch.setattr(settings, "edit_lightning_lora", "lightx2v/Qwen-Image-Edit-2511-Lightning")
+    monkeypatch.setattr(pipelines, "_edit_plan", lambda *args, **kwargs: decided)
+    monkeypatch.setattr(base, "claim_device", lambda owner: calls.append(("claim", owner)))
+    monkeypatch.setattr(pipelines, "setup_hf_env", lambda: None)
+    monkeypatch.setattr(pipelines, "_vram_line", lambda stage: None)
+    def lightning(pipe, repo, kind) -> bool:
+        calls.append(("lightning", kind))
+        return True
+
+    monkeypatch.setattr(pipelines, "_try_lightning", lightning)
+    monkeypatch.setattr(pipelines, "_try_fbcache", lambda pipe: None)
+    monkeypatch.setattr(pipelines, "_try_sage", lambda pipe: None)
+    monkeypatch.setattr(local_image, "_bnb_config",
+                        lambda library, quant: SimpleNamespace(library=library, quant=quant))
+
+    class Pipe:
+        @classmethod
+        def from_pretrained(cls, repo, **kwargs):
+            calls.append(("load", kwargs))
+            return cls()
+
+        def to(self, device):
+            calls.append(("to", device))
+
+        def enable_model_cpu_offload(self):
+            calls.append(("offload",))
+
+    with monkeypatch.context() as fake:
+        fake.setitem(sys.modules, "torch", SimpleNamespace(bfloat16="bf16"))
+        fake.setitem(sys.modules, "diffusers", SimpleNamespace(
+            QwenImageEditPlusPipeline=Pipe, PipelineQuantizationConfig=SimpleNamespace))
+        warnings: list[str] = []
+        pipe = pipelines.get_edit_pipe(working=2 * GIB, warnings=warnings)
+        later: list[str] = []
+        assert pipelines.get_edit_pipe(working=2 * GIB, warnings=later) is pipe
+    assert warnings == later == notes
+    assert [item[0] for item in calls].count("load") == 1
+    kwargs = next(item[1] for item in calls if item[0] == "load")
+    assert kwargs["torch_dtype"] == "bf16" and "device_map" not in kwargs
+    if quantization == "4bit":
+        mapping = kwargs["quantization_config"].quant_mapping
+        assert mapping["transformer"].library == "diffusers"
+        assert mapping["text_encoder"].library == "transformers"
+        assert mapping["text_encoder"].llm_int8_skip_modules == ["lm_head"]
+        assert kwargs["low_cpu_mem_usage"] is True and ("offload",) in calls
+        assert ("lightning", "edit") not in calls and not pipelines._PIPES["edit_speed"]
+        assert any("Lightning" in warning for warning in warnings)
+        with pytest.raises(pipelines.DoesNotFit, match="NF4 edit fallback"):
+            pipelines._require_speed("edit")
+    else:
+        assert "quantization_config" not in kwargs and ("to", "cuda") in calls
+        assert ("lightning", "edit") in calls and pipelines._PIPES["edit_speed"]
+
+
+@pytest.mark.parametrize("inpaint", [False, True])
+def test_nf4_edit_speed_refuses_before_claiming_or_loading(monkeypatch, inpaint):
+    monkeypatch.setattr(pipelines, "_edit_plan",
+                        lambda *args, **kwargs: pipelines.Plan("offload", quantization="4bit"))
+    monkeypatch.setattr(settings, "edit_lightning_lora", "lightx2v/Qwen-Image-Edit-2511-Lightning")
+
+    def never(*args, **kwargs):
+        raise AssertionError("an unsupported speed request must not claim or load the device")
+
+    monkeypatch.setattr(pipelines, "_claim", never)
+    image = Image.new("RGB", (64, 64))
+    with pytest.raises(DoesNotFit, match="NF4 edit fallback"):
+        if inpaint:
+            pipelines.inpaint_image(image, Image.new("L", image.size), prompt="a scarf",
+                                    negative="", seed=1, steps=4, guidance=1.0, strength=0.5,
+                                    speed=True, cb=never)
+        else:
+            pipelines.edit_image([image], prompt="a scarf", negative="", seed=1, steps=4,
+                                 guidance=1.0, speed=True, cb=never)
 
 
 def test_a_model_that_fits_only_offloaded_says_so():
@@ -350,6 +548,12 @@ def test_qwen_cfg_goes_to_true_cfg_scale():
     call = {}
     pipelines._cfg_call({}, call, 3.5, "n")
     assert call == {"guidance_scale": 3.5}
+    call = {}
+    pipelines._cfg_call({"true_cfg_scale": None, "negative_prompt": None}, call, 4.0, "")
+    assert call == {"negative_prompt": "", "true_cfg_scale": 4.0, "guidance_scale": 1.0}
+    call = {}
+    pipelines._cfg_call({"true_cfg_scale": None, "negative_prompt": None}, call, 1.0, "")
+    assert call == {"true_cfg_scale": 1.0, "guidance_scale": 1.0}
 
 
 def test_a_speed_request_without_a_loaded_lightning_lora_is_refused():
