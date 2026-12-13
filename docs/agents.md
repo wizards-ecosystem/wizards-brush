@@ -43,6 +43,12 @@ from turn 41, so its references and settings carry over; `target` is one of
 that turn's outputs. Each answer holds the jobs, the outputs so far and
 `compiled`, the compiler's account of its choices.
 
+The model is sent `intent.prompt` when there is one. Without it, the whole
+`text` is the prompt, and `compiled.decisions` says so (`prompt_from_text`);
+`variations` instead reuse the prompt that made the target, since their text
+asks for more rather than describing the image. `compiled.prompt.source`
+names what was used.
+
 ## Transports
 
 Streamable HTTP, for clients that can send headers:

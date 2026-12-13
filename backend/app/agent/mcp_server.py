@@ -364,7 +364,7 @@ async def capabilities(
                                                   "JSON Schema.")] = None,
     intent_schema: bool = False,
 ) -> CallToolResult:
-    """Call first. What can run where (operations x backends x models, with the reason when
+    """Call first. What can run where (operation x backend x model, and why not when
     unavailable), the turn intent vocabulary, saved characters, outfits, styles, scenes,
     presets and recipes by id, and limits."""
     return _result(await core.capabilities(kind, intent_schema=intent_schema))
@@ -374,20 +374,21 @@ async def capabilities(
 @_tool("Turn", "additive")
 async def turn(
     body: Annotated[dict[str, Any], Field(description=(
-        "POST /api/sessions/{id}/turns body: {parent_id, text, intent: {operation, target, "
-        "mask, count, keep, references, prompt}, state, jobs, compile, dry_run, request_id}. "
-        "compile defaults to true when jobs is empty. mask: an asset id or {box | ellipse | "
-        "polygon} in fractions."))],
+        "{parent_id, text, intent: {operation, target, mask, count, keep, references, "
+        "prompt}, state, jobs, compile, dry_run, request_id}. The model is sent intent.prompt; "
+        "without it, the whole text (variations reuse the target's prompt); compiled.prompt."
+        "source says which. compile defaults to true when jobs is empty. mask: an asset id or "
+        "{box | ellipse | polygon} in fractions."))],
     ctx: Context,
     session_id: Annotated[int | None, Field(description="Omit to start a new session.")] = None,
     wait: bool = True,
     full: bool = False,
     inline_images: bool = False,
 ) -> CallToolResult:
-    """Make or edit images by describing the change. Continue from an earlier turn with
-    parent_id: its references and settings carry over, so "six more, same character and
-    outfit" is {operation: variations, target, count: 6, keep: [identity, outfit]}. Answers
-    with the jobs, outputs and the compiler's account of its choices."""
+    """Make or edit images by describing the change. With parent_id a turn continues: its
+    references and settings carry over ("six more, same character and outfit" is
+    {operation: variations, target, count: 6, keep: [identity, outfit]}). Answers with the
+    jobs, outputs and the compiler's account of its choices."""
     sent = await core.send_turn(session_id, body)
     if sent.get("dry_run"):
         return _result(sent)
@@ -412,7 +413,7 @@ async def session(
 ) -> CallToolResult:
     """Conversations as trees of turns. start {title}; list {limit, offset, include_archived};
     get (turn summaries); update {title, archived, head_turn_id}; read_turn (jobs, outputs,
-    evaluation summaries, compiled account); select {asset_ids} keeps a turn's best outputs."""
+    checks, compiled account); select {asset_ids} keeps a turn's best outputs."""
     if action in ("start", "list", "get", "update"):
         return _result(await core.session(action, session_id, body))
     sid = core.need(session_id, "session_id", action)
@@ -428,8 +429,8 @@ async def session(
 @_tool("Run a job", "additive")
 async def run(
     request: Annotated[dict[str, Any], Field(description=(
-        "A POST /api/jobs body: kind form {kind, params, inputs, request_id} or preset form "
-        "{preset_id | operation, prompt, settings, inputs, ...}; or a recipe run {recipe, "
+        "Kind form {kind, params, inputs, request_id} (capabilities kind: its schema), preset "
+        "form {preset_id | operation, prompt, settings, inputs, ...} or recipe run {recipe, "
         "inputs, request_id}. inputs.mask may be a shape, as in turn. Add dry_run: true to "
         "check without queueing."))],
     ctx: Context,
@@ -666,11 +667,9 @@ async def training(
     body: Body = None,
     request_id: str | None = None,
 ) -> CallToolResult:
-    """Train a LoRA adapter of a character on this machine. A run takes tens of minutes and
-    holds the local GPU throughout, so other local jobs wait. plan {settings, revision}
-    queues nothing; start {settings, captions} runs it; list; get; cancel; resume continues
-    an unfinished run from its last checkpoint; delete {detach}.
-    Likeness numbers are automated estimates."""
+    """Train a character's LoRA on this machine: tens of minutes; holds the local GPU.
+    plan {settings, revision} queues nothing; start {settings, captions}; list; get; cancel;
+    resume from the last checkpoint; delete {detach}. Likeness numbers are estimates."""
     return _result(await core.training(action, character, run_id, body, request_id))
 
 
@@ -713,9 +712,9 @@ async def variant_set(
     timeout: Annotated[float, _seconds("status: seconds to wait, at most 60.")] = 0,
     items: bool = False,
 ) -> CallToolResult:
-    """Batches over axes (see docs/api.md#variant-sets). preview and create take {recipe |
-    recipe_id, sources, name, request_id}; retry {include_canceled}; rerun_item {reseed,
-    cascade}."""
+    """Batches: named axes x one template over shared sources. preview and create take
+    {recipe | recipe_id, sources, name, request_id}; retry {include_canceled}; rerun_item
+    {reseed, cascade}."""
     return _result(await core.variant_set(action, variant_set, item, body, timeout=timeout,
                                           items=items))
 
@@ -731,8 +730,8 @@ async def export(
     overwrite: bool = False,
     variant_set: int | None = None,
     profile: Annotated[dict[str, Any] | None, Field(description=(
-        "Sprite profile {mode: grid | atlas, columns, ...}; see "
-        "docs/api.md#sprite-sheets-and-atlases."))] = None,
+        "Sprite profile {mode: grid | atlas, columns, cell_width, cell_height, fit, trim, "
+        "max_width, max_height, allow_multiple_pages}"))] = None,
     artifact: int | None = None,
 ) -> CallToolResult:
     """files: save assets into a folder where you work (atomic; never replaces a file unless

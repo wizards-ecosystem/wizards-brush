@@ -361,6 +361,20 @@ def test_a_bad_shape_is_refused_by_name_and_stores_nothing(client, no_queue, loc
     assert _mask_ids() == masks
 
 
+def test_a_turn_says_when_its_text_became_the_prompt(client, no_queue, local_ready):
+    target = _image(size=(32, 32))
+    box = {"box": [0.25, 0.25, 0.75, 0.75]}
+    plain = _ok("turn", {"body": {"dry_run": True, "text": "make the door red", "intent": {
+        "operation": "inpaint", "target": target, "mask": box}}})["compiled"]
+    assert plain["prompt"] == {"text": "make the door red", "source": "text"}
+    assert "prompt_from_text" in [d["code"] for d in plain["decisions"]]
+    given = _ok("turn", {"body": {"dry_run": True, "text": "make the door red", "intent": {
+        "operation": "inpaint", "target": target, "mask": box,
+        "prompt": "a red door"}}})["compiled"]
+    assert given["prompt"] == {"text": "a red door", "source": "intent.prompt"}
+    assert "prompt_from_text" not in [d["code"] for d in given["decisions"]]
+
+
 def test_a_missing_mask_points_at_mcp_calls_not_routes(client, no_queue, local_ready):
     target = _image(size=(32, 32))
     turn = _problem(_call("turn", {"body": {"text": "x", "intent": {

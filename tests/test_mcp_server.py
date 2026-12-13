@@ -85,6 +85,7 @@ def test_the_tool_list_is_small_and_stays_under_its_ceiling(client):
             payload = ListToolsResult(tools=listed.tools).model_dump_json(
                 by_alias=True, exclude_none=True)
             assert len(payload) < _PAYLOAD_CEILING, len(payload)
+            assert "/api/" not in payload and "docs/" not in payload
             for tool in listed.tools:
                 props = tool.input_schema.get("properties", {})
                 assert "ctx" not in props
