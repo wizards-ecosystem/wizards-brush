@@ -260,13 +260,24 @@
 - `frontend/src/lib/assetFeed.ts` + `components/AssetBrowser.tsx` - **the one asset
   grid**. `useAssetFeed(query)` pages by cursor, drops responses for a stale query or
   cursor, and on `assetRevision` rereads the head into `pending` (shown at once when
-  the reader is at the top, else offered as "Show N new") instead of resetting.
+  the reader is at the top, else offered as "Show N new") instead of resetting; loaded
+  assets the reread returned are replaced in place (how a tile learns its checks landed).
   `AssetBrowser` windows square tiles (only rows near the viewport are mounted), loads
   the next page near the end, keeps one roving tab stop, and has none/single/multiple
   selection. The Gallery, Trash, Tools and every `GalleryPicker` use it; pickers search
   the whole library server-side (`masks` maps to `generator`/`exclude_generator`).
   The store's 300-newest `assets` snapshot is only for the dashboard, the queue,
   session results and id lookups - never a picker
+- `frontend/src/lib/evaluations.ts` + `components/AssetChecks.tsx` + `AssetCorrections.tsx` -
+  checks and fixes in the Library. **Every sentence about a check comes from
+  `lib/evaluations.ts`**; components never word raw statuses, a pass is never worded as a
+  judgement of the image, and Measured, Estimated and Not assessed stay separate groups
+  (Not assessed always shown when open). Tiles mark findings only from the list's
+  `evaluation.findings` (never a request per tile): nothing when clean, one mark for
+  measured findings, a separate one for estimates. `useAssetChecks` rereads on
+  `assetRevision` only while a just-saved image waits for its pass. A fix's progress is a
+  `useJob` child, so the viewer never re-renders on job progress; estimates never get a
+  fix button, and a 409 `correction_limit` is shown verbatim
 - `frontend/src/lib/generators.ts` - GEN_TO_SPEC / laneOf / HIDE_KEYS shared maps; `lib/jobEvents.ts` - pure WS reducer (previews kept OUT of the jobs map)
 - **The shell.** `components/shell/navigation.ts` `NAVIGATION` is the one list of
   destinations (Create, Library, Characters, Collections, Models and hardware, Settings);

@@ -2,8 +2,12 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, markUsed } from "../api/client";
 import type { Asset, HumanGrade, HumanGradeInput } from "../api/types";
+import { flaggedRegions, regionStyle } from "../lib/evaluations";
 import { GEN_TO_SPEC, prefillableParams, reuseValues, unrecordedInMetadata } from "../lib/generators";
+import { useAssetChecks } from "../lib/useAssetChecks";
 import { useStore } from "../store/useStore";
+import { AssetChecks } from "./AssetChecks";
+import { CompareModal } from "./CompareModal";
 import { Icon } from "./icons";
 import { Button, ConfirmDialog, IconButton, Modal, StarRating } from "./ui";
 import { VideoPlayer } from "./VideoPlayer";
@@ -102,6 +106,9 @@ export function AssetModal({
   const [wandRegion, setWandRegion] = useState("");
   const [wandPick, setWandPick] = useState(false);
   const [click, setClick] = useState<{ x: number; y: number } | null>(null);
+  const [regionsShown, setRegionsShown] = useState(false);
+  const [comparing, setComparing] = useState<Asset | null>(null);
+  const checks = useAssetChecks(asset);
 
   // Adjust-state-during-render (the React-docs pattern) instead of an effect:
   // navigating ‹/› swaps the asset prop, and its fav/rating/tags must replace
@@ -118,6 +125,8 @@ export function AssetModal({
     setWandRegion("");
     setWandPick(false);
     setClick(null);
+    setRegionsShown(false);
+    setComparing(null);
   }
 
   const idx = list?.findIndex((a) => a.id === asset.id) ?? -1;
@@ -141,6 +150,7 @@ export function AssetModal({
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (comparing) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return; // typing a tag
       if (e.key === "ArrowLeft") go(-1);
@@ -150,7 +160,30 @@ export function AssetModal({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [list, idx, fav]);
+  }, [list, idx, fav, comparing]);
+
+  const regions = checks.state.status === "ready" ? flaggedRegions(checks.state.data) : [];
+  const imageWidth = asset.width ?? 0;
+  const imageHeight = asset.height ?? 0;
+  const overlay =
+    regionsShown && regions.length && imageWidth && imageHeight ? (
+      <>
+        {regions.map((region, index) => (
+          <div
+            key={`${region.label}-${index}`}
+            className="absolute border-2 border-warn"
+            style={regionStyle(region.box, imageWidth, imageHeight)}
+          >
+            <span className="absolute left-0 top-full mt-0.5 whitespace-nowrap rounded-control bg-black/80 px-1 text-2xs text-warn">
+              {region.label}
+            </span>
+          </div>
+        ))}
+      </>
+    ) : undefined;
+  const compareWith = (id: number) => {
+    api.asset(id).then(setComparing, (e) => toast(`Could not open image #${id}: ${e}`, "error"));
+  };
 
   const runTool = async (kind: "upscale" | "face-restore" | "interpolate" | "detail") => {
     try {
@@ -393,6 +426,7 @@ export function AssetModal({
             <ZoomableImage
               src={asset.url}
               alt={meta.prompt || asset.filename}
+              overlay={overlay}
               pickMode={wandPick}
               onPick={(x, y) => {
                 setClick({ x, y });
@@ -545,6 +579,17 @@ export function AssetModal({
                 </div>
               )}
             </div>
+          )}
+
+          {asset.kind === "image" && (
+            <AssetChecks
+              asset={asset}
+              checks={checks}
+              regionCount={imageWidth && imageHeight ? regions.length : 0}
+              regionsShown={regionsShown}
+              onToggleRegions={() => setRegionsShown((shown) => !shown)}
+              onCompare={compareWith}
+            />
           )}
 
           {/* tags */}
@@ -797,6 +842,7 @@ export function AssetModal({
           </div>
         </aside>
       </div>
+      {comparing && <CompareModal a={asset} b={comparing} onClose={() => setComparing(null)} />}
       {confirmingDelete && (
         <ConfirmDialog
           title="Move this asset to Trash?"

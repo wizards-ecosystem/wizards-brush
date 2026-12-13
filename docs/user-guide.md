@@ -284,6 +284,38 @@ it from future ZIP manifests and suppresses video sidecars; the private database
 record remains available for library workflows. Existing PNG files are not
 rewritten or scrubbed.
 
+### Checks and fixes
+
+After an image is saved, the app checks it in the background on the CPU. Open
+an image to see its **Checks**: one line when nothing was flagged, and open
+when something was. A check that passed says only that its own measurement
+stayed within its bound. Checks are kept apart from your star rating and
+review, which stay yours.
+
+- **Measured**: faces (count, and any face that is small or touches the
+  edge), sharpness (soft faces or a soft whole image), exposure (clipped
+  pixels) and near duplicates among the outputs of the same job. Each result
+  shows its number and bound under **Numbers**. **Show on image** outlines a
+  flagged face.
+- **Estimated**: whether a face matches the character or reference face the
+  job kept. It is a learned similarity, not a measurement, and is never fixed
+  automatically.
+- **Not assessed**: hands, anatomy, skin texture and text legibility. No
+  validated detector exists for them, so a clean result says nothing about
+  them.
+
+In the Library a tile with a finding gets one small mark; hover or focus the
+tile to read it. **Has findings** limits the Library to those images. A near
+duplicate links to a comparison with its twin.
+
+Some measured findings have a fix: today a soft face, which the detail tool
+re-renders. **Try this fix** says what will run and on what, and how many
+attempts are left (two per finding, counted from the original). The fix makes
+a new image and keeps the original; the same check then measures the output
+and says whether the face now measures above the softness bound or the
+finding remains.
+Findings with no fix say why.
+
 ## Models and adapters
 
 The model picker only shows configured slots. Switching large local or Remote

@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
   onClose: vi.fn(),
   markUsed: vi.fn(),
+  evaluations: vi.fn(() => new Promise(() => {})),
 }));
 
 vi.mock("../api/client", () => ({
@@ -36,6 +37,7 @@ vi.mock("../api/client", () => ({
     job: mocks.job,
     createJob: mocks.createJob,
     tool: mocks.tool,
+    evaluations: mocks.evaluations,
   },
   markUsed: mocks.markUsed,
 }));
