@@ -26,6 +26,7 @@ from ..routers.job_api import DryRunResult, JobCreate, JobSubmission, JobWait
 _DATA_PREFIX = "data:image/"
 _TERMINAL = frozenset({"done", "error", "canceled"})
 IMPORT_MAX_PATHS = 50
+EXPORT_MAX_FILES = 100
 FETCH_MAX_BYTES = 16 * 1024 * 1024
 MASK_MAX_BYTES = 16 * 1024 * 1024
 ARTIFACT_MAX_BYTES = 16 * 1024 * 1024
@@ -983,6 +984,138 @@ async def export(action: str, set_id: int | None, artifact_id: int | None,
                 "embed_metadata"), client=client_tag.current()))
     except service.VariantSetError as error:
         raise _variant_error(error) from None
+
+
+def slug(text: str, words: int = 6) -> str:
+    import re
+
+    parts = re.findall(r"[a-z0-9]+", text.lower())[:words]
+    return "-".join(parts)[:48].strip("-")
+
+
+def _default_name(asset: Any) -> str:
+    prompt = (asset.meta or {}).get("prompt")
+    tail = slug(prompt) if isinstance(prompt, str) else ""
+    return f"asset-{asset.id}-{tail}" if tail else f"asset-{asset.id}"
+
+
+def _file_name(given: str | None, asset: Any, suffix: str, index: int) -> str:
+    from .imaging import format_of_suffix
+
+    field = f"names[{index}]"
+    if given is None:
+        return _default_name(asset) + suffix
+    name = given.strip()
+    if (not name or name in (".", "..") or "/" in name or "\\" in name or "\x00" in name
+            or name.startswith(".")):
+        raise RequestError(400, f"{field} must be a bare file name, without folders",
+                           code="invalid_request", field=field)
+    stem, dot, ext = name.rpartition(".")
+    given_suffix = f".{ext.lower()}" if dot else ""
+    if given_suffix == suffix:
+        return name
+    named = format_of_suffix(given_suffix) if given_suffix else None
+    if named is None:
+        return name + suffix
+    if named == format_of_suffix(suffix):
+        return name
+    raise RequestError(400, f"{field} ends in .{ext} but the file is {suffix[1:]}",
+                       code="invalid_request", field=field,
+                       suggestions=[f"Name it {stem}{suffix}, or leave the extension out."])
+
+
+def _export_one(asset: Any, fmt: str, max_px: int | None, *, generation: bool,
+                provenance: bool) -> tuple[bytes, str, int, int]:
+    """(bytes, file suffix, width, height) of one asset as it is to be written."""
+    from PIL import Image
+
+    from .imaging import FORMATS, carries_generation, encode, fit, format_of_suffix
+    from .imaging import generation_text as text_of
+
+    source = Path(asset.path)
+    if not source.is_file():
+        raise RequestError(409, f"asset {asset.id}'s file is missing", code="conflict",
+                           field="asset_ids")
+    own = format_of_suffix(source.suffix)
+    if asset.kind != "image" or own is None:
+        if fmt != "original" or max_px is not None:
+            raise RequestError(400, f"asset {asset.id} is a {asset.kind}; it is written only "
+                                    "as it is, with format original and no max_px",
+                               code="invalid_request", field="format")
+        return source.read_bytes(), source.suffix.lower(), int(asset.width or 0), \
+            int(asset.height or 0)
+    with Image.open(source) as opened:
+        opened.load()
+        info = text_of(opened)
+        image = opened.copy()
+    keep_bytes = (fmt == "original" and max_px is None
+                  and (generation or not carries_generation(info)))
+    if keep_bytes:
+        return source.read_bytes(), FORMATS[own][1], image.width, image.height
+    chosen = own if fmt == "original" else fmt
+    shown = fit(image, max_px)
+    data = encode(shown, chosen, info, generation=generation, provenance=provenance)
+    return data, FORMATS[chosen][1], shown.width, shown.height
+
+
+def export_files(asset_ids: list[int], folder: str, *, fmt: str, max_px: int | None,
+                 names: list[str] | None, overwrite: bool) -> dict[str, Any]:
+    """Write gallery assets into a folder on this machine. Every name is judged
+    before anything is written; each file lands whole or not at all."""
+    from .. import db
+    from ..config import settings
+    from .files import exists, local_path, write_new
+
+    if not 1 <= len(asset_ids) <= EXPORT_MAX_FILES:
+        raise RequestError(400, f"asset_ids takes 1 to {EXPORT_MAX_FILES} assets",
+                           code="out_of_range", field="asset_ids")
+    if names is not None and len(names) != len(asset_ids):
+        raise RequestError(400, f"names has {len(names)} entries for {len(asset_ids)} assets",
+                           code="invalid_request", field="names")
+    if fmt not in ("original", "png", "jpg", "webp"):
+        raise RequestError(400, f"format {fmt!r} is not png, jpg, webp or original",
+                           code="invalid_option", field="format",
+                           valid_options=["original", "png", "jpg", "webp"])
+    target = local_path(folder, "dir")
+    app_output = settings.output_path
+    if target == app_output or app_output in target.parents:
+        raise RequestError(400, "dir is inside the app's own output folder",
+                           code="invalid_request", field="dir",
+                           suggestions=["Choose a folder in the project you are working on."])
+    if target.exists() and not target.is_dir():
+        raise RequestError(400, f"{target} exists and is not a folder", code="invalid_request",
+                           field="dir")
+    rows = {int(a.id): a for a in db.get_assets(asset_ids) if a.id is not None}
+    if missing := [i for i in asset_ids if i not in rows]:
+        raise RequestError(404, f"asset {missing[0]} does not exist or is in the trash",
+                           code="not_found", field="asset_ids")
+    generation = settings.effective_bool("embed_metadata")
+    provenance = settings.effective_bool("embed_provenance")
+    planned: list[tuple[int, bytes, str, int, int]] = []
+    seen: set[str] = set()
+    for index, asset_id in enumerate(asset_ids):
+        data, suffix, width, height = _export_one(rows[asset_id], fmt, max_px,
+                                                  generation=generation, provenance=provenance)
+        name = _file_name(names[index] if names is not None else None, rows[asset_id], suffix,
+                          index)
+        if name in seen:
+            raise RequestError(400, f"two files would be named {name}", code="invalid_request",
+                               field="names" if names is not None else "asset_ids")
+        seen.add(name)
+        if not overwrite and (target / name).exists():
+            raise exists(target / name)
+        planned.append((asset_id, data, name, width, height))
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise RequestError(400, f"{target} cannot be created ({error.strerror or 'refused'})",
+                           code="invalid_request", field="dir") from None
+    written: list[dict[str, Any]] = []
+    for asset_id, data, name, width, height in planned:
+        path = write_new(target, name, data, overwrite=overwrite)
+        written.append({"asset_id": asset_id, "path": str(path), "bytes": len(data),
+                        "width": width, "height": height})
+    return {"dir": str(target), "files": written}
 
 
 def artifact_bytes(artifact_id: int) -> tuple[bytes, dict[str, Any]]:

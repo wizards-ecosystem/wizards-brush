@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import anyio
+import pytest
 from mcp import Client
 from PIL import Image
 
@@ -115,3 +116,87 @@ def test_windows_paths_are_translated_only_under_wsl(client, monkeypatch):
     monkeypatch.setattr(files, "under_wsl", lambda: False)
     off = _problem(_call("import_asset", {"paths": [r"C:\Users\x\a.png"]}))
     assert off["code"] == "invalid_request" and "WSL" in off["detail"]
+
+
+# ---- B: save to a folder -------------------------------------------------------------------
+def test_export_files_writes_named_files_with_their_sizes(client, tmp_path):
+    a = _image(colour=(250, 10, 10), size=(64, 32),
+               meta={"prompt": "A Red Lighthouse, at dusk!"})
+    b = _image(colour=(10, 10, 250), size=(20, 40))
+    folder = tmp_path / "project" / "assets"
+    body = _ok("export", {"action": "files", "asset_ids": [a, b], "dir": str(folder)})
+    assert body["dir"] == str(folder)
+    first, second = body["files"]
+    assert first["path"] == str(folder / f"asset-{a}-a-red-lighthouse-at-dusk.png")
+    assert second["path"] == str(folder / f"asset-{b}.png")
+    assert (first["width"], first["height"]) == (64, 32)
+    assert first["bytes"] == Path(first["path"]).stat().st_size
+    stored = db.get_asset(a)
+    assert stored is not None
+    assert Path(first["path"]).read_bytes() == Path(stored.path).read_bytes()
+    assert sorted(p.name for p in folder.iterdir()) == sorted(
+        Path(f["path"]).name for f in body["files"])
+
+    resized = _ok("export", {"action": "files", "asset_ids": [a], "dir": str(folder),
+                             "format": "jpg", "max_px": 32, "names": ["hero"]})
+    [hero] = resized["files"]
+    assert hero["path"] == str(folder / "hero.jpg")
+    with Image.open(hero["path"]) as opened:
+        assert opened.format == "JPEG" and opened.size == (32, 16)
+    assert (hero["width"], hero["height"]) == (32, 16)
+
+
+def test_export_files_never_overwrites_unless_asked_and_leaves_no_temp_file(client, tmp_path):
+    a = _image(colour=(1, 2, 3), size=(16, 16))
+    existing = tmp_path / "hero.png"
+    existing.write_bytes(b"keep me")
+    refused = _problem(_call("export", {"action": "files", "asset_ids": [a],
+                                        "dir": str(tmp_path), "names": ["hero.png"]}))
+    assert refused["code"] == "conflict" and str(existing) in refused["detail"]
+    assert existing.read_bytes() == b"keep me"
+    replaced = _ok("export", {"action": "files", "asset_ids": [a], "dir": str(tmp_path),
+                              "names": ["hero.png"], "overwrite": True})
+    assert replaced["files"][0]["path"] == str(existing)
+    with Image.open(existing) as opened:
+        assert opened.size == (16, 16)
+    assert [p.name for p in tmp_path.iterdir()] == ["hero.png"]
+
+
+@pytest.mark.parametrize(("args", "code", "field"), [
+    ({"names": ["../x.png"]}, "invalid_request", "names[0]"),
+    ({"names": ["x.jpg"]}, "invalid_request", "names[0]"),
+    ({"names": ["a", "b"]}, "invalid_request", "names"),
+    ({"dir": "relative/folder"}, "invalid_request", "dir"),
+    ({"asset_ids": [10**9]}, "not_found", "asset_ids"),
+    ({"format": "gif"}, "invalid_request", "format"),
+])
+def test_export_files_refuses_by_name(client, tmp_path, args, code, field):
+    a = _image(size=(8, 8))
+    body = _problem(_call("export", {"action": "files", "asset_ids": [a],
+                                     "dir": str(tmp_path / "out"), **args}))
+    assert (body["code"], body["field"]) == (code, field), body
+    assert not (tmp_path / "out").exists()
+
+
+def test_export_files_honours_the_metadata_setting_when_re_encoding(client, tmp_path,
+                                                                     monkeypatch):
+    from PIL.PngImagePlugin import PngInfo
+
+    settings.ensure_dirs()
+    path = settings.images_dir / f"files-{uuid.uuid4().hex}.png"
+    info = PngInfo()
+    info.add_text("parameters", "a lighthouse, Steps: 8")
+    Image.new("RGB", (16, 16), (5, 5, 5)).save(path, pnginfo=info)
+    asset = int(db.add_asset("image", path, width=16, height=16, generator="local_image",
+                             meta={"prompt": "a lighthouse"}).id or 0)
+    on = _ok("export", {"action": "files", "asset_ids": [asset], "dir": str(tmp_path / "on"),
+                        "format": "webp"})
+    with Image.open(on["files"][0]["path"]) as opened:
+        assert "lighthouse" in str(opened.getexif().get(0x9286))
+    monkeypatch.setattr(type(settings), "effective_bool",
+                        lambda _self, name: name != "embed_metadata")
+    for fmt in ("original", "png", "jpg"):
+        off = _ok("export", {"action": "files", "asset_ids": [asset],
+                             "dir": str(tmp_path / f"off-{fmt}"), "format": fmt})
+        data = Path(off["files"][0]["path"]).read_bytes()
+        assert b"lighthouse" not in data, fmt

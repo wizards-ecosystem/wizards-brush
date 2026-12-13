@@ -134,7 +134,7 @@ then any Host that presents the token is accepted. See
 | `presets` | Versioned studio presets: list, get, revisions, save, update, clone, archive. |
 | `recipes` | Saved recipes: list, get, save. Run one with `run`. |
 | `variant_set` | Batches over named axes: preview, create, status, cancel, retry, rerun one item. |
-| `export` | Sprite sheets and atlases from a variant set as artifacts; read or fetch an artifact. |
+| `export` | Save images into a folder on this machine; sprite sheets and atlases from a variant set as artifacts. |
 | `canvas` | Layered canvas documents: list, get, create, save, flatten, add a layer. |
 
 A tool with an `action` argument does what that action names. `body` is the
@@ -402,6 +402,29 @@ them. `cancel`, `retry {include_canceled}` and `rerun_item {reseed, cascade}`
 with `item`. See [Variant Sets](api.md#variant-sets).
 
 ### export
+
+```json
+{"action": "files", "asset_ids": [907, 908], "dir": "~/site/assets", "format": "webp",
+ "max_px": 1600, "names": ["hero", "hero-alt"]}
+```
+
+`files` writes 1 to 100 assets into a folder on this machine, made if missing,
+and answers with each file's absolute `path`, `bytes`, `width` and `height`.
+`dir` takes `~` and, under WSL, Windows paths, but not the app's own output
+folder. `format` is `original` (the default: the stored file as it is),
+`png`, `jpg` or `webp`; `max_px` shrinks the longest side and never enlarges.
+A JPEG has no transparency, so a cut-out is laid on white. Default names are
+the asset id and a few words of its prompt (`asset-907-red-lighthouse.png`);
+`names` gives one bare file name per asset, with or without its extension.
+Each file is written to a temporary file in the same folder and renamed, so it
+is whole or absent. An existing file is never replaced unless
+`overwrite: true`: the refusal names it, and nothing is written. Every name is
+checked before the first file is written.
+
+The `embed_metadata` setting that governs the gallery ZIP export applies: with
+it off, a re-encoded file carries no prompt or settings, and an original that
+carries them is re-encoded without them. `embed_provenance` governs the
+machine-generated XMP mark the same way.
 
 ```json
 {"action": "sprites", "variant_set": 5, "profile": {"mode": "grid", "columns": 4}}

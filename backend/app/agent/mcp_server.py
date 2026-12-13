@@ -678,15 +678,32 @@ async def variant_set(
 
 @_tool("Export", "additive")
 async def export(
-    action: Literal["sprites_preview", "sprites", "artifact", "fetch"],
+    action: Literal["files", "sprites_preview", "sprites", "artifact", "fetch"],
+    asset_ids: Annotated[list[int] | None, Field(description="files: 1-100 assets.")] = None,
+    dir: Annotated[str | None, Field(description="files: folder on this machine; made if "
+                                                 "missing.")] = None,
+    format: Literal["original", "png", "jpg", "webp"] = "original",
+    max_px: Annotated[int | None, Field(ge=16, le=16384, description="files: longest side.")]
+    = None,
+    names: Annotated[list[str] | None, Field(description="files: one bare file name per "
+                                                         "asset.")] = None,
+    overwrite: bool = False,
     variant_set: int | None = None,
     profile: Annotated[dict[str, Any] | None, Field(description=(
-        "Sprite profile {mode: grid | atlas, columns, cell_width, cell_height, ...}; see "
+        "Sprite profile {mode: grid | atlas, columns, ...}; see "
         "docs/api.md#sprite-sheets-and-atlases."))] = None,
     artifact: int | None = None,
 ) -> CallToolResult:
-    """Sprite sheets and atlases from a variant set's final stage, published as artifacts;
-    read an artifact or fetch its bytes (up to 16 MB)."""
+    """Save images where you are working: files writes assets into a folder, atomically and
+    never over an existing file unless overwrite, and answers with each path, size and
+    pixel size. Also sprite sheets and atlases from a variant set as artifacts; artifact and
+    fetch read one."""
+    if action == "files":
+        ids = core.need(asset_ids, "asset_ids", action)
+        folder = core.need(dir, "dir", action)
+        return _result(await asyncio.to_thread(
+            core.export_files, ids, folder, fmt=format, max_px=max_px, names=names,
+            overwrite=overwrite))
     if action != "fetch":
         return _result(await core.export(action, variant_set, artifact, profile))
     artifact_id = core.need(artifact, "artifact", action)

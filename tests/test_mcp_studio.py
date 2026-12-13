@@ -523,7 +523,7 @@ _EFFECTS: dict[str, dict[str | None, str]] = {
     "recipes": {"list": "read", "get": "read", "save": "destructive"},
     "variant_set": {"preview": "read", "create": "additive", "status": "read",
                     "cancel": "destructive", "retry": "additive", "rerun_item": "additive"},
-    "export": {"sprites_preview": "read", "sprites": "additive", "artifact": "read",
+    "export": {"files": "additive", "sprites_preview": "read", "sprites": "additive", "artifact": "read",
                "fetch": "read"},
     "canvas": {"list": "read", "get": "read", "create": "additive", "save": "additive",
                "flatten": "additive", "add_layer": "additive"},
