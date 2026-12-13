@@ -464,8 +464,16 @@ def test_an_output_is_confirmed_or_not_by_the_same_check(client, no_queue, detec
     attempts = client.get(f"/api/assets/{asset_id}/corrections").json()["attempts"]
     assert [a["outcome"] for a in attempts] == ["confirmed", "not_confirmed"]
     assert [a["output_asset_id"] for a in attempts] == [fixed, unfixed]
-    # Fixing the fix counts against the original asset.
+    # Fixing the fix counts against the original asset: both attempts are used up.
     assert corrections.root_of(unfixed) == asset_id
+    on_fix = client.get(f"/api/assets/{unfixed}/corrections").json()
+    assert on_fix["root_asset_id"] == asset_id
+    proposal = next(p for p in on_fix["proposals"] if p["finding"] == key)
+    assert (proposal["attempts_used"], proposal["attempts_left"]) == (2, 0)
+    refused = client.post(f"/api/assets/{unfixed}/corrections", json={"finding": key})
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["code"] == "correction_limit"
+    assert len(client.get(f"/api/assets/{asset_id}/corrections").json()["attempts"]) == 2
 
 
 def test_a_finished_attempt_is_settled_on_read_when_the_pass_missed_it(client, no_queue,
