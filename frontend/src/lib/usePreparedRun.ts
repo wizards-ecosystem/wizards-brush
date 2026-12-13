@@ -11,7 +11,7 @@ import {
   staleReason,
 } from "./preparedRun";
 
-function newRequestId(): string {
+export function newRequestId(): string {
   return typeof crypto.randomUUID === "function"
     ? crypto.randomUUID()
     : `wb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;

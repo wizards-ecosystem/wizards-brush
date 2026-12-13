@@ -48,6 +48,12 @@ import type {
   ReferenceSetRead,
   ReferenceSetSummary,
   RemotePrepare,
+  SessionList,
+  SessionRead,
+  TurnCreate,
+  TurnDryRun,
+  TurnRequest,
+  TurnView,
   ResourceView,
   SpritePreview,
   SpriteProfile,
@@ -538,6 +544,37 @@ export const api = {
   cancelPrepare: (resourceId: string) =>
     del(`/api/resources/${encodeURIComponent(resourceId)}/prepare`).then((r) => j<OkResponse>(r)),
   targets: () => get("/api/targets").then((r) => j<TargetsView>(r)),
+  sessions: (includeArchived = false, limit = 50) =>
+    get(`/api/sessions?${buildQuery({ limit, include_archived: includeArchived || undefined })}`).then((r) =>
+      j<SessionList>(r),
+    ),
+  session: (id: number) => get(`/api/sessions/${id}`).then((r) => j<SessionRead>(r)),
+  createSession: (title = "") => postJson("/api/sessions", { title }).then((r) => j<SessionRead>(r)),
+  updateSession: (id: number, changes: { title?: string; archived?: boolean; head_turn_id?: number }) =>
+    safeFetch(`/api/sessions/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify(changes),
+    }).then((r) => j<SessionRead>(r)),
+  turn: (sessionId: number, turnId: number) =>
+    get(`/api/sessions/${sessionId}/turns/${turnId}`).then((r) => j<TurnView>(r)),
+  /** Record a turn and let the server compile its intent into jobs. */
+  createTurn: (sessionId: number, body: TurnCreate) =>
+    postJson(`/api/sessions/${sessionId}/turns`, { ...body, compile: true }).then((r) => j<TurnView>(r)),
+  /** What a turn would run, stored nowhere. Pass a signal so a newer draft can cancel it. */
+  dryRunTurn: (sessionId: number, body: TurnRequest & { parent_id: number | null }, signal?: AbortSignal) =>
+    safeFetch(`/api/sessions/${sessionId}/turns`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify({ ...body, compile: true, dry_run: true }),
+      signal,
+    }).then((r) => j<TurnDryRun>(r)),
+  setTurnSelection: (sessionId: number, turnId: number, assetIds: number[]) =>
+    safeFetch(`/api/sessions/${sessionId}/turns/${turnId}/selection`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify({ asset_ids: assetIds }),
+    }).then((r) => j<TurnView>(r)),
   setRoutingPolicy: (changes: Partial<RoutingPolicy>) =>
     safeFetch("/api/targets/policy", {
       method: "PUT",

@@ -1633,3 +1633,162 @@ export interface TargetsView {
   policy: RoutingPolicy;
   capability_revision: string;
 }
+
+// ---- sessions --------------------------------------------------------------------------------
+/** Every role a session's state may carry. Only `ProfileRole` roles are image references
+ *  a person binds; `lighting`, `composition` and `base` are the planner's. */
+export type SessionRole = ProfileRole | "lighting" | "composition" | "base";
+
+export type SessionOperation =
+  "generate" | "edit" | "variations" | "inpaint" | "outpaint" | "upscale" | "remove_background" | "other";
+
+export interface SetBinding {
+  reference_set: number;
+  /** Omitted (or null, as a stored intent echoes it) for the set's head; a stored state always carries it. */
+  revision?: number | null;
+}
+
+/** A role's references: library asset ids, or a reference set. */
+export type Binding = number[] | SetBinding;
+
+export interface SessionIntent {
+  operation: SessionOperation;
+  /** The asset the turn acts on; a stored intent echoes null. */
+  target?: number | null;
+  /** inpaint only: a mask asset the size of the target; a stored intent echoes null. */
+  mask?: number | null;
+  count: number;
+  keep: ProfileRole[];
+  references: Partial<Record<SessionRole, Binding>>;
+  /** Text for the image model when it differs from the turn's text. A variations turn
+   *  never sends its text to the model: empty reuses the target's prompt. */
+  prompt?: string;
+  notes?: string;
+}
+
+export interface SessionState {
+  references: Partial<Record<SessionRole, Binding>>;
+  settings: Record<string, unknown>;
+}
+
+/** A turn's changes to its parent's state; `null` clears a role or key. */
+export interface SessionStateChange {
+  references: Partial<Record<SessionRole, Binding | null>>;
+  settings: Record<string, unknown>;
+}
+
+export interface CompiledJob {
+  kind: string;
+  params: Record<string, unknown>;
+  inputs: Record<string, unknown>;
+}
+
+export interface ReferencePlanEntry {
+  /** The image number the model sees. */
+  index: number;
+  role: SessionRole;
+  asset_id: number;
+  reference_set?: number;
+  revision?: number;
+}
+
+export interface CompiledUnused {
+  reason: string;
+  role?: string;
+  asset_id?: number;
+  reference_set?: number;
+  [key: string]: unknown;
+}
+
+/** What the server chose to run for a turn's intent, and why. */
+export interface CompiledTurn {
+  jobs: CompiledJob[];
+  backend: string;
+  backend_reason: string;
+  /** The prompt sent and where it came from: `intent.prompt`, the turn's `text`, the
+   *  `target`'s own prompt, an `ancestor` turn's, or `none` for a kind that takes none. */
+  prompt?: {
+    text: string;
+    source: "intent.prompt" | "intent" | "text" | "target" | "ancestor" | "none" | string;
+  };
+  reference_plan?: ReferencePlanEntry[];
+  model_prompt?: string;
+  decisions: { code: string; message: string }[];
+  unused: CompiledUnused[];
+}
+
+export type TurnStatus = "empty" | "queued" | "running" | "done" | "failed" | "partial" | "canceled";
+
+export interface TurnSummary {
+  id: number;
+  parent_id: number | null;
+  text: string;
+  operation: SessionOperation | null;
+  status: TurnStatus;
+  jobs: number;
+  selected: number[];
+  children: number[];
+  created_at: string;
+}
+
+export interface TurnView {
+  id: number;
+  session_id: number;
+  parent_id: number | null;
+  text: string;
+  intent: SessionIntent;
+  state: SessionState;
+  group_id: string;
+  status: TurnStatus;
+  jobs: Job[];
+  outputs: Asset[];
+  selected: number[];
+  missing: number[];
+  children: number[];
+  client: string;
+  created_at: string;
+  compiled?: CompiledTurn | null;
+  duplicate?: boolean;
+}
+
+export interface SessionHead {
+  id: number;
+  title: string;
+  head_turn_id: number | null;
+  archived: boolean;
+  client: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SessionRead extends SessionHead {
+  turns: TurnSummary[];
+}
+
+export interface SessionListItem extends SessionHead {
+  turn_count: number;
+  cover: Asset | null;
+}
+
+export interface SessionList {
+  sessions: SessionListItem[];
+  next_offset: number | null;
+}
+
+/** The person's part of a turn, as `lib/intent.ts` assembles it. */
+export interface TurnRequest {
+  text: string;
+  intent: SessionIntent;
+  state: SessionStateChange;
+}
+
+export interface TurnCreate extends TurnRequest {
+  parent_id: number | null;
+  request_id: string;
+}
+
+export interface TurnDryRun {
+  dry_run: true;
+  state: SessionState;
+  compiled: CompiledTurn;
+}
