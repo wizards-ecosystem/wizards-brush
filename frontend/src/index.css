@@ -295,10 +295,6 @@ button:not(:disabled) {
     letter-spacing: -0.035em;
   }
 
-  .section-rule {
-    @apply border-t border-edge pt-4;
-  }
-
   .technical {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;

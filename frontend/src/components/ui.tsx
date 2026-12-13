@@ -57,33 +57,6 @@ export function Button({
   );
 }
 
-export function Tooltip({
-  label,
-  children,
-  align = "center",
-}: {
-  label: string;
-  children: ReactNode;
-  align?: "start" | "center" | "end";
-}) {
-  return (
-    <span className="group/tooltip relative inline-flex">
-      {children}
-      <span
-        role="tooltip"
-        className={cx(
-          "pointer-events-none absolute z-[120] hidden whitespace-nowrap border border-edge bg-panel3 px-2 py-1 text-[11px] text-ink shadow-float group-hover/tooltip:block group-focus-within/tooltip:block",
-          "left-1/2 top-full mt-1.5 -translate-x-1/2 rounded-[4px]",
-          align === "start" && "left-0 translate-x-0",
-          align === "end" && "right-0 left-auto translate-x-0",
-        )}
-      >
-        {label}
-      </span>
-    </span>
-  );
-}
-
 export function IconButton({
   icon,
   label,
