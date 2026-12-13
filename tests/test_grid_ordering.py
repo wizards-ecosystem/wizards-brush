@@ -148,3 +148,17 @@ def test_retried_grid_request_recovers_one_complete_group(client, no_queue):
     assert first.json() == second.json()
     assert len(first.json()["job_ids"]) == 3
     assert len(db.list_jobs_by_group(first.json()["group_id"])) == 3
+
+
+def test_every_cell_runs_on_the_device_the_grid_asked_for(client, no_queue):
+    cells = _cells(client, x={"param": "seed", "values": [1, 2]},
+                   payload={"prompt": "c", "device": "remote"})
+    assert [c["device"] for c in cells] == ["remote", "remote"]
+    assert all("device" not in c for c in _cells(client, x={"param": "seed", "values": [3]}))
+
+
+def test_a_grid_for_the_remote_session_needs_one(client, no_queue, remote_gpu_offline):
+    body = {"kind": "image_local", "payload": {"prompt": "c", "device": "remote"},
+            "x": {"param": "seed", "values": [1, 2]}}
+    r = client.post("/api/generate/grid", json=body)
+    assert r.status_code == 503 and r.json()["code"] == "remote_offline"

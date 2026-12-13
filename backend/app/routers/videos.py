@@ -1,7 +1,6 @@
-"""Video generation: Text→Video and Image→Video on the Remote GPU (Wan 2.2)."""
+"""Video generation: Text→Video, Image→Video and long video with the large video pipelines."""
 from __future__ import annotations
 
-import base64
 from collections.abc import Sequence
 
 from ..config import settings
@@ -67,53 +66,68 @@ def _video_params(p: dict, kind: str) -> dict:
     }
 
 
+def _open_frame(path: str):
+    from PIL import Image
+
+    with Image.open(path) as opened:
+        opened.load()
+        return opened.copy()
+
+
+def _render(job_id: int, mode: str, params: dict, cb: ProgressCb, *, prompt: str,
+            negative: str, seed: int, out, image=None, warnings: list[str] | None = None,
+            last_image=None, speed: bool | None = None):
+    from ..generators import pipelines
+    from ..queue import load_reporter
+
+    return pipelines.generate_video(
+        mode, engine=params.get("engine", "wan"), prompt=prompt, negative=negative, seed=seed,
+        num_frames=params["num_frames"], steps=params["steps"], guidance=params["guidance"],
+        fps=params["fps"], resolution=params.get("resolution", "720p"),
+        orientation=params.get("orientation", "portrait"), out=out, cb=cb, image=image,
+        last_image=last_image,
+        speed=bool(params.get("speed_mode", False)) if speed is None else speed,
+        warnings=warnings, report=load_reporter(job_id, mode))
+
+
 def _video_handler(kind: str):
     def handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
-        from ..remote_gpu_client import run_remote, save_remote_video
         from ..utils.io import stamp_name
 
-        cb(0.05, f"sending {kind.upper()} request to the Remote GPU …")
         seed = int(params.get("seed", 0))
         syntax = str(params.get("prompt_syntax", "literal"))
         prompt = prepare_prompt(params["prompt"], 0, seed=seed, syntax=syntax)
         negative = prepare_prompt(params["negative_prompt"], 0, seed=seed, syntax=syntax)
-        body = {
-            "prompt": prompt,
-            "negative_prompt": negative,
-            "num_frames": params["num_frames"], "steps": params["steps"],
-            "guidance": params["guidance"], "fps": params["fps"], "seed": params["seed"],
-            "resolution": params["resolution"], "orientation": params["orientation"],
-            "engine": params.get("engine", "wan"), "speed": bool(params.get("speed_mode", False)),
-        }
+        image = last = None
         if kind == "i2v":
             if not params.get("image_path"):
                 raise RuntimeError("Image → Video requires an input image.")
-            with open(params["image_path"], "rb") as f:
-                body["image_b64"] = base64.b64encode(f.read()).decode()
+            image = _open_frame(params["image_path"])
             if params.get("last_image_path"):  # FLF2V: optional last-frame conditioning
-                with open(params["last_image_path"], "rb") as f:
-                    body["last_image_b64"] = base64.b64encode(f.read()).decode()
-
-        # run_remote drives progress (0..1) while the A100 works; map it to 0.1–0.85.
-        resp = run_remote(f"/{kind}", body,
-                          progress_cb=lambda f, m, preview=None: cb(
-                              0.1 + 0.75 * f, m, preview=preview), job_id=job_id)
-        cb(0.85, "downloading clip …")
-        engine = params.get("engine", "wan")
-        model = settings.hunyuan_video_model if engine == "hunyuan" else settings.video_model
-        meta = {"prompt": prompt, "negative_prompt": negative,
-                "seed": params["seed"], **video_meta_base(params),
-                "model": model, "engine": engine, "kind": kind}
+                last = _open_frame(params["last_image_path"])
+        cb(0.05, f"rendering {kind.upper()} …")
         settings.ensure_dirs()
-        incoming = settings.videos_dir / f"_remote_{stamp_name(kind, 'mp4')}"
+        rendered = settings.videos_dir / f"_render_{stamp_name(kind, 'mp4')}"
+        warnings: list[str] = []
         try:
-            save_remote_video(resp["video_b64"], incoming)
+            _render(job_id, kind, params, lambda f, m, preview=None: cb(
+                        0.05 + 0.8 * f, m, preview=preview),
+                    prompt=prompt, negative=negative, seed=int(params["seed"]),
+                    out=rendered, image=image, last_image=last, warnings=warnings)
+            cb(0.85, "saving clip …")
+            engine = params.get("engine", "wan")
+            model = settings.hunyuan_video_model if engine == "hunyuan" else settings.video_model
+            meta = {"prompt": prompt, "negative_prompt": negative,
+                    "seed": params["seed"], **video_meta_base(params),
+                    "model": model, "engine": engine, "kind": kind}
+            if warnings:
+                meta["warnings"] = warnings
             asset_id = persist_video_file(
-                incoming, job_id=job_id, generator=f"colab_wan:{kind}", meta=meta,
+                rendered, job_id=job_id, generator=f"colab_wan:{kind}", meta=meta,
                 tag=kind, post_interpolate=params["post_interpolate"], cb=cb,
             )
         finally:
-            incoming.unlink(missing_ok=True)  # no-op after persist moves it
+            rendered.unlink(missing_ok=True)  # no-op after persist moves it
         return {"asset_ids": [asset_id]}
 
     return handler
@@ -152,18 +166,13 @@ def _long_video_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
 
     from ..config import settings
     from ..generators import postprocess as pp
-    from ..remote_gpu_client import run_remote, save_remote_video
-    from ..utils.io import last_frame_png_b64, require_video_output_space
+    from ..utils.io import last_frame_png, require_video_output_space
 
     shots = params["shots"]
-    common = {
-        "num_frames": params["num_frames"],
-        "steps": params["steps"], "guidance": params["guidance"], "fps": params["fps"],
-        "resolution": params["resolution"], "orientation": params["orientation"],
-    }
     shot_prompts: list[str] = []
     shot_negatives: list[str] = []
-    last_b64: str | None = None
+    last_frame = None
+    warnings: list[str] = []
     settings.ensure_dirs()
     seg_paths: list[Path] = []
     concat = settings.videos_dir / f"_concat_{job_id}.mp4"
@@ -178,26 +187,16 @@ def _long_video_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
                 params["negative_prompt"], i, seed=shot_seed, syntax=syntax)
             shot_prompts.append(shot_prompt)
             shot_negatives.append(shot_negative)
-            if i == 0:
-                endpoint = "/t2v"
-                body = {"prompt": shot_prompt, "negative_prompt": shot_negative,
-                        "seed": shot_seed, **common}
-            else:
-                endpoint = "/i2v"
-                body = {"prompt": shot_prompt, "negative_prompt": shot_negative,
-                        "seed": shot_seed, "image_b64": last_b64, **common}
-            resp = run_remote(
-                endpoint, body,
-                progress_cb=lambda f, m, preview=None, _s=span0, _i=i: cb(
-                    _s + 0.85 * f / shots, f"shot {_i + 1}/{shots}: {m}", preview=preview),
-                job_id=job_id,
-            )
             sp = settings.videos_dir / f"_seg_{job_id}_{i}.mp4"
-            save_remote_video(resp["video_b64"], sp)
             seg_paths.append(sp)
+            _render(job_id, "t2v" if i == 0 else "i2v", {**params, "engine": "wan"},
+                    lambda f, m, preview=None, _s=span0, _i=i: cb(
+                        _s + 0.85 * f / shots, f"shot {_i + 1}/{shots}: {m}", preview=preview),
+                    prompt=shot_prompt, negative=shot_negative, seed=shot_seed, out=sp,
+                    image=last_frame, warnings=warnings, speed=False)
             if i < shots - 1:
                 cb((i + 1) / shots * 0.85, f"linking shot {i + 2}/{shots}")
-                last_b64 = last_frame_png_b64(sp)
+                last_frame = _frame_from_png(last_frame_png(sp))
 
         # Stitch from disk: six maximum-size clips never accumulate in RAM.
         cb(0.88, f"stitching {shots} shots")
@@ -206,6 +205,8 @@ def _long_video_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
                 "shots": shots, **video_meta_base(params),
                 "seconds_est": round(shots * params["num_frames"] / max(1, params["fps"]), 1),
                 "model": settings.video_model, "kind": "long_video"}
+        if warnings:
+            meta["warnings"] = sorted(set(warnings))
         require_video_output_space(settings.videos_dir, seg_paths)
         pp.concat_videos(seg_paths, concat)
         # Persist by moving the file — the stitched clip never rides through RAM.
@@ -217,3 +218,13 @@ def _long_video_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
             Path(p).unlink(missing_ok=True)  # concat unlink is a no-op after a successful move
 
     return {"asset_ids": [asset_id]}
+
+
+def _frame_from_png(data: bytes):
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as opened:
+        opened.load()
+        return opened.convert("RGB")

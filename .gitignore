@@ -31,6 +31,8 @@ frontend/.vite/
 remote_gpu_filled.py
 # Generated per-install from .env: non-secret, but not the repo's to pin.
 docker/remote-gpu/remote-gpu-config.json
+docker/remote-gpu/remote-gpu-config.env
+docker/remote-gpu/requirements.txt
 ecosystem_todo.md
 colab_filled.py
 # tsc incremental build state

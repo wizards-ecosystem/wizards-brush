@@ -200,6 +200,27 @@ def _summary(likeness: float, *, ordered: bool = True, distinct: bool = True) ->
     return selection.summarize(results, 0.363)
 
 
+def test_a_run_fetches_the_base_and_the_target_files_its_cache_phase_loads(monkeypatch):
+    """The cache phase loads the target model's VAE and text encoder with
+    local_files_only. A session host that never rendered with that model has
+    neither, so the run fetches them with the base."""
+    import huggingface_hub
+
+    family = families.FAMILIES[0]
+    fetched: list[tuple[str, str | None, str]] = []
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download",
+                        lambda repo, name, revision=None, **_kw: fetched.append(
+                            (repo, revision, name)))
+    job._ensure_weights(family, "maker/target", "abc123", lambda fraction, message: None)
+    assert fetched == (
+        [(family.base_repo, family.base_revision, name) for name in family.base_files]
+        + [("maker/target", "abc123", name) for name in family.target_files])
+    assert any(name.startswith("vae/") for name in family.target_files)
+    assert any(name.startswith("text_encoder/") for name in family.target_files)
+    assert "tokenizer/chat_template.jinja" in family.target_files, (
+        "the prompt encoder applies the chat template, which lives in its own file")
+
+
 def test_the_best_held_out_likeness_wins_and_collapse_is_never_chosen():
     baseline = _summary(0.1)
     candidates = {250: _summary(0.40), 500: _summary(0.55, distinct=False),
@@ -513,7 +534,7 @@ def fakes(monkeypatch, offline):
     from backend.app.generators import local_image
 
     made = Fakes({(50, 1.0): 0.42, (100, 1.0): 0.47, (100, 0.75): 0.44, (100, 1.25): 0.48})
-    monkeypatch.setattr(job, "_ensure_base", lambda family, progress: None)
+    monkeypatch.setattr(job, "_ensure_weights", lambda family, target, revision, progress: None)
     monkeypatch.setattr(local_image, "_free", lambda: made.freed.append(True))
     monkeypatch.setattr(trainer, "cache", made.cache)
     monkeypatch.setattr(trainer, "train", made.train)
@@ -1007,7 +1028,8 @@ def test_the_mcp_tool_says_a_run_is_long_and_holds_the_gpu():
             return next(t for t in (await mcp.list_tools()).tools if t.name == "training")
 
     tool = anyio.run(run)
-    assert "tens of minutes" in tool.description and "holds the local GPU" in tool.description
+    assert "tens of minutes" in tool.description and "holds the GPU" in tool.description
+    assert "device: local|remote" in tool.description
     assert set(tool.input_schema["properties"]) == {"action", "character", "run_id", "body",
                                                     "request_id"}
     assert tool.input_schema["properties"]["action"]["enum"] == [
@@ -1076,6 +1098,23 @@ def test_a_turn_with_the_character_applies_its_adapter_and_trigger(trained):
         f"{trained['trigger']} was added to the front of the prompt.")
 
 
+def test_a_turn_sent_to_the_remote_device_keeps_the_kind_the_adapter_fits(trained):
+    """Both edit kinds run on a session host. The one whose model takes the
+    character's adapter is used, with the adapter; switching the adapters off
+    returns the choice to the device's own kind."""
+    compiled = _turn(trained["set_id"], backend="remote")
+    [job_body] = compiled["jobs"]
+    assert job_body["kind"] == "image_edit_local" and job_body["params"]["device"] == "remote"
+    assert job_body["params"]["loras"] == [{"path": trained["path"], "weight": 1.25}]
+    assert _decision(compiled, "device_remote") == (
+        f"image_edit_local runs the model {trained['character']}'s adapter is for, and "
+        "image_edit does not, so image_edit_local runs on the connected session host with "
+        "device remote.")
+    assert "Applied adapter" in _decision(compiled, "adapter_applied")
+    plain = _turn(trained["set_id"], backend="remote", character_adapters=False)
+    assert plain["jobs"][0]["kind"] == "image_edit"
+
+
 def test_the_off_switch_leaves_the_adapter_out_but_keeps_the_references(trained):
     compiled = _turn(trained["set_id"], character_adapters=False)
     [job_body] = compiled["jobs"]
@@ -1127,6 +1166,52 @@ def test_the_stored_job_and_its_rerun_carry_the_adapter(trained, no_queue):
     rerun = db.get_job(int(again["job_id"]))
     assert rerun.id != stored.id and rerun.params["loras"] == [entry]
     assert rerun.params["prompt"] == stored.params["prompt"]
+
+
+def test_a_turn_with_the_characters_adapter_details_its_small_faces(trained, no_queue):
+    compiled = _turn(trained["set_id"])
+    params = compiled["jobs"][0]["params"]
+    assert (params["finish"], params["post_detail"], params["detail_faces"]) == (
+        "custom", True, "small")
+    assert (params["post_face"], params["post_upscale"]) == (False, False)
+    message = _decision(compiled, "face_detail_on")
+    assert "adapter and identity references" in message
+    assert "state.settings.face_detail to false" in message
+
+    sent = _tool_ok("turn", {"wait": False, "body": {
+        "text": "walking on a pier at dusk", "intent": {
+            "operation": "generate", "references": {"identity": {"reference_set": trained["set_id"]}}}}})
+    stored = db.get_job(sent["jobs"][0]["id"])
+    assert (stored.params["post_detail"], stored.params["detail_faces"]) == (True, "small")
+    again = _tool_ok("job", {"job_id": stored.id, "action": "retry"})
+    rerun = db.get_job(int(again["job_id"]))
+    assert (rerun.params["post_detail"], rerun.params["detail_faces"]) == (True, "small")
+
+
+def test_face_detail_keeps_an_upscale_and_has_an_off_switch(trained):
+    params = _turn(trained["set_id"], finish="upscale")["jobs"][0]["params"]
+    assert (params["finish"], params["post_detail"], params["post_upscale"]) == (
+        "custom", True, True)
+
+    compiled = _turn(trained["set_id"], face_detail=False)
+    assert "post_detail" not in compiled["jobs"][0]["params"]
+    assert "face_detail is false" in _decision(compiled, "face_detail_off")
+    assert not [u for u in compiled["unused"] if "face_detail" in u["field"]]
+
+    photoreal = _turn(trained["set_id"], finish="photoreal")
+    assert "post_detail" not in photoreal["jobs"][0]["params"]
+    assert "finish is photoreal" in _decision(photoreal, "face_detail_not_applied")
+
+    bad = _tool("turn", {"body": {"dry_run": True, "text": "x", "state": {
+        "settings": {"face_detail": "no"}}, "intent": {
+        "operation": "generate", "references": {"identity": {"reference_set": trained["set_id"]}}}}})
+    assert bad.is_error and bad.structured_content["field"] == "state.settings.face_detail"
+
+
+def test_no_adapter_means_no_automatic_face_detail(trained):
+    compiled = _turn(trained["set_id"], character_adapters=False)
+    assert "post_detail" not in compiled["jobs"][0]["params"]
+    assert not [d for d in compiled["decisions"] if d["code"].startswith("face_detail")]
 
 
 def test_mcp_resume_queues_an_interrupted_run_again(client, faces, offline, no_queue):

@@ -307,6 +307,21 @@ def test_preview_warns_and_create_refuses_while_the_remote_gpu_is_offline(
     assert len(db.list_jobs(limit=5000)) == before and enqueued == []
 
 
+def test_a_stage_sent_to_this_machine_needs_no_remote_session(
+        client, enqueued, remote_gpu_offline, source, monkeypatch):
+    from backend.app.routers import images
+
+    monkeypatch.setattr(images, "require_local_gpu", lambda: None)
+    recipe = _edit(source.id, params={"device": "local"})
+    preview = client.post("/api/variant-sets/preview", json={"recipe": recipe})
+    assert preview.status_code == 200, preview.text
+    assert not any("not connected" in w for w in preview.json()["warnings"])
+    made = _create(client, recipe, request_id="local-stage-0000000001")
+    assert made.status_code == 200, made.text
+    jobs = [db.get_job(j) for j in enqueued]
+    assert jobs and all(job.params.get("device") == "local" for job in jobs)
+
+
 def test_a_resubmitted_set_is_returned_even_while_the_remote_gpu_is_offline(
         client, enqueued, source, monkeypatch):
     from backend.app import remote_gpu_client

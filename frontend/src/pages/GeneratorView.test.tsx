@@ -54,7 +54,7 @@ vi.mock("../store/useStore", () => ({
               subtitle: "Local image process",
               output: "image",
               needs_image: false,
-              needs_remote: false,
+              default_device: "local",
               unavailable_reason: mocks.unavailableReason || undefined,
               controls: [
                 { name: "prompt", label: "Prompt", type: "textarea", default: "" },

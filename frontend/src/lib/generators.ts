@@ -58,10 +58,17 @@ export const HIDE_KEYS = new Set([
 ]);
 
 /** Which lane a job runs on. The remote lane is named for what it is, not for a
- * card: it was "A100" until a run on an A40 proved that label was a guess. */
-export function laneOf(kind: string, specs: GeneratorSpec[]): "local GPU" | "Remote GPU" {
+ * card: it was "A100" until a run on an A40 proved that label was a guess.
+ * A local kind sent with `device: "remote"` runs on the session host. */
+export function laneOf(
+  kind: string,
+  specs: GeneratorSpec[],
+  params?: Record<string, any>,
+): "local GPU" | "Remote GPU" {
+  if (params?.device === "remote") return "Remote GPU";
   const spec = specs.find((s) => s.id === kind);
-  if (spec) return spec.needs_remote ? "Remote GPU" : "local GPU";
+  if (params?.device === "local") return "local GPU";
+  if (spec) return spec.default_device === "remote" ? "Remote GPU" : "local GPU";
   return LOCAL_TOOL_KINDS.has(kind) ? "local GPU" : "Remote GPU";
 }
 

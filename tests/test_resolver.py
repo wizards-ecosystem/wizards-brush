@@ -274,11 +274,28 @@ def test_speed_mode_constraints_are_applied_and_conflicts_refused(ctx):
 
 
 # ---- targets ------------------------------------------------------------------------------
-def test_remote_adapters_are_blocked_never_silently_dropped(ctx):
+def test_adapters_on_a_pipeline_that_takes_none_are_blocked_never_silently_dropped(ctx):
     ctx.slots = lambda: [Slot("remote", "image", "quality", "Tongyi-MAI/Z-Image-Turbo")]
     plan = run(ctx, preset_id="fixture/ink-detail", prompt="x", target="remote")
     assert plan["readiness"]["ready"] is False
-    assert {b["code"] for b in plan["readiness"]["blockers"]} == {"adapters_unsupported_on_target"}
+    blockers = plan["readiness"]["blockers"]
+    assert {b["code"] for b in blockers} == {"adapters_unsupported_for_model"}
+    assert "Tongyi-MAI/Z-Image-Turbo does not take user adapters" in blockers[0]["message"]
+    assert "Remote" not in blockers[0]["message"]
+
+
+def test_adapters_are_judged_on_the_device_the_job_runs_on(ctx, monkeypatch):
+    from backend.app.remote import client
+
+    monkeypatch.setattr(client, "last_host", lambda: {
+        "kinds": ["image_local"], "features": [], "lora_variants": []})
+    here = run(ctx, preset_id="fixture/ink-detail", prompt="x")
+    assert not any(b["code"] == "adapters_unsupported_for_model"
+                   for b in here["readiness"]["blockers"])
+    there = run(ctx, preset_id="fixture/ink-detail", prompt="x", settings={"device": "remote"})
+    blockers = [b for b in there["readiness"]["blockers"]
+                if b["code"] == "adapters_unsupported_for_model"]
+    assert blockers and "on the session host" in blockers[0]["message"]
 
 
 def test_auto_prefers_a_ready_local_target_and_never_routes_remote_unasked(ctx):

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -96,7 +97,7 @@ def test_cost_estimate_is_absent_rather_than_guessed():
 
 
 # ---- runpod: what actually goes over the wire ------------------------------
-def test_start_sends_the_worker_image_and_never_the_api_key(runpod_env, monkeypatch):
+def test_start_sends_the_host_image_and_never_the_api_key(runpod_env, monkeypatch):
     seen: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -117,20 +118,19 @@ def test_start_sends_the_worker_image_and_never_the_api_key(runpod_env, monkeypa
     # build, and a pod placed on an older host bills while every job fails.
     assert body["gpu"] == {"id": "NVIDIA A100-SXM4-80GB", "count": 1, "minCudaVersion": "12.8"}
     assert body["ports"] == ["8000/http"]
-    # The worker needs the shared secret to authenticate callers. It has no use
-    # for the provisioning key, and a rented container is the last place to put
-    # a credential that can create more rented containers.
-    assert body["env"]["REMOTE_GPU_SHARED_SECRET"] == "a-real-shared-secret"
+    # The session host authenticates callers with the shared secret as its
+    # API_TOKEN. It has no use for the provisioning key, and a rented container
+    # is the last place to put a credential that can create more of them.
+    assert body["env"]["API_TOKEN"] == "a-real-shared-secret"
     assert "rpa_SECRETKEYVALUE" not in json.dumps(body)
-    # This install's model slots ride along, under the names the worker's cfg()
-    # reads from the environment. The published image bakes only the shipped
-    # defaults, so without these a .env naming an alternate model configured
-    # nothing the pod ever saw.
+    # This install's model slots ride along under their settings' names. The
+    # published image bakes only the shipped defaults, and a host refuses a job
+    # whose model it resolves differently.
     assert body["env"]["A100_IMAGE_MODEL"] == settings.a100_image_model
     assert body["env"]["QWEN_EDIT_MODEL"] == settings.qwen_edit_model
     assert body["env"]["A100_IMAGE_MODEL_ALT"] == settings.a100_image_model_alt
     assert body["env"]["PREVIEW_EVERY"] == str(settings.preview_every)
-    assert "MODEL_REVISIONS" not in body["env"]          # a mapping; stays in the baked file
+    assert body["env"]["LOCAL_IMAGE_MODEL"] == settings.local_image_model
     assert all(isinstance(v, str) for v in body["env"].values())
     assert session.id == "pod-abc" and session.hourly_usd == 1.39
     assert session.base_url == "https://pod-abc-8000.proxy.runpod.net"
@@ -199,11 +199,33 @@ def test_network_volume_relocates_the_model_cache(runpod_env, monkeypatch):
     body = seen["body"]
     assert body["mounts"]["network"][0]["volumeId"] == "vol-xyz"
     # Without this the weights land on a disk that is discarded on stop, and
-    # every session re-downloads tens of GB.
-    assert body["env"]["REMOTE_GPU_ROOT"].startswith("/workspace")
+    # every session re-downloads tens of GB. The image keeps every mutable path
+    # under /app/data.
+    assert body["mounts"]["network"][0]["path"] == "/app/data"
+    dockerfile = (Path(__file__).resolve().parents[1] / "docker" / "remote-gpu"
+                  / "Dockerfile").read_text()
+    for name in ("OUTPUT_DIR", "MODELS_DIR", "LORA_DIR", "WEIGHTS_DIR", "HF_HOME"):
+        assert f"{name}=/app/data/" in dockerfile, name
 
 
 # ---- failures the user has to be able to act on ----------------------------
+def test_no_secret_refuses_before_renting_a_host_that_would_not_start(runpod_env,
+                                                                     monkeypatch):
+    from backend.app import remote_gpu_client
+
+    monkeypatch.setattr(remote_gpu_client, "connection", lambda: ("", ""))
+    created: list = []
+
+    def answer(request):
+        created.append(request)
+        return httpx.Response(201, json={"id": "pod-x"})
+
+    monkeypatch.setattr(runpod_mod.httpx, "Client", _transport(answer))
+    with pytest.raises(ProvisionerError, match="API token"):
+        provisioners.get_provisioner().start()
+    assert not [r for r in created if r.method == "POST"]
+
+
 def test_errors_never_leak_the_api_key(runpod_env, monkeypatch):
     def handler(request):
         return httpx.Response(500, text="upstream exploded for key rpa_SECRETKEYVALUE")
@@ -254,7 +276,7 @@ def test_no_image_setting_runs_the_published_image_for_this_build(runpod_env, mo
 
 
 def test_an_unpublished_build_refuses_before_spending(runpod_env, monkeypatch):
-    """An edited worker/ has a build id no release published: that pod could
+    """An edited app has a build id no release published: that pod could
     never pull its image, and would bill while it tried."""
     monkeypatch.setattr(settings, "runpod_image", "")
     seen: dict = {}
@@ -274,7 +296,7 @@ def test_a_private_or_missing_package_says_so_rather_than_retry(runpod_env, monk
                         _transport(_published_handler(200, seen, token_status=401)))
     with pytest.raises(ProvisionerError) as excinfo:
         provisioners.get_provisioner().start()
-    assert "No public worker image" in str(excinfo.value)
+    assert "No public image" in str(excinfo.value)
     assert "try again" not in str(excinfo.value)
     assert "body" not in seen
 

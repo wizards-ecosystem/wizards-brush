@@ -30,7 +30,7 @@ from PIL import Image
 from .. import log
 from ..config import settings
 from ..engine import residency
-from ..engine.families import FamilySpec, Guidance, Operation, by_class
+from ..engine.families import FamilySpec, Guidance, Operation, by_class, by_id
 from ..engine.identify import family_key, for_model, refusal
 from ..engine.residency import ComponentKey, OffloadMode, Placement
 from ..errors import is_oom
@@ -38,8 +38,16 @@ from ..model_sources import revision_for
 from ..modelprobe import short_name
 from ..utils.io import fit_image
 from . import components, offload
-from .base import GPU_LOCK, LoadReporter, dims_for_ratio, res_for, setup_hf_env
+from .base import (
+    GPU_LOCK,
+    LoadReporter,
+    claim_device,
+    dims_for_ratio,
+    res_for,
+    setup_hf_env,
+)
 from .components import Assembly
+from .latent_start import prepare as _latent_start
 
 logger = log.get("local_image")
 
@@ -128,7 +136,7 @@ def resolve_model(variant: str | None) -> str:
 
 
 def free_all(reason: str = "") -> None:
-    """Drop every resident component and release the GPU allocator's cache.
+    """Drop every resident component and large pipeline, and release the allocator's cache.
 
     Called after an out-of-memory failure, and by training before it takes the
     whole card (`reason` says which, for the log). Without it the next job
@@ -137,10 +145,22 @@ def free_all(reason: str = "") -> None:
     request. The shared device lock makes this atomic with a local generation;
     it is an RLock so the local OOM path can enter it again.
     """
+    from . import pipelines
+
     with GPU_LOCK:
+        pipelines.evict()
         _STORE.clear()
         _free()
     logger.info("released resident models%s", f": {reason}" if reason else "")
+
+
+def release_store() -> None:
+    """Drop the component store's models and release the allocator's cache."""
+    with GPU_LOCK:
+        if not _STORE.resident_models() and not _STORE.residents():
+            return
+        _STORE.clear()
+        _free()
 
 
 def resident_models() -> tuple[str, ...]:
@@ -493,6 +513,7 @@ def _get(
 
     rep = report or LoadReporter(None)
     with _LOAD_LOCK:
+        claim_device("store")
         resolved = q.resolve_backend(model)
         quant = "4bit" if force_base and resolved == "nunchaku" else resolved
         lay = _layout(model, quant, local_files_only=local_files_only)
@@ -1335,14 +1356,21 @@ def effective_step_count(mode: str, steps: int, strength: float, model: str | No
 
     Partial-denoise pipelines truncate the schedule by strength. SDXL floors
     `steps * strength`; the flow-family pipelines shipped here subtract an
-    integer start index, which is equivalent to a ceiling. Keep this pure and
-    explicit so metadata, progress, and tests share one answer.
+    integer start index, which is equivalent to a ceiling. A latent-start
+    family's image-to-image rounds to the nearest step (`latent_start`). Keep
+    this pure and explicit so metadata, progress, and tests share one answer.
     """
     requested = max(1, int(steps))
     if mode in ("txt2img", "reference_edit"):
         return requested
+    family = family_key(model or "")
+    spec = by_id(family)
+    if mode == "img2img" and spec is not None and spec.latent_start:
+        from .latent_start import kept_steps
+
+        return kept_steps(requested, max(1e-6, min(float(strength), 1.0)))
     scaled = requested * max(0.0, min(float(strength), 1.0))
-    if family_key(model or "") == "sdxl":
+    if family == "sdxl":
         return max(1, min(requested, int(scaled)))
     return max(1, min(requested, math.ceil(scaled)))
 
@@ -1502,7 +1530,7 @@ def _require_inputs(mode: str, image: Image.Image | None,
     if mode == "reference_edit" and (image is not None or mask is not None):
         raise ValueError("reference_edit takes its base image as the first of `references`; "
                          "`image` and `mask` are not used by this mode.")
-    if references and mode != "reference_edit":
+    if references and mode not in ("reference_edit", "img2img"):
         raise ValueError(f"{mode} does not use reference images; use mode reference_edit.")
 
 
@@ -1547,6 +1575,12 @@ def generate(
     no source pixels are kept, and the pipeline has no strength or per-reference
     weight, so neither is offered. A reference the pipeline will shrink is named
     in `warnings`; reference and output token counts go to `metrics`.
+
+    `mode="img2img"` on a latent-start family (FLUX.2 klein) runs its
+    text-to-image pipeline from `image` encoded and noised to `strength`'s
+    point on the model's own schedule (`latent_start`), with any `references`
+    as conditioning images. Strength runs whole steps; what ran goes to
+    `metrics`, and a strength that was rounded is named in `warnings`.
     """
     _require_inputs(mode, image, mask, references)
     model = model or settings.local_image_model
@@ -1554,9 +1588,17 @@ def generate(
     if not identified.allows(_MODE_OPERATION[mode]):
         raise ValueError(refusal(identified, _MODE_OPERATION[mode]))
     refs = list(references or [])
+    latent_start = (mode == "img2img" and identified.spec is not None
+                    and identified.spec.latent_start)
     if mode == "reference_edit":
         _check_references(identified, refs)
         width, height = _reference_size(refs, width, height, quality, identified.family)
+    elif refs and not latent_start:
+        raise ValueError(f"{short_name(model)} image-to-image takes no reference images; "
+                         "only a model that runs it from latents with reference conditioning "
+                         "(FLUX.2 klein) does.")
+    elif refs:
+        _check_references(identified, refs)
 
     import torch
 
@@ -1583,7 +1625,7 @@ def generate(
         if cls is None:
             raise RuntimeError(f"{model} has no pipeline for {mode}")
         pipe = _pipeline(cls, comp, model)
-        if mode == "reference_edit":
+        if refs:
             width, height = _prepare_reference_call(pipe, refs, width, height, warnings, metrics)
         if (guidance > 1 and warnings is not None
                 and getattr(getattr(pipe, "config", None), "is_distilled", False)):
@@ -1621,6 +1663,9 @@ def generate(
             kwargs.update(width=width, height=height)
         elif mode == "reference_edit":
             kwargs.update(image=refs, width=width, height=height)
+        elif latent_start:
+            if refs:
+                kwargs["image"] = refs
         elif mode == "img2img":
             # Cover-fit (scale + center-crop) — never stretch the input's aspect.
             kwargs.update(image=fit_image(_need(image, "image", mode), width, height),
@@ -1640,6 +1685,20 @@ def generate(
         _set_vae_tiling(pipe, width, height)
         vram.reset_peak_vram()
         try:
+            if latent_start:
+                start_kwargs, start = _latent_start(
+                    pipe, fit_image(_need(image, "image", mode), width, height),
+                    width=width, height=height, steps=steps, strength=strength,
+                    generator=gen)
+                kwargs.update(start_kwargs)
+                _merge_metrics(metrics, {"start_sigma": round(start.start_sigma, 4),
+                                         "strength_effective": start.effective_strength})
+                if start.effective_strength != strength and warnings is not None:
+                    warnings.append(
+                        f"Strength {strength:g} ran as {start.effective_strength:g}: "
+                        f"{short_name(model)} keeps whole steps of its {start.steps}-step "
+                        f"schedule, so it ran {start.kept} from noise level "
+                        f"{start.start_sigma:.2f}.")
             out = pipe(**_supported_call_kwargs(pipe, kwargs))
         except Exception:
             _merge_metrics(metrics, vram.peak_vram())

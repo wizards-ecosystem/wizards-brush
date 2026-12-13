@@ -62,6 +62,41 @@ describe("RemoteGpuControl", () => {
     expect(screen.getByRole("button", { name: /stop/i })).toBeInTheDocument();
   });
 
+  it("shows a Colab rate in compute units and reconnects a closed forward", async () => {
+    const colab = {
+      provisioner: "colab",
+      label: "Google Colab",
+      running: true,
+      state: "starting" as const,
+      hourly_usd: null,
+      rate_per_hour: 2.7,
+      rate_unit: "compute units",
+      balance: 87.5,
+      idle_stop_in_s: 1200,
+    };
+    vi.spyOn(api, "remoteSession").mockResolvedValue(session({ ...colab, connection: "down" }));
+    const start = vi
+      .spyOn(api, "startRemoteSession")
+      .mockResolvedValue(session({ ...colab, connection: "up", state: "ready", worker_connected: true }));
+    render(<RemoteGpuControl />);
+    const cost = await screen.findByTestId("remote-gpu-cost");
+    expect(cost).toHaveTextContent("2.7 compute units/hr");
+    expect(cost).toHaveTextContent("87.5 compute units left");
+    expect(cost).toHaveTextContent("stops when idle in 20 min");
+    fireEvent.click(screen.getByRole("button", { name: /reconnect/i }));
+    await waitFor(() => expect(start).toHaveBeenCalled());
+    expect(await screen.findByText("Ready")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /reconnect/i })).not.toBeInTheDocument();
+  });
+
+  it("says why the app stopped a session on its own", async () => {
+    vi.spyOn(api, "remoteSession").mockResolvedValue(
+      session({ provisioner: "colab", hourly_usd: null, notice: "Stopped Colab session brush after 30 min" }),
+    );
+    render(<RemoteGpuControl />);
+    expect(await screen.findByTestId("remote-gpu-notice")).toHaveTextContent("after 30 min");
+  });
+
   it("distinguishes a live pod from a worker that can take work", async () => {
     // "Pod is up" and "the model is loaded" are different facts, and conflating
     // them is how a UI claims a GPU is ready while a 58 GB load is still going.
@@ -69,7 +104,7 @@ describe("RemoteGpuControl", () => {
       session({ running: true, state: "ready", worker_connected: false }),
     );
     render(<RemoteGpuControl />);
-    expect(await screen.findByText(/waiting for the worker/i)).toBeInTheDocument();
+    expect(await screen.findByText(/waiting for the session host/i)).toBeInTheDocument();
   });
 
   it("still offers Stop for a session this install cannot have started", async () => {

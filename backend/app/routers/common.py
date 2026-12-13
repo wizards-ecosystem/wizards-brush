@@ -380,7 +380,7 @@ async def _create_and_enqueue(
     )
     if not created:
         return job, False
-    if record_history:
+    if record_history and not _for_client(request_id):
         # Record the prompt for history/recall (no-op for tool jobs with no prompt).
         with contextlib.suppress(Exception):  # history is best-effort, never block a job
             db.add_history(kind, params.get("prompt", ""), params.get("negative_prompt", ""), params)
@@ -502,16 +502,40 @@ def resolve_finish(p: dict) -> tuple[str, bool, bool, bool]:
 
 
 # ---- post-processing applied inline after a generation --------------------
+def _adapter_name(entry: Any) -> str:
+    if isinstance(entry, dict):
+        return str(entry.get("path") or entry.get("name") or "")
+    return str(entry)
+
+
 def _post_failed(warnings: list[str] | None, step: str, error: Exception) -> None:
     if warnings is not None:
         reason = str(error).strip().splitlines()[0] if str(error).strip() else type(error).__name__
         warnings.append(f"{step} did not run: {reason.rstrip('.')}.")
 
 
+def _character_faces(params: dict, applied: Sequence[Any],
+                     identity_images: Sequence[Image.Image]) -> str:
+    """Why this image's faces belong to a character, or "" when they do not.
+
+    GFPGAN restores a face toward a generic one. Measured 2026-12-13 on FLUX.2
+    klein with a trained character adapter: two faces the detail pass had just
+    rendered scored 0.75 and 0.66 likeness, and 0.46 and 0.51 after face
+    restore, below where they started before the detail pass."""
+    if identity_images or params.get("identity_ref"):
+        return "this image's faces follow its identity references"
+    detail = next((step for step in applied
+                   if isinstance(step, dict) and step.get("operation") == "detail"), None)
+    if detail and detail.get("regions") and detail.get("adapters"):
+        return "the detail pass rendered its faces with the image's adapters"
+    return ""
+
+
 def apply_image_post(
     img: Image.Image, params: dict, cb: ProgressCb, *, start: float = 0.85, end: float = 1.0,
     metrics: dict[str, float] | None = None, warnings: list[str] | None = None,
     seed: int | None = None, model: str | None = None,
+    identity_images: Sequence[Image.Image] = (),
 ) -> tuple[Image.Image, list[Any]]:
     """Run optional detailer / upscale / face-restore on a freshly generated image.
 
@@ -530,9 +554,14 @@ def apply_image_post(
     passes a list, and never appears in `applied`.
 
     `seed` is the batch item's own seed and `model` the local model that made
-    the image. A job from another lane passes no model: its variant name means
-    a different model here, so the detail pass runs the local default without
-    the job's adapters, and its record names the model that ran."""
+    the image, and `identity_images` the job's identity references, which the
+    detail pass conditions each face on where the model takes them. A job from
+    another lane passes no model: its variant name means a different model
+    here, so the detail pass runs the local default without the job's adapters
+    and says so, unless the job has adapters or an identity reference, when it
+    does not run at all (`detailer.choose_model`). `detail_faces` "small"
+    re-renders only faces below `detailer.SMALL_FACE_FRACTION`; a job stored
+    without it re-renders every face, as it did."""
     applied: list[Any] = []
     steps = params.get("finish_steps") or []
     if not (params.get("post_detail") or params.get("post_face") or params.get("post_upscale")
@@ -564,24 +593,33 @@ def apply_image_post(
         try:
             from ..generators import detailer, local_image, variants
 
-            detail_model = model or local_image.resolve_model(None)
+            loras = list(params.get("loras") or [])
+            detail_model, switched = detailer.choose_model(
+                model, default=local_image.resolve_model(None), adapters=loras,
+                identity=bool(identity_images or params.get("identity_ref")))
+            if switched and warnings is not None:
+                warnings.append(switched)
             recipe = variants.by_repo(detail_model)
             detail_seed = int(seed if seed is not None else params.get("seed", 0) or 0)
             detail_steps = recipe.refine_steps if recipe else None
             detail_guidance = recipe.guidance if recipe else None
-            img, regions = detailer.refine(
+            faces = str(params.get("detail_faces") or "all")
+            detail = detailer.refine(
                 img, prompt=params.get("detail_prompt", ""),
                 negative=params.get("negative_prompt", ""),
                 steps=detail_steps, guidance=detail_guidance, seed=detail_seed,
                 model=detail_model,
-                loras=list(params.get("loras") or []) if model else [],
+                loras=loras if model else [],
                 sampler=str(params.get("sampler") or "default") if model else "default",
+                references=list(identity_images) if model else [], faces=faces,
                 warnings=warnings, metrics=metrics,
                 progress_cb=lambda f, m, preview=None: emit(lo + (hi - lo) * f, m, preview),
             )
-            applied.append({"operation": "detail", "model": detail_model, "regions": regions,
-                            "seed": detail_seed, "steps": detail_steps,
-                            "guidance": detail_guidance})
+            img = detail.image
+            applied.append({"operation": "detail", "model": detail_model, **detail.record(),
+                            "faces": faces, "seed": detail_seed, "steps": detail_steps,
+                            "guidance": detail_guidance,
+                            "adapters": [_adapter_name(a) for a in loras] if model else []})
         except (CancelledJob, SkipItem):
             raise
         except Exception as e:  # noqa: BLE001
@@ -590,7 +628,15 @@ def apply_image_post(
             emit(hi, f"auto-detail skipped: {e}")
         else:
             emit(hi, "auto-detail complete")
-    if params.get("post_face"):
+    character = _character_faces(params, applied, identity_images)
+    if params.get("post_face") and character:
+        lo, hi = stage("face")
+        if warnings is not None:
+            warnings.append(f"Face restore did not run: {character}, and face restore redraws "
+                            "faces without them. Run the face_restore tool on the result to "
+                            "apply it anyway.")
+        emit(hi, "face restore left out to keep the character's face")
+    elif params.get("post_face"):
         lo, hi = stage("face")
         emit(lo, "restoring faces")
         try:
@@ -722,9 +768,10 @@ def persist_image(img: Image.Image, *, job_id: int, generator: str, meta: dict, 
                          content_hash=saved.content_hash, size_bytes=saved.size_bytes,
                          mime_type="image/png")
     assert asset.id is not None
-    _enrich(asset.id)
-    if generator != "mask":
-        _evaluate(asset.id)
+    if not _job_for_client(job_id):
+        _enrich(asset.id)
+        if generator != "mask":
+            _evaluate(asset.id)
     _announce_asset(asset.id, job_id, "image")
     return asset.id
 
@@ -757,6 +804,19 @@ def _honest_meta(meta: dict, job_id: int, params: dict[str, Any] | None = None) 
     kept["ignored_params"] = ignored
     logger.debug("job %s: params sent but never read: %s", job_id, ignored)
     return kept
+
+
+def _for_client(request_id: str | None) -> bool:
+    """A session host's job for a client: the client adopts its outputs and runs
+    history, captions and checks on its own copies, so the host runs none."""
+    from ..remote.host import REQUEST_PREFIX
+
+    return bool(request_id) and str(request_id).startswith(REQUEST_PREFIX)
+
+
+def _job_for_client(job_id: int) -> bool:
+    job = db.get_job(job_id)
+    return job is not None and _for_client(job.request_id)
 
 
 def _enrich(asset_id: int) -> None:
@@ -834,7 +894,8 @@ def persist_video_file(src: Path, *, job_id: int, generator: str, meta: dict, ta
     if settings.effective_bool("embed_metadata"):
         _write_video_sidecar(path, asset_id=asset.id, job_id=job_id, generator=generator,
                              width=w, height=h, content_hash=digest, meta=meta)
-    _enrich(asset.id)
+    if not _job_for_client(job_id):
+        _enrich(asset.id)
     _announce_asset(asset.id, job_id, "video")
     return asset.id
 

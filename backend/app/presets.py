@@ -417,13 +417,20 @@ TUNING_HINTS = {
                      "one is resident at a time — switching reloads (~1-2 min, longer on "
                      "first use while the weights download).",
     "speed_mode": "Lightning distill LoRA: 4 steps, CFG 1, negative ignored. ~5-10x faster, "
-                  "slightly less detail. Needs a Remote GPU worker with the LoRA loaded.",
+                  "slightly less detail. Needs the Remote GPU model with the LoRA loaded.",
+    "device": "local = this machine's GPU · remote = the connected session host, another "
+              "Brush install running the same code. Inputs and adapters are uploaded to it, "
+              "and its outputs are saved here.",
     "engine": "wan = photoreal humans and motion · hunyuan = physics/dynamics · "
               "ltx = the only open-weights family with synced audio. Switching "
               "engines downloads and loads the other model on the Remote GPU (minutes, "
               "and LTX needs 150-200 GB of free disk).",
-    "post_detail": "Detect faces and re-render each at low denoise (ADetailer-style). "
-                   "Runs on the local GPU after generation.",
+    "post_detail": "Detect faces and re-render each at low denoise (ADetailer-style), with "
+                   "the image's own model, adapters and identity references. Runs on the GPU "
+                   "the job ran on, after generation.",
+    "detail_faces": "Small faces only re-renders faces under about a ninth of the image's "
+                    "side, where a model renders a face poorly; larger faces are left as "
+                    "they are. Every face re-renders them all.",
     "loras": "Drop .safetensors into models/loras/ and they appear here. Stack up to 4; "
              "weight 0.6-0.8 is usually where a style LoRA sits without taking over. "
              "Negative weights push away from the trained concept.",

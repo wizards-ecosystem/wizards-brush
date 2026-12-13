@@ -8,13 +8,10 @@ colour names the scan it gets, so no weights are fetched.
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
-import io
 import itertools
 import sys
 import uuid
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -27,7 +24,6 @@ from backend.app import (
     identity_eval,
     profiles,
     references,
-    remote_gpu_client,
 )
 from backend.app import operations as op_registry
 from backend.app import queue as qmod
@@ -35,7 +31,7 @@ from backend.app.backends import local as local_backend
 from backend.app.config import settings
 from backend.app.edit_references import RoleGroup, allocate, bind
 from backend.app.engine.residency import Placement
-from backend.app.generators import components, identity, local_image
+from backend.app.generators import components, identity, local_image, pipelines
 from backend.app.models import Job, JobStatus
 from backend.app.problems import RequestError
 from backend.app.references import ROLES
@@ -534,16 +530,14 @@ def test_rerun_replays_the_same_plan(client, enqueued, cast, faces, klein_slot):
 
 # ---- the remote handler -------------------------------------------------------------------------
 @pytest.fixture()
-def remote(monkeypatch):
+def remote(monkeypatch, host_runs_here):
     calls: list[dict] = []
 
-    def run_remote(path, payload, progress_cb=None, *, job_id=None, **_kw):
-        calls.append({"path": path, "payload": payload})
-        buf = io.BytesIO()
-        Image.new("RGB", (64, 48), (0, 0, 0)).save(buf, "PNG")
-        return {"image_b64": base64.b64encode(buf.getvalue()).decode()}
+    def edit_image(images, *, prompt, **_kw):
+        calls.append({"images": images, "prompt": prompt})
+        return Image.new("RGB", (64, 48), (0, 0, 0))
 
-    monkeypatch.setattr(remote_gpu_client, "run_remote", run_remote)
+    monkeypatch.setattr(pipelines, "edit_image", edit_image)
     return calls
 
 
@@ -559,10 +553,9 @@ def test_the_remote_handler_sends_images_in_plan_order_with_the_composed_prompt(
     assert [(e["role"], e["asset_id"]) for e in plan] == [
         ("base", base), ("identity", cast.faces[0]), ("outfit", cast.coat[0])]
     [call] = remote
-    sent = [_colour_of(Image.open(io.BytesIO(base64.b64decode(b))))
-            for b in call["payload"]["images_b64"]]
+    sent = [_colour_of(img) for img in call["images"]]
     assert sent == [_colour_of(db.get_asset(e["asset_id"]).path) for e in plan]
-    assert call["payload"]["prompt"] == (
+    assert call["prompt"] == (
         "Edit Picture 1: put her in the coat. Use the person from Picture 2 and the clothing "
         "from Picture 3. The person: tall, short dark hair, round glasses. The clothing: a "
         "long green wool coat.")
@@ -627,12 +620,6 @@ def test_a_composed_prompt_longer_than_the_remote_worker_takes_is_refused(
     assert len(fits.json()["params"]["model_prompt"]) == limit
     assert submit("x" * (allowed + 1)).status_code == 400
     assert not enqueued
-
-
-def test_the_remote_prompt_limit_is_the_workers():
-    source = (Path(__file__).parents[1] / "worker" / "api.py").read_text()
-    assert (f"Prompt = Annotated[str, Field(max_length="
-            f"{op_registry.executor('image_edit').prompt_chars})]") in source
 
 
 # ---- registry -----------------------------------------------------------------------------------

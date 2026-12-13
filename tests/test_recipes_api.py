@@ -295,9 +295,10 @@ def test_guidance_follows_a_different_model_when_it_was_left_at_the_default(clie
 
 def test_live_limits_accept_hunyuan_frames_saved_against_wan(client, monkeypatch):
     import backend.app.generators.registry as reg
+    from backend.app.remote import client as session
 
     monkeypatch.setattr(reg.settings, "hunyuan_video_model", "tencent/HunyuanVideo")
-    monkeypatch.setattr(reg, "remote_gpu_seen", lambda: False)
+    monkeypatch.setattr(session, "last_host", lambda: None)
     saved = _save(
         client, name=_name("Clip"), kind="t2v",
         params={"prompt": "a cup spinning", "engine": "wan", "num_frames": 49},

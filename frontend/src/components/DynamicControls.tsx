@@ -20,9 +20,15 @@ export function styleMap(presets: Presets | null): Record<string, string> {
   return m;
 }
 
+function valueOf(field: string, values: Vals, controls: Control[]): any {
+  return field in values ? values[field] : controls.find((c) => c.name === field)?.default;
+}
+
 function visible(c: Control, values: Vals, controls: Control[], visiting = new Set<string>()): boolean {
   if (!c.show_if) return true;
-  const want = c.show_if.equals;
+  const by = c.show_if.equals_by;
+  const key = by ? String(valueOf(by.field, values, controls)) : "";
+  const want = by && Object.prototype.hasOwnProperty.call(by.values, key) ? by.values[key] : c.show_if.equals;
   const got = values[c.show_if.field];
   if (!(Array.isArray(want) ? want.includes(got) : got === want)) return false;
   if (visiting.has(c.name)) return false;

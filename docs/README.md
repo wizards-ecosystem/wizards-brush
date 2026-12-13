@@ -14,7 +14,7 @@ Use the shortest guide that answers the question in front of you.
 | [Distribution](distribution.md) | Standalone bundle contract, reproducible build, checksums, and publishing flow |
 | [Network security](network-security.md) | Localhost, authenticated LAN access, TLS, CORS, and scoped WSL firewall rules |
 | [Model licenses](model-licenses.md) | Software-versus-weight licensing and the audited model catalogue |
-| [Remote GPU](remote-gpu.md) | Deploying the optional worker on hardware you operate |
+| [Remote GPU](remote-gpu.md) | Running the optional session host on hardware you operate |
 | [Release checklist](release-checklist.md) | Maintainer gate before a public tag or visibility change |
 | [Exploration ledger](exploration-mining-ledger.md) | Provenance and clean-room decisions from upstream research |
 

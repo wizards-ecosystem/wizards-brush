@@ -47,7 +47,6 @@ import type {
   ReferenceSetKind,
   ReferenceSetRead,
   ReferenceSetSummary,
-  RemotePrepare,
   SessionList,
   SessionRead,
   TurnCreate,
@@ -521,15 +520,6 @@ export const api = {
     postJson(`/api/resource-imports/${id}/cancel`, {}).then((r) => j<ImportTask>(r)),
   retryImport: (id: number) =>
     postJson(`/api/resource-imports/${id}/retry`, {}).then((r) => j<ImportTask>(r)),
-  prepareRemote: (resourceId: string) =>
-    postJson(`/api/resources/${encodeURIComponent(resourceId)}/prepare`, {}).then((r) => j<RemotePrepare>(r)),
-  /** null when no preparation has run for it in this app process. */
-  prepareStatus: (resourceId: string) =>
-    get(`/api/resources/${encodeURIComponent(resourceId)}/prepare`).then((r) =>
-      r.status === 404 ? null : j<RemotePrepare>(r),
-    ),
-  cancelPrepare: (resourceId: string) =>
-    del(`/api/resources/${encodeURIComponent(resourceId)}/prepare`).then((r) => j<OkResponse>(r)),
   targets: () => get("/api/targets").then((r) => j<TargetsView>(r)),
   sessions: (includeArchived = false, limit = 50) =>
     get(`/api/sessions?${buildQuery({ limit, include_archived: includeArchived || undefined })}`).then((r) =>

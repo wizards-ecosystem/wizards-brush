@@ -366,9 +366,9 @@ export function Queue() {
             <div>
               <div className="flex items-center gap-2">
                 <span
-                  className={`technical text-[9px] uppercase ${laneOf(sel.kind, specs) === "local GPU" ? "text-accent" : "text-accent2"}`}
+                  className={`technical text-[9px] uppercase ${laneOf(sel.kind, specs, sel.params) === "local GPU" ? "text-accent" : "text-accent2"}`}
                 >
-                  {laneOf(sel.kind, specs)}
+                  {laneOf(sel.kind, specs, sel.params)}
                 </span>
                 <h2 className="text-lg font-semibold tracking-[-0.02em]">
                   #{sel.id} · {sel.kind}

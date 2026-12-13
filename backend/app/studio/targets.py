@@ -161,7 +161,7 @@ def remote_report(specs: dict[str, Any] | None = None,
         "configured_operations": operations,
         "kinds": kinds,
         "models": models,
-        "adapters": {"formats": [], "note": "the worker does not apply user adapters yet"},
+        "adapters": {"formats": [], "note": "the Remote GPU models do not apply user adapters yet"},
         "runtime": {"build": build},
         "observed_at": time.time(),
     }
@@ -178,13 +178,17 @@ def _stable(report: dict[str, Any]) -> dict[str, Any]:
 
 def capability_revision(local: dict[str, Any], remote: dict[str, Any],
                         current_policy: dict[str, bool] | None = None) -> str:
+    from ..remote import client
     from ..resources import store
 
     adapters = sorted(r.id for r in store.listing("adapter") if r.state in {"installed",
                                                                            "verified"})
-    return contracts.digest({"local": _stable(local), "remote": _stable(remote),
-                             "adapters": adapters, "policy": current_policy or policy()},
-                            domain="wizards-brush/capabilities")[7:23]
+    stated: dict[str, Any] = {"local": _stable(local), "remote": _stable(remote),
+                              "adapters": adapters, "policy": current_policy or policy()}
+    if (host := client.last_host()) is not None:
+        stated["session_host"] = {"kinds": sorted(host.get("kinds") or []),
+                                  "models": host.get("models") or {}}
+    return contracts.digest(stated, domain="wizards-brush/capabilities")[7:23]
 
 
 def reports(connected: bool | None = None) -> dict[str, Any]:

@@ -51,7 +51,7 @@ describe("Shell navigation", () => {
   beforeEach(() => {
     mocks.cancel.mockReset().mockResolvedValue({ ok: true });
     useStore.setState({
-      specs: [{ id: "image_local", title: "Local", output: "image", needs_remote: false } as never],
+      specs: [{ id: "image_local", title: "Local", output: "image", default_device: "local" } as never],
       system: system(),
       jobs: { 1: job(1, "running", 0.4), 2: job(2, "queued"), 3: job(3, "done", 1) },
       previews: {},

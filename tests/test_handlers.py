@@ -3,6 +3,7 @@ so the shared item_seed_prompt / image_meta helpers and asset persistence are
 covered without torch or a GPU."""
 from __future__ import annotations
 
+import pytest
 from PIL import Image
 
 from backend.app import db
@@ -323,7 +324,7 @@ def test_the_detail_pass_uses_the_items_seed_model_and_adapters(monkeypatch):
 
     def refine(img, **kw):
         seen.update(kw)
-        return img, 2
+        return detailer.Detail(img, refined=2, detected=3, skipped_large=1)
 
     monkeypatch.setattr(detailer, "refine", refine)
     loras = [{"path": "character.safetensors", "weight": 0.8}]
@@ -338,8 +339,11 @@ def test_the_detail_pass_uses_the_items_seed_model_and_adapters(monkeypatch):
     assert seen["loras"] == loras
     assert seen["sampler"] == "euler"
     assert seen["warnings"] is warnings
+    assert seen["faces"] == "all"
     assert applied == [{"operation": "detail", "model": "local/model", "regions": 2,
-                        "seed": 103, "steps": seen["steps"], "guidance": seen["guidance"]}]
+                        "detected": 3, "skipped_large": 1, "references": 0, "faces": "all",
+                        "seed": 103, "steps": seen["steps"], "guidance": seen["guidance"],
+                        "adapters": ["character.safetensors"]}]
 
 
 def test_a_remote_images_detail_pass_names_the_local_model_it_used(monkeypatch):
@@ -349,16 +353,35 @@ def test_a_remote_images_detail_pass_names_the_local_model_it_used(monkeypatch):
     from backend.app.routers.common import apply_image_post
 
     seen: dict = {}
-    monkeypatch.setattr(detailer, "refine", lambda img, **kw: (seen.update(kw), (img, 1))[1])
+    monkeypatch.setattr(detailer, "refine", lambda img, **kw: (
+        seen.update(kw), detailer.Detail(img, refined=1, detected=1))[1])
     monkeypatch.setattr(local_image, "resolve_model",
                         lambda v: "local/default" if v is None else f"local/{v}")
+    warnings: list[str] = []
     _img, applied = apply_image_post(
         Image.new("RGB", (64, 64)),
         {"post_detail": True, "seed": 5, "model_variant": "quality", "loras": []},
-        lambda *a, **k: None, warnings=[])
+        lambda *a, **k: None, warnings=warnings)
     assert seen["model"] == "local/default"
     assert seen["loras"] == []
     assert applied[0]["model"] == "local/default"
+    assert "the model that made this image does not run here" in warnings[0]
+
+
+def test_a_remote_characters_face_is_never_detailed_by_another_model(monkeypatch):
+    """Re-rendering a face made from identity references on the local default
+    would replace the character with a stranger: the step is refused instead."""
+    from backend.app.generators import detailer
+    from backend.app.routers.common import apply_image_post
+
+    monkeypatch.setattr(detailer, "refine", lambda *a, **k: pytest.fail("refined"))
+    warnings: list[str] = []
+    source = Image.new("RGB", (64, 64))
+    img, applied = apply_image_post(
+        source, {"post_detail": True, "seed": 5, "identity_ref": {"reference_set": 3}},
+        lambda *a, **k: None, warnings=warnings)
+    assert img is source and applied == []
+    assert warnings[0].startswith("Auto-detail did not run: the model that made this image")
 
 
 def _stripes(width: int, height: int) -> Image.Image:
@@ -443,15 +466,25 @@ def test_the_detail_tool_records_the_model_it_ran(client, no_queue, monkeypatch,
     from backend.app.routers.tools import _detail_handler
 
     seen: dict = {}
-    monkeypatch.setattr(detailer, "refine", lambda img, **kw: (seen.update(kw), (img, 1))[1])
+    monkeypatch.setattr(detailer, "refine", lambda img, **kw: (
+        seen.update(kw), detailer.Detail(img, refined=1, detected=1))[1])
     source = tmp_path / "remote.png"
     Image.new("RGB", (64, 64)).save(source)
     job = db.create_job("detail", {})
     result = _detail_handler(job.id, {
         "src_path": str(source),
-        "src_meta": {"model": "Qwen/Qwen-Image-2512", "seed": 9,
-                     "loras": [{"path": "x.safetensors", "weight": 1.0}]},
+        "src_meta": {"model": "Qwen/Qwen-Image-2512", "seed": 9, "loras": []},
     }, lambda *a, **k: None)
     meta = db.get_asset(result["asset_ids"][0]).meta
     assert seen["model"] == meta["post"][-1]["model"] != "Qwen/Qwen-Image-2512"
     assert seen["loras"] == []
+    assert "does not run here" in meta["warnings"][0]
+
+    seen.clear()
+    with pytest.raises(detailer.ModelSwitchRefused, match="character adapter"):
+        _detail_handler(job.id, {
+            "src_path": str(source),
+            "src_meta": {"model": "Qwen/Qwen-Image-2512", "seed": 9,
+                         "loras": [{"path": "x.safetensors", "weight": 1.0}]},
+        }, lambda *a, **k: None)
+    assert seen == {}

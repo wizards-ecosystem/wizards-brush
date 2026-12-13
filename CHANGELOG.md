@@ -6,6 +6,80 @@ contributors know which user-facing changes need release notes.
 
 ## Unreleased
 
+Any model or tool now runs on this machine or on a connected remote session,
+chosen per job.
+
+### Added
+
+- Every job kind takes `params.device` (`local` or `remote`). A kind's
+  backend is only its default: Qwen-Image, its edit models and the video
+  models can run here, and the local models and tools can run remotely.
+  Variant Set stages, grids and compiled turns carry the device too: a turn
+  that asks for a device uses any kind that can run there.
+- A remote session is a session host: another install of this app started
+  with `SESSION_HOST=true`. Its `/api/host/health` reports the device, VRAM,
+  host RAM, disk, resident models and build.
+- Before a large pipeline loads, it is checked against the device's VRAM,
+  host RAM and disk, and refused with the numbers when it cannot fit. Qwen-Image
+  on a 16 GB card with 20 GB of RAM is refused rather than run out of memory.
+  A model that is not cached is sized from the Hub before anything downloads,
+  and refused in one line when the Hub cannot be reached.
+- A remote job shows its model's load stages.
+- A Colab provisioner (`REMOTE_GPU_PROVISIONER=colab`) starts a session host
+  on your own Google Colab account through the Colab CLI: it creates the
+  session, uploads this install, starts it, connects over an SSH forward and
+  stops it. The session control shows the rate and balance in compute units,
+  reconnects a closed forward, and stops a session left idle
+  (`COLAB_IDLE_STOP_MINUTES`). See `docs/colab.md`.
+- FLUX.2 klein runs image-to-image: the source is encoded and noised to the
+  strength's point on klein's own 4-step schedule, so strength runs whole
+  steps (0.35 runs one, 0.5 two), and identity references still condition it.
+- Face detail keeps the character. Each face is re-rendered from a crop around
+  it by image-to-image with the image's own model, LoRAs and, on klein, its
+  identity references, so pose and lighting stay, and is blended back through
+  a mask from its landmarks that leaves hair, shoulders and everything else
+  bit-identical. `detail_faces` (`small` or `all`) chooses which faces;
+  generations default to small faces only, the `detail` tool to all. The
+  output records regions refined and skipped, strength, mask, model, adapters
+  and references.
+- A compiled turn whose character adapter applies details small faces by
+  itself; `state.settings.face_detail: false` turns it off.
+- Character adapter training runs on a connected session host too
+  (`device: "remote"` on the training routes and the MCP `training` tool).
+  The run here mirrors the host's phase, checkpoints and evaluation, the
+  chosen adapter is downloaded and attached here, and the host deletes the
+  run's images and files once this install has the adapter, after 6 hours
+  otherwise. No face embedding is sent; the host makes its own from the
+  images.
+
+### Changed
+
+- The detail pass no longer re-renders a character's face with a different
+  model: when the image's model does not run here and the image has an
+  adapter or identity reference, it is refused instead.
+- FLUX.2 klein's detail pass runs its 4-step schedule instead of 8 steps.
+- Face restore (GFPGAN) in a finish preset is left out, with a warning, when
+  the image's faces follow identity references or were rendered by the detail
+  pass with the job's adapters: it lowered a character's likeness below where
+  it started. The `face_restore` tool is unchanged.
+- A turn sent to a session host uses the kind whose model takes the
+  character's adapter, when the identity reference is a character with one.
+- The large pipelines run in the app (`generators/pipelines.py`), under the
+  GPU lock, on either device. The guarantees they had on the worker hold:
+  one large model resident at a time, a cancel reports canceled, the SDXL-only
+  scheduler swap, the HiDream torch and transformers window, and the LTX disk
+  refusal.
+- Adapters are refused only for a model whose pipeline does not take them
+  (`adapters_unsupported_for_model`), on either device; a local model's LoRAs
+  run on a session host too.
+- The container image (`docker/remote-gpu/Dockerfile`) runs the app as a
+  session host. It installs `uv.lock` itself, exported with hashes before each
+  build, with torch's cu128 build (NVIDIA driver 570 or newer). Weights live under `/app/data`, which a Runpod pod mounts as
+  its volume, and `API_TOKEN` comes from the environment.
+- A submit to the session host is retried with the same request id, LoRA
+  files are placed atomically, and a host cancels a client's jobs once the
+  client stops polling them.
+
 ### Fixed
 
 - The auto-detailer found no faces on any install: mediapipe's face detector
@@ -18,6 +92,21 @@ contributors know which user-facing changes need release notes.
   revision. The app now fetches the reviewed `lllyasviel/Annotators` files
   itself and builds the detectors from them; offline with nothing cached, it
   refuses naming the files it needs.
+
+### Removed
+
+- The Remote GPU worker (`worker/`), its protocol, and preparing resources
+  on it (`/api/resources/{id}/prepare`).
+- The image's separate dependency lock (`scripts/remote-gpu-requirements.*`)
+  and `make remote-gpu-lock`.
+
+### Upgrading
+
+- A 0.3.x Remote GPU worker is not a session host. The app reports its URL as
+  "not a Brush session host"; start a new session from this version.
+- The image config is now `docker/remote-gpu/remote-gpu-config.env`
+  (`make remote-gpu-config`), and `REMOTE_GPU_ROOT` is gone: set `MODELS_DIR`
+  and `WEIGHTS_DIR` instead.
 
 ## [0.3.1] - 2026-12-13
 

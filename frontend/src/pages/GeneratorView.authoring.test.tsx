@@ -94,7 +94,7 @@ const specs: Record<string, unknown> = {
     subtitle: "",
     output: "image",
     needs_image: false,
-    needs_remote: false,
+    default_device: "local",
     controls: [prompt, finishing],
   },
   img2img: {
@@ -104,7 +104,7 @@ const specs: Record<string, unknown> = {
     subtitle: "",
     output: "image",
     needs_image: true,
-    needs_remote: false,
+    default_device: "local",
     controls: [prompt],
   },
   inpaint: {
@@ -115,7 +115,7 @@ const specs: Record<string, unknown> = {
     output: "image",
     needs_image: true,
     needs_mask: true,
-    needs_remote: false,
+    default_device: "local",
     controls: [prompt],
   },
 };

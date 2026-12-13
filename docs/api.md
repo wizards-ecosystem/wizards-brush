@@ -108,7 +108,7 @@ See [network security](network-security.md) for LAN, TLS and CORS details.
   | 404 | Unknown id, including trashed assets |
   | 409 | Conflicting state, such as deleting an active set |
   | 422 | A malformed body, such as an unknown top-level field |
-  | 503 | The device or model is not available here, or the Remote GPU is offline |
+  | 503 | The device or model is not available here, or no session host is connected |
   | 401 | A missing or wrong token |
 
   The OpenAPI document lists the answers each route can give, with this body.
@@ -186,16 +186,16 @@ Each entry has the following fields:
 | `kind` | The id to submit. |
 | `category` | `generator` (makes something new) or `tool` (post-processes an asset). |
 | `operation` | What it does, independent of where: `text_to_image`, `image_to_image`, `inpaint`, `outpaint`, `edit`, `control`, `text_to_video`, `image_to_video`, `long_video`, or the tool's own name. Two kinds can share one (`image_local` and `image_colab` are both `text_to_image`). `refine` reports `refine`. |
-| `backend` | Where it runs: `local` or `remote`. |
-| `lane` | `local` (this machine's GPU/CPU) or `remote` (the Remote GPU worker). The same as `backend`. |
+| `backend` | Where it runs by default: `local` or `remote`. `params.device` can move a job (see below). |
+| `lane` | `local` (this machine's GPU/CPU) or `remote` (the connected session host). The same as `backend`. |
 | `output` | `image` or `video`. |
-| `available`, `unavailable_reason` | False with a reason when the device probe failed, a tool's dependency is missing, or, for `remote` kinds, the Remote GPU is not connected right now. |
+| `available`, `unavailable_reason` | False with a reason when the device probe failed, a tool's dependency is missing, or, for `remote` kinds, neither this machine nor a connected session host can run it right now. |
 | `inputs` | `images: {min, max, asset_kind}`, `mask` (`none` or `required`), `last_frame`. |
 | `params` | A JSON Schema for `params`, derived from the same registry the UI renders. Every property has its `default`; `additionalProperties` is false. |
 
 The list is live, like the UI. A generator whose model is not configured does
 not appear. ControlNet appears only with `ENABLE_CONTROLNET=true`. The i2v last
-frame is offered only while the connected worker supports it.
+frame is offered only while the device that would run it supports it.
 
 The kinds on a typical install are listed below. Check `/api/jobs/kinds` for
 the kinds and settings available on yours.
@@ -216,19 +216,24 @@ the kinds and settings available on yours.
 | `i2v` | remote | 1 image (+ `last_frame`) | Image to video |
 | `upscale` | local | 1 image | Real-ESRGAN ×2/×4 (`scale`) |
 | `face_restore` | local | 1 image | GFPGAN |
-| `detail` | local | 1 image | Re-render faces/hands (`targets`, `denoise`, `prompt`) |
+| `detail` | local | 1 image | Re-render faces/hands with the image's own model, adapters and identity references (`targets`, `denoise`, `prompt`, `detail_faces`); see [Face detail](#face-detail) |
 | `matte` | local | 1 image | Background matte: `mode` = `cutout` (transparent PNG), `mask` (subject), `inverse_mask` (surroundings) |
 | `region_mask` | local | 1 image | SCHP / BiSeNet mask for hair, face, clothes, mouth or eyes (`region`, or `click_x` / `click_y`) |
 | `interpolate` | local | 1 video | Multiply the frame rate (`factor`, `method`) |
 | `extend_video` | remote | 1 video | Continue a clip from its last frame |
-| `adapter_train` | local | a character reference set | Train a character adapter. Not taken by `POST /api/jobs` and not listed by `/api/jobs/kinds`: [training routes](#training-a-character-adapter) create it |
+| `adapter_train` | local | a character reference set | Train a character adapter, here or on the session host. Not taken by `POST /api/jobs` and not listed by `/api/jobs/kinds`: [training routes](#training-a-character-adapter) create it |
 
 A kind offers in `model_variant` only the models whose family can run it. The
 family comes from the `_class_name` in the model's `model_index.json`, and
-from the repository name only until the model is downloaded. FLUX.2 klein has
-no image-to-image pipeline, so `img2img` does not offer it and a request that
-names it is 400. The `sampler` choices are flow-matching samplers; for an SDXL
-model the job runs the model's own scheduler.
+from the repository name only until the model is downloaded. diffusers has no
+FLUX.2 klein image-to-image pipeline, so `img2img` on klein encodes the source,
+noises it to the strength's point on klein's own schedule and runs the
+text-to-image pipeline from there. Strength runs whole steps of that schedule,
+rounded to the nearest and never fewer than one: at klein's 4 steps, 0.35 runs
+1 step and 0.5 runs 2. The output's metadata records `strength_effective` and
+`start_sigma`, and a strength that was rounded is named in `warnings`. The
+`sampler` choices are flow-matching samplers; for an SDXL model the job runs
+the model's own scheduler.
 
 ## Queuing a job
 
@@ -259,9 +264,9 @@ be stored, without creating a job:
 `would_queue` is how many jobs a real submit would create (more than one for a
 combinatorial prompt). When `request_id` already names a submission,
 `duplicate` is true, `would_queue` is 0, and `job_ids` are the existing jobs.
-A dry run does not write a mask file. It also does not require the Remote GPU
+A dry run does not write a mask file. It also does not require a session host
 to be connected: a remote kind that would be 503 on submit still validates.
-Submitting it for real is still 503 until the worker answers.
+Submitting it for real is still 503 until a host answers.
 
 `params` works as follows:
 
@@ -297,9 +302,46 @@ A job created here is indistinguishable from one created in the UI. It appears
 in the Queue, can be reordered, canceled, retried and rerun, and it survives a
 restart while still queued.
 
-A `remote` kind is refused with 503 while the Remote GPU is not connected,
-rather than queued only to fail. The request is still validated first, so a
+A job sent to the remote device is refused with 503 while no session host is
+connected, rather than queued only to fail. The request is still validated first, so a
 malformed one gets its 400.
+
+### Where a job runs: `params.device`
+
+Every kind, tools included, takes `params.device`: `"local"` or `"remote"`.
+The kind's `backend` is only its default. With `"remote"` the job
+runs on the connected session host, another install of this app started with
+`SESSION_HOST=true` (see [Remote GPU deployment](remote-gpu.md#starting-a-session-host)).
+Inputs and LoRA files are uploaded to it, its outputs are saved here as
+ordinary assets with `meta.ran_on.device = "remote"`, and the job sits on the
+`remote` lane. A job stored without `device` runs where its kind always ran.
+
+- `device` is accepted whether or not a host is connected. `"remote"` with no
+  session host, or with one that cannot run the kind now, is 503
+  `remote_offline` naming `params.device`.
+- `GET /api/jobs/kinds` lists `device` in a kind's `params` schema only while
+  the connected host can run it, and the generator form shows the "Run on"
+  picker under the same rule.
+- A `remote` kind (such as `image_colab`) with `device: "local"` runs the same
+  pipeline on this machine, after the fit check below. `adapter_train` runs
+  only here, and `refine` takes no `device` (it chooses its own kind).
+- Before a large pipeline loads, the device that runs it checks that the
+  weights fit its VRAM, or its host RAM when they load through it. A model
+  that cannot fit fails with the numbers rather than loading and running out of
+  memory. Qwen-Image on a 16 GB card with 20 GB of RAM reads: `Qwen/Qwen-Image-2512
+  needs 59.5 GiB of GPU memory, or 43.9 GiB of GPU memory and 65.0 GiB of host
+  RAM offloaded; this device has 15.0 GiB of GPU memory and 18.0 GiB of host RAM
+  available.`
+- Variant Set stages and grid cells take `device` the same way.
+- The host refuses with 409 `model_mismatch` when its `model_variant` resolves
+  to a different repo than this install's, rather than running another model.
+- A conversation turn's `state.settings.backend` is the device: see
+  [Compiled turns](#compiled-turns) below.
+- A model that is not in the cache is sized from the Hub's file listing before
+  anything downloads, so a model too large for the device is refused before a
+  byte is fetched. When the Hub cannot be reached it is refused in one line:
+  `Qwen/Qwen-Image-2512 is not in the model cache and the Hub could not be
+  reached to size it (...), so it was not downloaded.`
 
 Two refused requests and their answers:
 
@@ -342,8 +384,8 @@ with references. A set entry that is trashed, deleted or missing from disk is
 skipped before the slots are filled and listed in `reference_skipped`, and every
 output carries a warning naming it; a role left with no usable entry is
 `409 conflict`. An asset id given directly must be usable, or the request is
-refused. On the Remote GPU the composed model prompt must fit the worker's
-2000 characters; a longer one is `400` on `prompt`, saying how long the prompt
+refused. For the large-pipeline kinds (`backend: remote`) the composed model
+prompt must fit 2000 characters; a longer one is `400` on `prompt`, saying how long the prompt
 may be with those references.
 
 The job records what was sent, and rerun sends it again:
@@ -595,7 +637,8 @@ This creates the set and queues its first stage. You can pass `recipe_id` (a
 saved recipe) instead of `recipe`, and `sources` replaces the recipe's
 sources, so one saved recipe can run on new material. `collection` takes a
 `mode` of `none`, `new` or `existing` (with an `id`). As in the editor, a set
-with any stage on the Remote GPU is refused with 503 while it is offline. A
+with any stage on the remote device is refused with 503 while no session host
+is connected. A
 resubmitted `request_id` always returns its existing set.
 
 ```
@@ -731,7 +774,7 @@ POST /api/jobs
 | `settings` | Explicit overrides, named like the kind's controls. Validated strictly and never clamped. |
 | `finish` | Ordered finishing steps; replaces the preset's. |
 | `inputs` | `images`, `mask`, `last_frame` and `references`. Only the `edit` operation takes references: asset ids or `{reference_set, revision}` per role the preset declares or per semantic role, allocated as in [Editing with references by role](#editing-with-references-by-role). Other operations refuse them. |
-| `target`, `allow_remote` | `local`, `remote` or `auto` (default). Auto prefers a ready local target and uses a connected remote worker only when `allow_remote` is true. Nothing here ever starts or rents hardware. |
+| `target`, `allow_remote` | `local`, `remote` or `auto` (default). Auto prefers a ready local target and uses a connected session host only when `allow_remote` is true. Nothing here ever starts or rents hardware. |
 | `seed` | Omit for a random seed. |
 | `expected_plan_hash` | On submit: the `execution_plan_hash` you previewed. |
 
@@ -768,8 +811,8 @@ naming the field (`settings.guidance`, `styles.1`,
 with `ready: false` and blockers such as `resource_not_ready`,
 `target_unavailable`, `access_required`, `incompatible_resource` (an adapter
 for another model family, kept in the plan with `status: blocked`),
-`adapters_unsupported_on_target` (the Remote GPU does not apply your adapters,
-so they are refused instead of dropped) or `remote_not_allowed`. No model is
+`adapters_unsupported_for_model` (the model's pipeline does not take user
+adapters, on either device, so they are refused instead of dropped) or `remote_not_allowed`. No model is
 ever substituted to make a plan runnable.
 
 **Submitting.** The same body without `dry_run` resolves the request again and
@@ -785,10 +828,10 @@ queues an ordinary job of the plan's kind, with exactly its effective params:
 - A plan that is not ready creates no job: 503 (retryable) for an offline
   target or a missing download, 409 otherwise.
 - When the job starts, its plan is checked once more. If the model slot now
-  serves a different model, an adapter file moved or changed, or the Remote
-  GPU worker is a different build, the job fails as `plan_stale` without
+  serves a different model, an adapter file moved or changed, or the session
+  host is a different build, the job fails as `plan_stale` without
   running. The runtime that executed it (app and library versions, or the
-  worker build) is recorded on the job.
+  host build) is recorded on the job.
 
 `GET /api/jobs/{id}` shows `plan_id`; `GET /api/plans/{id}` returns the plan and
 the request that produced it.
@@ -818,8 +861,8 @@ changes, the controls a client shows may have changed.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `remote_enabled` | `true` | Any remote target at all. Off refuses even an explicit `target: "remote"` (`remote_disabled`). |
-| `auto_may_use_remote` | `false` | Whether `auto` may route to a connected remote worker when this machine cannot run a request. A request can allow it for itself with `allow_remote`. |
-| `send_inputs_to_remote` | `false` | Whether a request's images, masks and references may be sent to a remote worker without that request setting `allow_remote` (`input_transfer_not_allowed` otherwise). |
+| `auto_may_use_remote` | `false` | Whether `auto` may route to a connected session host when this machine cannot run a request. A request can allow it for itself with `allow_remote`. |
+| `send_inputs_to_remote` | `false` | Whether a request's images, masks and references may be sent to a session host without that request setting `allow_remote` (`input_transfer_not_allowed` otherwise). |
 
 Auto prefers a ready local target, then a connected remote one it is allowed
 to use, and records the reason in the plan. It never changes the model,
@@ -1003,7 +1046,7 @@ themselves are never returned by any route, exported or written into images.
 ### Training a character adapter
 
 A character set can train a LoRA adapter for FLUX.2 klein 4B on this
-machine's GPU. The adapter is trained on the undistilled
+machine's GPU or on the connected session host. The adapter is trained on the undistilled
 `FLUX.2-klein-base-4B` (fetched once, about 7.8 GB) and applied to the
 distilled klein model the app generates with. See [training](training.md) for
 what a run does and what it costs.
@@ -1024,6 +1067,7 @@ POST /api/reference-sets/7/training
 
 GET /api/training-runs/3
 POST /api/training-runs/3/resume
+{"device": "remote"}
 DELETE /api/training-runs/3?detach=false
 ```
 
@@ -1055,6 +1099,20 @@ Progress, the probe previews and cancel are that job's: `POST
 checkpoint. `POST /api/training-runs/{id}/resume` (or a rerun of the job)
 continues from what the run saved; a run whose references changed since it
 was planned fails and must be planned again.
+
+`device` on `plan`, create and resume is `local` (default) or `remote`. A
+remote run trains on the connected session host: `plan` judges that host's
+card and does not need the klein model downloaded here, create and resume are
+`503 remote_offline` (field `device`) while no host can take it, and resume
+without a body continues on the device of the run's last job. The host gets
+the train and held-out images (uploaded by content), the plan's decisions
+about them and the settings, never a face embedding; the run row here mirrors
+its phase, checkpoints, captions and evaluation while the job's progress is
+the host's, and the chosen adapter is downloaded and attached here as a local
+run's is. The run view's `device` says where its last job ran, and
+`metrics.restarts` lists every time training started again from step 0
+because its state was on another device or the host no longer had it. See
+[training](training.md#on-a-session-host).
 
 A run's `status` is its phase (`queued`, `preparing`, `caching`, `training`,
 `evaluating`, `attaching`, `done`), `failed`, `canceled`, or `interrupted`
@@ -1251,11 +1309,18 @@ The rules:
   not put in the state; it is recorded in `compiled.prompt`, which is where
   later turns find it. `generate`, `edit` and `variations` with no prompt
   anywhere are `400 missing_input` on `intent.prompt`.
-- **Backend.** `state.settings.backend` is `local`, `remote` or absent. Absent
-  means the local kind when it can run now, else the Remote GPU when its
-  worker is connected, else `503 unavailable`. An asked-for backend is never
-  swapped: it is used, or refused with `no_executor` (400) or `remote_offline`
-  / `unavailable` (503) on `state.settings.backend`.
+- **Backend.** `state.settings.backend` is the device: `local`, `remote` or
+  absent. Asked for, any kind of the operation that can run on that device is
+  used, its own default kind first; a kind that defaults to the other device
+  gets `params.device` and a `device_local` or `device_remote` decision (so
+  `text_to_video` with `local` runs here, and the fit check refuses a model too
+  large for this machine, with numbers). When the identity reference is a
+  character with an attached adapter, the kind whose model takes that adapter
+  comes first, so a turn sent to a session host still runs the character's
+  model with its adapter. Nothing that can run there is
+  `remote_offline` / `unavailable` (503) on `state.settings.backend`. Absent,
+  each kind runs on its default device when that is available (the local kind
+  first), else on the other device if it can run there, else `503 unavailable`.
 - **Count.** A kind with a `batch` setting gets `batch: count`; one without
   (`image_edit`, `inpaint_remote`) gets `count` jobs (`one_job_per_image`),
   with consecutive seeds when `state.settings.seed` is fixed. Tools make one
@@ -1396,18 +1461,6 @@ Importing checks four separate things, and only claims what it checked:
   look good. A single-file checkpoint is catalogued with an error saying no
   loader runs it yet. Licence metadata from the file is recorded with
   `"reviewed": false`, and an absent licence is `unknown`.
-
-**Preparing a resource on the Remote GPU.** `POST /api/resources/{id}/prepare`
-copies an imported adapter to the connected worker, in the background (`GET`
-the same path for progress, `DELETE` to cancel). Only the bytes and their
-sha256 cross: the worker stores the file under its hash, a transfer that was
-interrupted resumes at the offset the worker reports, the full hash is checked
-before the file counts, and a file already there is not sent again. The
-worker's copy then shows as an install with target `remote:<build>`. This is
-preparation, not inference: until a worker advertises that it applies user
-adapters, a plan that needs adapters on the remote target stays blocked
-(`adapters_unsupported_on_target`). Hub models are not transferred; the
-worker fetches those from their provider.
 
 `GET /api/loras` items carry `resource_id` once the library scan has hashed the
 file, and `null` until then. Each start hashes at most a few GB of new files;
@@ -1703,6 +1756,45 @@ reinterpret an old set.
 
 A preset's `validation` list (`{validator, required, options}`) compiles into
 the same spec. The plan shows the result as `validation_spec`.
+
+### Face detail
+
+`post_detail` (on with the `faces` and `faces + upscale` presets) and the
+`detail` tool re-render faces after generation. Each face is cropped to a
+square 2.6 face-widths across, scaled to 768-1024 px, re-rendered by
+image-to-image at low strength, and blended back through a mask built from its
+five landmarks: eyes, nose and mouth, a little brow and chin, not the hair or
+shoulders. Pixels outside the mask are the source's, bit for bit. Pose and
+lighting come from the source pixels; identity from the same model, the job's
+adapters (`loras`) and, on FLUX.2 klein, the job's identity references as
+conditioning images. A model without image-to-image uses a masked inpaint.
+
+`detail_faces` chooses which faces: `small` (the default for `post_detail`)
+re-renders only faces whose longer box side is under 12.5% of the square root
+of the image's area, 96 px at 768x768, and leaves the rest as they are; `all`
+(the default for the `detail` tool) re-renders every face, up to four. A job
+stored before this setting existed re-renders every face.
+
+The pass never switches models on a character. When the model that made the
+image does not run here, an image with no adapter and no identity reference is
+detailed by the local default model with a warning, and one with either is not
+detailed: a generation keeps its image with a warning, the `detail` tool
+fails naming why.
+
+Face restore (`post_face`, GFPGAN) does not run over a character's face: when
+the job has identity references, or the detail pass rendered faces with the
+job's adapters, it is left out with a warning, because it redraws a face
+toward a generic one (measured: likeness 0.75 fell to 0.46). The
+`face_restore` tool still runs on any image when asked.
+
+The output's `post` record (or the tool's `details`) lists what ran:
+`regions`, `detected`, `skipped_large`, `faces`, `references`, `adapters`,
+`model`, `seed`, and per region in `passes` the face `box`, `crop`, `render`
+size, `mode`, `mask` (`landmarks`, or `box` when the landmarks were unusable),
+`mask_area`, `references`, `denoise`, and the strength and steps that ran
+(`strength_effective`, `steps_run`, `start_sigma` and `sigmas` on klein). On
+klein the pass runs the 4-step schedule, so the default `denoise` 0.35 runs one
+step from noise level about 0.74.
 
 ## Endpoint index
 

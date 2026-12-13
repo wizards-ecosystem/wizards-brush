@@ -1,9 +1,8 @@
 """Job lanes + WebSocket progress hub.
 
-Two independent lanes run in parallel:
-  • "local"  — local-GPU work (txt2img/img2img/inpaint, upscale, face-restore,
-               interpolate, detail). Serialized within the lane.
-  • "remote" — Remote GPU work (image, edit, T2V, I2V). Only waits on the network,
+Two independent lanes run in parallel, chosen by the job's device:
+  • "local"  — work on this machine's GPU. Serialized within the lane.
+  • "remote" — work sent to the remote session. Only waits on the network,
                so it runs concurrently with the local lane.
 
 Each lane picks its next job by DB order (priority DESC, id ASC), so queued jobs
@@ -20,7 +19,7 @@ import inspect
 import re
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from . import db, errors, log, notify, operations, wsframe
@@ -97,6 +96,7 @@ class ProgressHub:
     def __init__(self) -> None:
         self._subs: set[asyncio.Queue] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._watched: set[int] = set()
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -111,8 +111,20 @@ class ProgressHub:
 
     @property
     def has_subscribers(self) -> bool:
-        """Whether producing a live-only payload can benefit any client."""
-        return bool(self._subs)
+        """Whether producing a live-only payload can benefit any client: a
+        connected browser, or a session host's client polling a job."""
+        return bool(self._subs or self._watched)
+
+    def watch(self, job_id: int) -> None:
+        """Keep `job_id`'s latest preview for a client that polls for it."""
+        self._watched.add(job_id)
+
+    def unwatch(self, job_id: int) -> None:
+        self._watched.discard(job_id)
+        _LATEST_PREVIEW.pop(job_id, None)
+
+    def watched(self, job_id: int) -> bool:
+        return job_id in self._watched
 
     @staticmethod
     def _droppable(event: dict[str, Any]) -> bool:
@@ -175,7 +187,13 @@ class ProgressHub:
         self.emit({"__binary__": frame})
 
 
+_LATEST_PREVIEW: dict[int, tuple[int, bytes]] = {}
 hub = ProgressHub()
+
+
+def latest_preview(job_id: int) -> tuple[int, bytes] | None:
+    """(sequence number, JPEG bytes) of a watched job's newest preview."""
+    return _LATEST_PREVIEW.get(job_id)
 
 _PROGRESS_NUMBER = re.compile(r"\d+(?:\.\d+)?(?:/\d+)?")
 
@@ -196,10 +214,19 @@ def load_reporter(job_id: int, kind: str = ""):
     from .generators.base import LoadReporter
 
     def emit(stage: str, detail: str, extra: dict) -> None:
+        _LOAD_STAGES[job_id] = (stage, detail)
         hub.emit({"type": "model_load", "id": job_id, "kind": kind,
                   "stage": stage, "detail": detail, **extra})
 
     return LoadReporter(emit)
+
+
+_LOAD_STAGES: dict[int, tuple[str, str]] = {}
+
+
+def load_stage(job_id: int) -> tuple[str, str] | None:
+    """The last model-load stage a running job reported, for a session host to relay."""
+    return _LOAD_STAGES.get(job_id)
 
 
 def _free_gpu() -> None:
@@ -253,27 +280,25 @@ TRANSIENT_CANCEL_POLL = 0.25
 def _resident_for_lane(lane: str) -> tuple[str, ...]:
     """The model ids loaded on the device that serves `lane`.
 
-    Two devices, two answers. The local card can hold several models at once
-    (we loaded them); the A100 holds one, read from its last /health, which is a
-    moment stale — and that is fine for the same reason the local read is taken
-    without the load lock: a wrong answer costs one avoidable load, never a
-    wrong result.
+    This machine answers from its component store and large pipelines; the
+    remote session from its last health report, which is a moment stale. That
+    is fine for the same reason the local read is taken without the load lock:
+    a wrong answer costs one avoidable load, never a wrong result.
     """
     try:
         if lane == "local":
+            from .generators import pipelines
             from .generators.local_image import resident_models
 
-            return resident_models()
-        from .generators import variants
-        from .remote_gpu_client import last_health
+            return (*resident_models(), *pipelines.resident_models())
+        from .remote import client
 
-        variant = (last_health() or {}).get("image_variant")
-        return (variants.resolve(variant, lane="colab"),) if variant else ()
+        return client.resident_models()
     except Exception:  # noqa: BLE001 — scheduling must not fail because a probe did
         return ()
 
 
-def _affinity_pick(ordered: list[Job]) -> int:
+def _affinity_pick(ordered: list[Job], lane: str | None = None) -> int:
     """Choose from `ordered` (already priority DESC, id ASC) the job to run next.
 
     Returns the head unless a *same-priority* job within AFFINITY_WINDOW needs
@@ -295,7 +320,7 @@ def _affinity_pick(ordered: list[Job]) -> int:
     """
     head_job = ordered[0]
     head = int(head_job.id or 0)
-    resident = _resident_for_lane(lane_for(head_job.kind))
+    resident = _resident_for_lane(lane or lane_of(head_job))
     if not resident:
         return head  # nothing loaded: no swap to avoid
     if head_job.model_key is None or head_job.model_key in resident:
@@ -327,30 +352,6 @@ class JobQueue:
     @property
     def current(self) -> int | None:
         return self._current
-
-    def release_device(self, job_id: int) -> None:
-        """Remote generation finished; local finishing may continue while the next job submits.
-
-        Handlers call this from their worker thread, and neither the lane's state
-        nor its asyncio.Event may be touched off the lane's loop: the release is
-        handed to that loop instead.
-        """
-        loop = self._task.get_loop() if self._task is not None else None
-        if loop is not None and not loop.is_closed():
-            try:
-                on_loop = asyncio.get_running_loop() is loop
-            except RuntimeError:
-                on_loop = False
-            if not on_loop:
-                loop.call_soon_threadsafe(self._release_device, job_id)
-                return
-        self._release_device(job_id)
-
-    def _release_device(self, job_id: int) -> None:
-        if self.name != "remote" or self._device_job != job_id:
-            return
-        self._device_job = None
-        self._wake.set()
 
     def start(self) -> None:
         loop = asyncio.get_running_loop()
@@ -399,7 +400,7 @@ class JobQueue:
                 _CANCELLED.discard(jid)
         if not ordered:
             return None
-        return _affinity_pick(ordered)
+        return _affinity_pick(ordered, self.name)
 
     def next_pick(self) -> dict[str, Any] | None:
         """What this lane runs next, and why it is not the head. Never blocking.
@@ -421,7 +422,7 @@ class JobQueue:
             return None
         if not ordered:
             return None
-        picked = _affinity_pick(ordered)
+        picked = _affinity_pick(ordered, self.name)
         head = int(ordered[0].id or 0)
         return {"job_id": picked,
                 "reason": "model already loaded" if picked != head else None}
@@ -481,6 +482,8 @@ class JobQueue:
         if not db.mark_running(job_id):
             _CANCELLED.discard(job_id)
             _SKIPPED.discard(job_id)
+            _LOAD_STAGES.pop(job_id, None)
+            hub.unwatch(job_id)
             return False
         self._current = job_id
         self._inflight.add(job_id)
@@ -519,6 +522,9 @@ class JobQueue:
                 hub.emit({"type": "job", "id": job_id, "kind": kind,
                           "status": JobStatus.running.value,
                           "progress": frac, "message": message})
+            if preview and hub.watched(job_id):
+                seq = _LATEST_PREVIEW.get(job_id, (0, b""))[0] + 1
+                _LATEST_PREVIEW[job_id] = (seq, preview)
             if preview:
                 # Sent as raw bytes on the same socket rather than base64 inside
                 # the event above: a preview is several KB, arrives many times
@@ -534,6 +540,8 @@ class JobQueue:
         # Wrapped so the handler's reads are recorded. A control that is declared,
         # rendered and never read is invisible otherwise — see app/params.py.
         params: dict[str, Any] = TrackedParams(job.params if job else {})
+        if job is not None and operations.on_host(kind, job.params):
+            handler = _host_handler(kind)
 
         def terminal_result() -> dict[str, Any]:
             """Recover outputs committed before an exceptional terminal state."""
@@ -621,7 +629,7 @@ class JobQueue:
             tip = errors.tip_for(e, kind)
             if errors.clears_gpu(e, kind):
                 _free_gpu()
-            err = f"{e}\n{traceback.format_exc()}"
+            err = str(e) if getattr(e, "refusal", False) else f"{e}\n{traceback.format_exc()}"
             result = terminal_result()
             db.mark_error(job_id, err, tip=tip, result=result)
             hub.emit({"type": "job", "id": job_id, "kind": kind,
@@ -630,6 +638,7 @@ class JobQueue:
         finally:
             _CANCELLED.discard(job_id)
             _SKIPPED.discard(job_id)
+            hub.unwatch(job_id)
             self._inflight.discard(job_id)
             if self._current == job_id:
                 self._current = None
@@ -649,18 +658,27 @@ class JobQueue:
 # ---- the two lanes --------------------------------------------------------
 LANES: dict[str, JobQueue] = {"local": JobQueue("local"), "remote": JobQueue("remote")}
 
-def lane_for(kind: str) -> str:
-    """A kind's executor backend; an unknown kind keeps the remote lane."""
-    row = operations.find(kind)
-    return row.backend if row is not None else "remote"
+def lane_for(kind: str, params: Mapping[str, Any] | None = None) -> str:
+    """The device a job runs on (`operations.device`); without params, the kind's
+    executor backend. An unknown kind keeps the remote lane."""
+    return operations.device(kind, params)
 
 
-def release_device(job_id: int) -> None:
-    """A remote handler calls this after the A100 returns so finishing can overlap."""
-    for q in LANES.values():
-        if job_id in q._inflight or q._device_job == job_id:
-            q.release_device(job_id)
-            return
+def lane_of(job: Job) -> str:
+    return lane_for(job.kind, job.params)
+
+
+def _host_handler(kind: str) -> Handler:
+    """A local kind sent to the connected session host instead of its handler."""
+    if (own := operations.host_handler(kind)) is not None:
+        return own
+
+    def run(job_id: int, params: dict[str, Any], cb: ProgressCb) -> dict[str, Any]:
+        from .remote import client
+
+        return client.run(job_id, kind, params, cb)
+
+    return run
 
 
 def start_all() -> None:
@@ -684,7 +702,7 @@ async def resume_queued() -> int:
     for job in db.queued_jobs_for_lane():
         if job.id is None:
             continue
-        lane = LANES[lane_for(job.kind)]
+        lane = LANES[lane_of(job)]
         if job.id in lane._pending:
             continue
         handler = operations.handler(job.kind)
@@ -698,12 +716,13 @@ async def resume_queued() -> int:
 
 
 async def submit(kind: str, job_id: int, handler: Handler) -> None:
-    await LANES[lane_for(kind)].submit(job_id, handler, kind)
+    job = db.get_job(job_id)
+    await LANES[lane_for(kind, job.params if job else None)].submit(job_id, handler, kind)
 
 
-def wake(kind: str) -> None:
+def wake(kind: str, params: Mapping[str, Any] | None = None) -> None:
     """Nudge the lane after a reorder so it re-reads DB order."""
-    LANES[lane_for(kind)]._wake.set()
+    LANES[lane_for(kind, params)]._wake.set()
 
 
 def next_picks() -> dict[str, dict[str, Any]]:
@@ -728,14 +747,20 @@ def cancel(job_id: int) -> bool:
     job = db.get_job(job_id)
     if job and db.set_job_status(job_id, JobStatus.canceled, message="canceled"):
         _CANCELLED.add(job_id)
+        hub.unwatch(job_id)
         hub.emit({"type": "job", "id": job_id, "status": JobStatus.canceled.value})
         # Nudge the lane so it drops the now-canceled entry from _pending and
         # _CANCELLED promptly instead of leaking until the next submit.
-        wake(job.kind)
+        wake(job.kind, job.params)
         # A queued job never reaches the lane's own terminal notification.
         _notify_terminal(job_id)
         return True
     return False  # nothing to cancel — don't leak a flag for a job that won't run
+
+
+def cancel_requested(job_id: int) -> bool:
+    """A running job asked to stop that has not stopped yet."""
+    return job_id in _CANCELLED
 
 
 def skip(job_id: int) -> bool:

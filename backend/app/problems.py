@@ -95,7 +95,7 @@ def _classify(
     if status == 503 and "remote gpu" in text:
         return (
             "remote_offline", "kind", None,
-            ["Start the Remote GPU worker, then retry."],
+            ["Connect a session host, or send params.device local, then retry."],
         )
     if status == 503:
         return "unavailable", None, None, []

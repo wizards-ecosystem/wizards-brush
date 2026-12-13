@@ -1,8 +1,9 @@
 """Image job kinds: their params builder and their handlers.
 
 `POST /api/jobs` validates a request and builds it here; the queue runs the
-handlers. Local model (txt2img, img2img, inpaint, outpaint, edit, ControlNet)
-and Remote GPU (txt2img, edit, inpaint).
+handlers. The component-store models (txt2img, img2img, inpaint, outpaint, edit,
+ControlNet) and the large pipelines (txt2img, edit, inpaint), each on whichever
+device runs the job.
 """
 from __future__ import annotations
 
@@ -222,6 +223,7 @@ def common_params(p: dict, kind: str) -> dict:
         "post_scale": as_int(p.get("post_scale"), 4, 2, 4),
         "post_detail": post_detail,
         "detail_prompt": (p.get("detail_prompt", "") or "")[:MAX_PROMPT],
+        **({"detail_faces": _detail_faces(p.get("detail_faces"))} if post_detail else {}),
         "combinatorial": bool(p.get("combinatorial", False)),
         "speed_mode": speed,
         # New forms state their syntax. Legacy rows lack this key and handlers
@@ -279,6 +281,13 @@ def common_params(p: dict, kind: str) -> dict:
 
 
 _common_params = common_params  # the historical name, still imported by callers
+
+
+def _detail_faces(raw: object) -> str:
+    """Which faces a generation's detail pass re-renders; "small" unless asked."""
+    from ..generators.detailer import DETAIL_FACES
+
+    return str(raw) if raw in DETAIL_FACES else "small"
 
 
 def refuse_adjusted(raw: dict, params: dict) -> None:
@@ -627,6 +636,13 @@ def _reference_meta(plan: Sequence[dict[str, Any]], model_prompt: str,
     return out
 
 
+def identity_images(plan: Sequence[dict[str, Any]],
+                    images: Sequence[Image.Image]) -> list[Image.Image]:
+    """The images a reference plan sends in the identity role, in its order."""
+    return [image for entry, image in zip(plan, images, strict=False)
+            if entry.get("role") == "identity"]
+
+
 def _local_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
     """FLUX.2 klein reference editing: every image in `image_paths`, in order."""
     from ..generators import local_image
@@ -675,7 +691,8 @@ def _local_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
         gen_w, gen_h = img.size
         img, post = apply_image_post(
             img, params, cb, start=denoise_end, end=item_end, metrics=metrics,
-            warnings=warnings, seed=seed, model=model)
+            warnings=warnings, seed=seed, model=model,
+            identity_images=identity_images(plan, references))
         identity = _identity_check(img, params, plan, paths, warnings)
         meta = image_meta(params, img, prompt=prompt, seed=seed, negative_prompt=negative,
                           width=gen_w, height=gen_h, post=post,
@@ -807,101 +824,54 @@ def _outpaint_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
     return {"asset_ids": asset_ids}
 
 
-# ---- Remote GPU image (batched in a single round-trip) ----------------------
+# ---- the large image models: Qwen-Image and its slots ------------------------------------
 def _remote_image_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
+    from ..generators import pipelines, variants
     from ..generators.base import res_for
-    from ..remote_gpu_client import decode_remote_image, run_remote
+    from ..queue import SkipItem, load_reporter
 
     batch = max(1, int(params.get("batch", 1)))
     w, h = int(params.get("width") or 0), int(params.get("height") or 0)
     if not (w and h):  # legacy job: derive from stored resolution/orientation
         w, h = res_for(params.get("resolution", "720p"), params.get("orientation", "portrait"))
-    pairs = [item_seed_prompts(params, i) for i in range(batch)]
-    seeds = [seed for seed, _prompt, _negative in pairs]
-    prompts = [prompt for _seed, prompt, _negative in pairs]
-    negatives = [negative for _seed, _prompt, negative in pairs]
-    if params.get("background") == "transparent":
-        prompts = [_prompt_for_remote(p, params) for p in prompts]
-    cb(0.05, f"Remote GPU generating {batch} image(s) …")
-    from ..generators import variants
-
-    # Which configured remote image model to run. Resolved here rather than
-    # passed through raw so a stored job names a variant the worker knows,
-    # and recorded in the metadata below so the asset says what made it.
-    remote_variant = variants.get(params.get("model_variant"), lane="colab")
-    required_feature = "image_alt" if remote_variant.name == "alt" else None
-    if required_feature:
-        # This handler executes in the queue's worker thread, so a synchronous
-        # refresh is safe here.  Do not trust a possibly empty startup cache:
-        # older workers fall back from an unknown variant to their primary
-        # model, which would make a custom-slot test falsely look successful.
-        import asyncio
-
-        from ..remote_gpu_client import remote_gpu_health
-
-        health = asyncio.run(remote_gpu_health())
-        if not health.get("connected") or required_feature not in set(health.get("features") or []):
-            raise RuntimeError(
-                f"The connected Remote GPU does not advertise its {remote_variant.name} image slot. "
-                "Restart the Remote GPU worker with the regenerated runner before queuing this model."
-            )
-    resp = run_remote("/image", {
-        "model_variant": remote_variant.name,
-        "prompt": prompts[0], "prompts": prompts,
-        "negative_prompt": negatives[0], "negative_prompts": negatives,
-        "steps": int(params.get("steps", 30)), "guidance": float(params.get("guidance", 4.0)),
-        "seed": seeds[0], "seeds": seeds, "width": w, "height": h,
-        "speed": bool(params.get("speed_mode", False)),
-    }, progress_cb=lambda f, m, preview=None: cb(0.05 + 0.8 * f, m, preview=preview),
-        job_id=job_id)
-    from ..queue import release_device
-
-    release_device(job_id)
-
-    images_b64 = resp.get("images_b64") or [resp["image_b64"]]
-    if not isinstance(images_b64, list) or not images_b64 or len(images_b64) > batch:
-        raise RuntimeError("Remote GPU returned an invalid image batch")
+    # Resolved here so a stored job names a slot this install knows, and
+    # recorded below so the asset says what made it.
+    variant = variants.get(params.get("model_variant"), lane="colab")
+    steps = int(params.get("steps", 30))
+    guidance = float(params.get("guidance", 4.0))
+    speed = bool(params.get("speed_mode", False))
     asset_ids = []
-    for i, b64 in enumerate(images_b64):
-        cb(0.85 + 0.1 * (i / max(1, len(images_b64))), f"saving {i + 1}/{len(images_b64)}")
-        raw = decode_remote_image(b64, max_side=max(w, h), max_pixels=w * h)
-        gen_w, gen_h = raw.size
-        post_start = 0.85 + 0.15 * (i / max(1, len(images_b64)))
-        post_end = 0.85 + 0.15 * ((i + 1) / max(1, len(images_b64)))
+    for i in range(batch):
+        item_start, denoise_end, item_end = image_progress_window(params, i, batch)
+        cb(item_start, f"image {i + 1}/{batch}")
+        seed, prompt, negative = item_seed_prompts(params, i)
+        if params.get("background") == "transparent":
+            prompt = _prompt_for_remote(prompt, params)
         warnings: list[str] = []
-        img, post = apply_image_post(raw, params, cb, start=post_start, end=post_end,
-                                     warnings=warnings,
-                                     seed=seeds[i] if i < len(seeds) else seeds[0])
+        try:
+            raw = pipelines.generate_image(
+                variant.name, prompt=prompt, negative=negative, seed=seed, steps=steps,
+                guidance=guidance, width=w, height=h, speed=speed, warnings=warnings,
+                report=load_reporter(job_id, "image_colab"),
+                cb=lambda f, m, preview=None, _s=item_start, _e=denoise_end: cb(
+                    _s + (_e - _s) * f, m, preview=preview))
+        except SkipItem:
+            continue
+        gen_w, gen_h = raw.size
+        img, post = apply_image_post(raw, params, cb, start=denoise_end, end=item_end,
+                                     warnings=warnings, seed=seed)
         meta = image_meta(params, img, width=gen_w, height=gen_h, post=post, warnings=warnings,
-                          prompt=prompts[i] if i < len(prompts) else prompts[0],
-                          seed=seeds[i] if i < len(seeds) else seeds[0],
-                          negative_prompt=negatives[i] if i < len(negatives) else negatives[0],
+                          prompt=prompt, seed=seed, negative_prompt=negative,
                           aspect=params.get("aspect", ""),
-                          model=variants.repo_of(remote_variant), loras=[],
-                          remote=True)
+                          model=variants.repo_of(variant), loras=[], remote=True)
         asset_ids.append(persist_image(img, job_id=job_id, generator="colab_a100", meta=meta,
                                        tag="a100", params=params))
     return {"asset_ids": asset_ids}
 
 
-# ---- Remote GPU image editing (Qwen-Image-Edit, 1-3 input images) -----------
+# ---- the large edit model (Qwen-Image-Edit, 1-3 input images) -----------------------
 _FACE_IDENTITY_MIN = SAME_PERSON_MIN
 _TRANSPARENT_INVARIANT = TRANSPARENT_BG_INVARIANT
-
-
-def _png_b64(img: Image.Image) -> str:
-    import base64
-    import io
-
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return base64.b64encode(buf.getvalue()).decode()
-
-
-def _release_remote(job_id: int) -> None:
-    from ..queue import release_device
-
-    release_device(job_id)
 
 
 def _prompt_for_remote(prompt: str, params: dict) -> str:
@@ -926,10 +896,17 @@ def _save_mask(mask: Image.Image) -> str:
     return str(save_image(mask.convert("L"), "mask").path)
 
 
-def _remote_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
-    import base64
+def _open_rgb(path: str) -> Image.Image:
+    from PIL import ImageOps
 
-    from ..remote_gpu_client import decode_remote_image, run_remote
+    with Image.open(path) as opened:
+        opened.load()
+        return ImageOps.exif_transpose(opened).convert("RGB")
+
+
+def _remote_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
+    from ..generators import pipelines
+    from ..queue import load_reporter
 
     if str(params.get("input_fidelity") or "standard") == "high":
         return _remote_inpaint_handler(job_id, params, cb, from_edit=True)
@@ -937,29 +914,23 @@ def _remote_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
     paths = params.get("image_paths") or ([params["image_path"]] if params.get("image_path") else [])
     if not paths:
         raise RuntimeError("Image Edit requires at least one input image.")
-    images_b64 = []
-    for p in paths:
-        with open(p, "rb") as f:
-            images_b64.append(base64.b64encode(f.read()).decode())
+    sources = [_open_rgb(p) for p in paths[:3]]
     seed, written, negative = item_seed_prompts(params, 0)
     plan = list(params.get("reference_plan") or [])
     prompt = _prompt_for_remote(written, params)
     model_prompt = _prompt_for_remote(
         _model_prompt(params, written, plan, family_key(settings.qwen_edit_model)), params)
-    cb(0.05, "Remote GPU editing …")
-    resp = run_remote("/edit", {
-        "prompt": model_prompt, "negative_prompt": negative,
-        "steps": int(params.get("steps", 30)), "guidance": float(params.get("guidance", 4.0)),
-        "seed": seed, "images_b64": images_b64,
-        "speed": bool(params.get("speed_mode", False)),
-    }, progress_cb=lambda f, m, preview=None: cb(0.05 + 0.85 * f, m, preview=preview),
-        job_id=job_id)
-    _release_remote(job_id)
-    raw = decode_remote_image(resp["image_b64"])
-    gen_w, gen_h = raw.size
+    cb(0.05, "editing …")
     warnings = _reference_warnings(params)
+    raw = pipelines.edit_image(
+        sources, prompt=model_prompt, negative=negative, seed=seed,
+        steps=int(params.get("steps", 30)), guidance=float(params.get("guidance", 4.0)),
+        speed=bool(params.get("speed_mode", False)), warnings=warnings,
+        report=load_reporter(job_id, "image_edit"),
+        cb=lambda f, m, preview=None: cb(0.05 + 0.85 * f, m, preview=preview))
+    gen_w, gen_h = raw.size
     img, post = apply_image_post(raw, params, cb, start=0.9, end=1.0, warnings=warnings,
-                                 seed=seed)
+                                 seed=seed, identity_images=identity_images(plan, sources))
     identity = _identity_check(img, params, plan, paths, warnings)
     meta = image_meta(params, img, prompt=prompt, seed=seed, inputs=len(paths),
                       negative_prompt=negative,
@@ -975,9 +946,10 @@ def _remote_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
 
 def _remote_inpaint_handler(job_id: int, params: dict, cb: ProgressCb,
                             *, from_edit: bool = False) -> dict:
+    from ..generators import pipelines
     from ..generators.base import dims_for_ratio
     from ..inpaint import plan_inpaint
-    from ..remote_gpu_client import decode_remote_image, run_remote
+    from ..queue import load_reporter
 
     source_path = params.get("image_path") or (params.get("image_paths") or [None])[0]
     if not source_path:
@@ -1017,24 +989,19 @@ def _remote_inpaint_handler(job_id: int, params: dict, cb: ProgressCb,
                 f"{len(extra)} extra reference(s) were not sent.")
 
     def _once(current_seed: int, strength: float) -> Image.Image:
-        cb(0.08, "Remote GPU inpainting …")
+        cb(0.08, "inpainting …")
         work = plan.input_image.resize((work_w, work_h), Image.Resampling.LANCZOS)
         work_mask = plan.input_mask.resize((work_w, work_h), Image.Resampling.NEAREST)
-        resp = run_remote("/inpaint", {
-            "prompt": prompt, "negative_prompt": negative,
-            "steps": int(params.get("steps", 30)),
-            "guidance": float(params.get("guidance", 4.0)),
-            "seed": current_seed, "image_b64": _png_b64(work), "mask_b64": _png_b64(work_mask),
-            "strength": float(strength),
-            # plan_inpaint already owns the padded crop and lossless source overlay.
-            # Diffusers resizes its image but not the mask before its own overlay,
-            # so asking it to crop again can fail after rendering with a size mismatch.
-            "padding_mask_crop": None,
-            "speed": bool(params.get("speed_mode", False)),
-        }, progress_cb=lambda f, m, preview=None: cb(0.08 + 0.72 * f, m, preview=preview),
-            job_id=job_id)
-        generated = decode_remote_image(resp["image_b64"], max_side=max(work_w, work_h),
-                                        max_pixels=work_w * work_h)
+        # plan_inpaint owns the padded crop and the lossless source overlay, so
+        # the pipeline is never asked to crop (`padding_mask_crop`): Diffusers
+        # resizes its image but not the mask before its own overlay, which can
+        # fail after rendering with a size mismatch.
+        generated = pipelines.inpaint_image(
+            work, work_mask, prompt=prompt, negative=negative, seed=current_seed,
+            steps=int(params.get("steps", 30)), guidance=float(params.get("guidance", 4.0)),
+            strength=float(strength), speed=bool(params.get("speed_mode", False)),
+            warnings=warnings, report=load_reporter(job_id, "inpaint_remote"),
+            cb=lambda f, m, preview=None: cb(0.08 + 0.72 * f, m, preview=preview))
         return plan.composite(generated, blur=int(params.get("mask_blur", 4)))
 
     strength = float(params.get("strength", 0.75))
@@ -1062,7 +1029,6 @@ def _remote_inpaint_handler(job_id: int, params: dict, cb: ProgressCb,
             if score < float(gate):
                 warnings.append(
                     f"face similarity {score:.2f} is below the {float(gate):.2f} lock")
-    _release_remote(job_id)
 
     gen_w, gen_h = img.size
     img, post = apply_image_post(img, params, cb, start=0.88, end=1.0, warnings=warnings)

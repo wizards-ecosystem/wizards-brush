@@ -33,6 +33,7 @@ from .routers import (
     collections,
     evaluations,
     grid,
+    host,
     job_api,
     jobs,
     library,
@@ -137,6 +138,10 @@ def _warm_and_sweep() -> None:
 async def lifespan(app: FastAPI):
     import threading
 
+    from .remote.host import startup_problem
+
+    if problem := startup_problem():
+        raise RuntimeError(problem)
     setup_hf_env()
     # NOTIFY_IDLE_SECONDS lives in settings; the watcher is built at import time
     # with a module default. Without this the setting is documented and inert.
@@ -173,13 +178,13 @@ async def lifespan(app: FastAPI):
     if abandoned_remote:
         import asyncio
 
-        from .remote_gpu_client import cancel_remote_identity
+        from .remote.client import abandon
 
         reclaimed = await asyncio.gather(*(
-            asyncio.to_thread(cancel_remote_identity, token, client_id)
-            for _job_id, token, client_id in abandoned_remote
+            asyncio.to_thread(abandon, client_id)
+            for _job_id, _token, client_id in abandoned_remote if client_id
         ))
-        logger.info("reclaimed %d/%d interrupted Remote GPU job(s)",
+        logger.info("canceled %d/%d interrupted remote session job(s)",
                     sum(bool(done) for done in reclaimed), len(abandoned_remote))
     start_all()
     # After the lanes exist: anything still queued never started, so it survives
@@ -205,6 +210,12 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001 — a set that cannot recover must not stop startup
         logger.warning("variant set reconciliation skipped: %s", e)
     threading.Thread(target=_warm_and_sweep, daemon=True).start()
+    host_sweeper = threading.Event()
+    if settings.session_host:
+        from .remote import host as session_host
+
+        threading.Thread(target=session_host.run_sweeper, args=(host_sweeper,),
+                         daemon=True).start()
     # Rented hardware bills whether or not this process is alive, so say plainly
     # what the last run left behind. A previous process may have been killed in a
     # way that ran no shutdown code at all.
@@ -216,6 +227,7 @@ async def lifespan(app: FastAPI):
         try:
             yield
         finally:
+            host_sweeper.set()
             _release_remote_session()
             release_process_lock()
 
@@ -421,7 +433,7 @@ for r in (system.router, settings_router.router, remote_gpu_router.router,
           wildcards.router, loras.router, collections.router, grid.router,
           variant_sets.router, recipes.router, studio.router, resources.router,
           resource_imports.router, targets.router, reference_sets.router,
-          artifacts.router, canvas.router, sessions.router, training.router):
+          artifacts.router, canvas.router, sessions.router, training.router, host.router):
     app.include_router(r, prefix="/api", responses=error_responses(401))
 
 # Streamable HTTP MCP. The mount matches /api/mcp/ and below. The exact route

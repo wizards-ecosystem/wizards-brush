@@ -16,6 +16,7 @@ session kept, because the pod may still be billing.
 """
 from __future__ import annotations
 
+import asyncio
 import time
 
 from fastapi import APIRouter, HTTPException
@@ -25,6 +26,7 @@ from .. import provisioners
 from ..config import settings
 from ..problems import RequestError
 from ..provisioners import ProvisionerError, Session
+from ..provisioners import store as session_store
 from ..remote_gpu_client import remote_gpu_status
 from .common import error_responses
 
@@ -57,6 +59,18 @@ class SessionRead(BaseModel):
     # latest question went unanswered. 0 means never observed by this process.
     observed_at: float = 0.0
     observe_error: str = ""
+    # The provider's running rate in its own unit: USD for Runpod, compute units
+    # for Colab, read from the provider and never assumed.
+    rate_per_hour: float | None = None
+    rate_unit: str = ""
+    balance: float | None = None
+    # "up" or "down" for a provisioner that reaches the host through a forward of
+    # its own; down means Start reconnects. "" when it has none.
+    connection: str = ""
+    # Seconds until the app stops an idle session it started; None when it will not.
+    idle_stop_in_s: float | None = None
+    # Why the app last stopped a session on its own, until the next start.
+    notice: str = ""
 
 
 class ForgetBody(BaseModel):
@@ -75,7 +89,7 @@ async def _read(session: Session | None) -> SessionRead:
         running=session is not None,
     )
     if session is None:
-        return base
+        return base.model_copy(update={"notice": session_store.last_stop()})
     # The worker is a separate question from the pod. Asking it here keeps the
     # UI honest about the gap between "hardware exists" and "it can take work".
     worker = await remote_gpu_status()
@@ -84,6 +98,7 @@ async def _read(session: Session | None) -> SessionRead:
     if state == provisioners.READY and not connected:
         state = provisioners.STARTING
     now = time.time()
+    extra = session.extra
     return base.model_copy(update={
         "state": state,
         "detail": session.detail if connected or state != provisioners.READY else "",
@@ -99,7 +114,17 @@ async def _read(session: Session | None) -> SessionRead:
         "stop_attempts": session.stop_attempts,
         "observed_at": session.observed_at,
         "observe_error": session.observe_error,
+        "rate_per_hour": (session.hourly_usd if session.hourly_usd is not None
+                          else _number(extra.get("rate_per_hour"))),
+        "rate_unit": "USD" if session.hourly_usd is not None else str(extra.get("rate_unit") or ""),
+        "balance": _number(extra.get("balance")),
+        "connection": str(extra.get("connection") or ""),
+        "idle_stop_in_s": _number(extra.get("idle_stop_in_s")),
     })
+
+
+def _number(value: object) -> float | None:
+    return float(value) if isinstance(value, int | float) else None
 
 
 @router.get("/session", response_model=SessionRead,
@@ -108,7 +133,7 @@ async def get_session() -> SessionRead:
     """What is running right now, and what it has cost so far."""
     provisioner = provisioners.get_provisioner()
     try:
-        session = provisioner.status()
+        session = await asyncio.to_thread(provisioner.status)
     except ProvisionerError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return await _read(session)
@@ -120,7 +145,7 @@ async def start_session() -> SessionRead:
     """Rent hardware. **Billable**, and only ever from an explicit user action."""
     provisioner = provisioners.get_provisioner()
     try:
-        session = provisioner.start()
+        session = await asyncio.to_thread(provisioner.start)
     except ProvisionerError as exc:
         # 409 for a session that already exists or whose stop is unresolved:
         # a state problem the user can fix, not a failure of the request.
@@ -149,15 +174,16 @@ async def stop_session() -> SessionRead:
     """
     provisioner = provisioners.get_provisioner()
     try:
-        provisioner.stop()
+        await asyncio.to_thread(provisioner.stop)
     except ProvisionerError as exc:
         # Keep the Remote GPU URL as well: the worker may still be answering.
-        view = await _read(provisioner.status())
+        view = await _read(await asyncio.to_thread(provisioner.status))
         raise RequestError(
             502, str(exc), code=exc.code if exc.code.startswith("stop_") else "stop_failed",
             retryable=True, state=view.model_dump(),
-            suggestions=["Retry Stop; it asks Runpod whether the pod still exists first.",
-                         "Check the pod in the Runpod console."],
+            suggestions=["Retry Stop; it asks the provider whether the session still exists "
+                         "first.",
+                         "Check the session in the provider's console or CLI."],
         ) from exc
     _drop_remote_url()
     return await _read(None)

@@ -1,20 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import type {
-  ImportInspection,
-  ImportTask,
-  RemotePrepare,
-  ResourceLicense,
-  ResourceView,
-} from "../api/types";
-import { Icon } from "../components/icons";
+import type { ImportInspection, ImportTask, ResourceLicense, ResourceView } from "../api/types";
 import { Button, EmptyState, PageHeader, Spinner, fmtBytes } from "../components/ui";
 import { type UploadProgress, uploadResource } from "../lib/resourceUpload";
 import { useStore } from "../store/useStore";
 
 const ACTIVE_IMPORTS = new Set(["queued", "running", "canceling"]);
 const IMPORT_POLL_MS = 2000;
-const PREPARE_POLL_MS = 1500;
 
 function licenseUnknown(license: ResourceLicense | undefined): boolean {
   return !license || !license.id || license.id === "unknown";
@@ -386,79 +378,9 @@ function ImportTasks({ tasks, onChange }: { tasks: ImportTask[]; onChange: () =>
   );
 }
 
-// ---- prepare an adapter on the Remote GPU ---------------------------------------------------
-
-function PrepareRemote({ resource }: { resource: ResourceView }) {
-  const toast = useStore((s) => s.toast);
-  const [task, setTask] = useState<RemotePrepare | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    api
-      .prepareStatus(resource.id)
-      .then((t) => alive && setTask(t))
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [resource.id]);
-
-  const running = task?.state === "running";
-  useEffect(() => {
-    if (!running) return;
-    let alive = true;
-    const timer = window.setInterval(() => {
-      api
-        .prepareStatus(resource.id)
-        .then((t) => alive && setTask(t))
-        .catch(() => {});
-    }, PREPARE_POLL_MS);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [running, resource.id]);
-
-  const start = () =>
-    api
-      .prepareRemote(resource.id)
-      .then(setTask)
-      .catch((e) => toast(`Could not prepare: ${e}`, "error"));
-  const cancel = () =>
-    api
-      .cancelPrepare(resource.id)
-      .then(() => api.prepareStatus(resource.id).then(setTask))
-      .catch((e) => toast(`Could not cancel: ${e}`, "error"));
-
-  if (running) {
-    const pct = task.size ? Math.floor((100 * task.sent) / task.size) : 0;
-    return (
-      <span className="flex items-center gap-2 text-[11px] text-muted" data-testid="prepare-remote">
-        <Spinner className="size-3" /> Sending to Remote GPU {pct}%
-        <Button size="sm" onClick={() => void cancel()}>
-          Cancel
-        </Button>
-      </span>
-    );
-  }
-  const done = task?.state === "verified" || task?.state === "present";
-  return (
-    <span className="flex items-center gap-2 text-[11px]" data-testid="prepare-remote">
-      {done && <span className="text-accent">On Remote GPU</span>}
-      {task?.state === "failed" && <span className="text-danger">{task.error || "failed"}</span>}
-      {task?.state === "canceled" && <span className="text-muted">canceled</span>}
-      {!done && (
-        <Button size="sm" icon="cloud" onClick={() => void start()}>
-          Prepare on Remote GPU
-        </Button>
-      )}
-    </span>
-  );
-}
-
 // ---- inventory ------------------------------------------------------------------------------
 
-function Inventory({ resources, remoteReady }: { resources: ResourceView[]; remoteReady: boolean }) {
+function Inventory({ resources }: { resources: ResourceView[] }) {
   if (resources.length === 0) {
     return (
       <EmptyState
@@ -511,9 +433,6 @@ function Inventory({ resources, remoteReady }: { resources: ResourceView[]; remo
             </div>
           )}
           {resource.error && <div className="text-[11px] text-danger">{resource.error}</div>}
-          {resource.kind === "adapter" &&
-            remoteReady &&
-            resource.installs.some((i) => i.target === "local") && <PrepareRemote resource={resource} />}
         </div>
       ))}
     </div>
@@ -524,7 +443,6 @@ function Inventory({ resources, remoteReady }: { resources: ResourceView[]; remo
 
 export function Resources() {
   const toast = useStore((s) => s.toast);
-  const remote = useStore((s) => s.system?.remote_gpu);
   const refreshControls = useStore((s) => s.refreshControls);
   const [resources, setResources] = useState<ResourceView[] | null>(null);
   const [tasks, setTasks] = useState<ImportTask[]>([]);
@@ -598,7 +516,6 @@ export function Resources() {
     () => (resources ?? []).filter((r) => kindFilter === "all" || r.kind === kindFilter),
     [resources, kindFilter],
   );
-  const remoteReady = Boolean(remote?.connected && remote.features?.includes("resources"));
   const recentTasks = tasks
     .filter((t) => t.state !== "done")
     .concat(tasks.filter((t) => t.state === "done").slice(0, 5));
@@ -670,12 +587,6 @@ export function Resources() {
             <option value="adapter">Adapters</option>
           </select>
         </div>
-        {!remoteReady && (
-          <p className="flex items-center gap-1.5 text-[11px] text-muted">
-            <Icon name="info" size={12} />
-            Adapters can be prepared on a Remote GPU once a worker that accepts resources is connected.
-          </p>
-        )}
         {loadError ? (
           <div className="border-l-2 border-danger pl-2 text-xs text-danger">{loadError}</div>
         ) : resources === null ? (
@@ -683,7 +594,7 @@ export function Resources() {
             <Spinner /> Loading the library…
           </div>
         ) : (
-          <Inventory resources={shown} remoteReady={remoteReady} />
+          <Inventory resources={shown} />
         )}
       </section>
     </div>

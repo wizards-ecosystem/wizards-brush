@@ -461,17 +461,19 @@ def test_the_api_guide_covers_every_kind():
 
 
 # ---- the Remote GPU's live state ------------------------------------------------------------
-def test_remote_kinds_are_unavailable_while_the_remote_gpu_is_offline(
+def test_without_a_session_remote_default_kinds_run_here_only_when_asked(
         client, enqueued, remote_gpu_offline, source):
     kinds = {k["kind"]: k for k in client.get("/api/jobs/kinds").json()}
-    edit = kinds["image_edit"]
-    assert edit["lane"] == "remote" and edit["available"] is False
-    assert "not connected" in edit["unavailable_reason"]
-    assert "Name or service not known" in edit["unavailable_reason"]
-    assert kinds["upscale"]["available"] is True, "local kinds are unaffected"
+    assert kinds["image_edit"]["available"] is True, "any device can run it"
+    assert kinds["upscale"]["available"] is True
 
     r = _job(client, kind="image_edit", params={"prompt": "p"}, inputs={"images": [source.id]})
-    assert r.status_code == 503 and "not connected" in r.json()["detail"]
+    assert r.status_code == 503, r.text
+    assert r.json()["code"] == "remote_offline" and r.json()["field"] == "kind"
+    assert "No remote session is connected" in r.json()["detail"]
+    sent = _job(client, kind="upscale", params={"device": "remote"},
+                inputs={"images": [source.id]})
+    assert sent.status_code == 503 and sent.json()["field"] == "params.device"
     bad = _job(client, kind="image_edit", params={"promt": "p"}, inputs={"images": [source.id]})
     assert bad.status_code == 400, "the request is judged before the server's state"
     dry = _job(client, kind="image_edit", params={"prompt": "p"},
@@ -479,6 +481,10 @@ def test_remote_kinds_are_unavailable_while_the_remote_gpu_is_offline(
     assert dry.status_code == 200, dry.text
     assert dry.json()["dry_run"] is True and dry.json()["would_queue"] == 1
     assert enqueued == []
+    here = _job(client, kind="image_edit", params={"prompt": "p", "device": "local"},
+                inputs={"images": [source.id]})
+    assert here.status_code == 200, here.text
+    assert db.get_job(here.json()["job_id"]).params["device"] == "local"
 
 
 def test_remote_status_is_rechecked_only_when_stale(monkeypatch):

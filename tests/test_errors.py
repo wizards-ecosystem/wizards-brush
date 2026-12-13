@@ -100,10 +100,13 @@ def test_oom_clears_the_gpu_but_a_config_error_does_not():
     assert clears_gpu(RuntimeError("nothing recognisable")) is False
 
 
-def test_remote_oom_never_evicts_the_local_resident_model():
-    error = RuntimeError("CUDA out of memory")
+def test_a_session_host_oom_never_evicts_the_local_resident_model():
+    from backend.app.remote.client import HostJobError
+
+    error = HostJobError("Session host job failed: CUDA out of memory")
     assert clears_gpu(error, "t2v") is False
-    assert "remote accelerator" in tip_for(error, "t2v").lower()
+    assert "session host" in tip_for(error, "t2v").lower()
+    assert clears_gpu(RuntimeError("CUDA out of memory"), "t2v") is True
 
 
 def test_first_matching_rule_wins():

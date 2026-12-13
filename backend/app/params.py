@@ -34,6 +34,7 @@ ALWAYS_UNUSED: frozenset[str] = frozenset({
     "model_variant",                # resolved into model_key at submit time
     "seed_mode",                    # applied by item_seed_prompt per batch item
     "auto_negative",                # applied by resolve_negative
+    "device",                       # the queue lane, read by the queue
 })
 
 

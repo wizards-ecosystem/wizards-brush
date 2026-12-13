@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import typing
 import uuid
+from collections.abc import Collection
 
 import pytest
 from PIL import Image
 from sqlmodel import select
 
-from backend.app import db, intents, references, sessions
+from backend.app import db, intents, operations, references, sessions
 from backend.app.config import settings
 from backend.app.intents import Context
 from backend.app.models import Turn
@@ -36,11 +37,19 @@ CHARACTER = {"reference_set": 7, "revision": 2}
 OUTFIT = {"reference_set": 9, "revision": 1}
 
 
+REMOTE_DEFAULT = frozenset(kind for kind in CONTROLS
+                           if operations.executor(kind).backend == "remote")
+
+
 def _context(down: dict[str, str] | None = None, *, target_prompt: str | None = None,
-             ancestor: str | None = None) -> Context:
+             ancestor: str | None = None,
+             hosted: Collection[str] = REMOTE_DEFAULT) -> Context:
+    """`down` says why a kind cannot run on this machine; `hosted` is what the
+    session host runs (by default the kinds that default to it)."""
     return Context(unavailable=lambda kind: (down or {}).get(kind),
                    controls=lambda kind: CONTROLS[kind],
-                   target_prompt=lambda asset: target_prompt, ancestor_prompt=ancestor)
+                   target_prompt=lambda asset: target_prompt, ancestor_prompt=ancestor,
+                   host_runs=lambda kind: kind in hosted)
 
 
 def _compile(intent: dict, state: dict | None = None, *, change: dict | None = None,
@@ -240,30 +249,89 @@ def test_auto_backend_falls_back_to_the_remote_gpu_and_says_why():
     compiled = _compile({"operation": "generate"}, text="a fox",
                         context=_context({"image_local": "no CUDA device"}))
     assert compiled.backend == "remote" and compiled.jobs[0]["kind"] == "image_colab"
+    assert "device" not in compiled.jobs[0]["params"]
     assert compiled.backend_reason == (
         "No backend was asked for, and the local GPU cannot run this (no CUDA device), so the "
         "Remote GPU runs image_colab.")
     error = _refused({"operation": "generate"}, text="a fox", context=_context(
-        {"image_local": "no CUDA device", "image_colab": "The Remote GPU is not connected"}))
+        {"image_local": "no CUDA device", "image_colab": "no CUDA device"}, hosted=()))
     assert (error.status_code, error.code, error.field) == (503, "unavailable",
                                                             "intent.operation")
-    assert "no CUDA device" in error.detail and "not connected" in error.detail
+    assert "no CUDA device" in error.detail and "no connected session host" in error.detail
+
+
+def test_auto_backend_runs_a_kind_on_its_other_device_when_its_own_is_unavailable():
+    here = _compile({"operation": "edit", "target": 40}, text="red jacket",
+                    context=_context({"image_edit_local": "no edit model"}, hosted=()))
+    assert here.jobs[0]["kind"] == "image_edit" and here.backend == "local"
+    assert here.jobs[0]["params"]["device"] == "local"
+    assert "device_local" in _codes(here)
+    there = _compile({"operation": "upscale", "target": 40},
+                     context=_context({"upscale": "no CUDA device"}, hosted=("upscale",)))
+    assert there.jobs[0]["params"] == {"device": "remote"} and there.backend == "remote"
 
 
 def test_an_asked_backend_is_used_or_refused_never_swapped():
     compiled = _compile({"operation": "edit", "target": 40},
                         {"settings": {"backend": "remote"}}, text="red jacket")
     assert compiled.jobs[0]["kind"] == "image_edit"
+    assert "device" not in compiled.jobs[0]["params"]
     assert compiled.backend_reason == "state.settings.backend asks for the Remote GPU."
     offline = _refused({"operation": "edit", "target": 40}, {"settings": {"backend": "remote"}},
-                       text="x", context=_context({"image_edit": "not connected"}))
+                       text="x", context=_context(hosted=()))
     assert (offline.status_code, offline.code, offline.field) == (
         503, "remote_offline", "state.settings.backend")
-    nowhere = _refused({"operation": "upscale", "target": 40},
-                       {"settings": {"backend": "remote"}})
-    assert (nowhere.code, nowhere.field) == ("no_executor", "state.settings.backend")
+    assert "no connected session host runs it" in offline.detail
     wrong = _refused({"operation": "generate"}, {"settings": {"backend": "cloud"}}, text="x")
     assert (wrong.code, wrong.field) == ("invalid_option", "state.settings.backend")
+
+
+def test_local_for_an_operation_only_the_remote_gpu_has_runs_that_kind_here():
+    remote_only = next(row for row in operations.EXECUTORS
+                       if row.backend == "remote" and row.category == "video"
+                       and intents.executor(row.operation, "local") is None)
+    assert intents.executor(remote_only.operation, "remote") is remote_only
+    build = intents._Build(Intent.model_validate({"operation": "generate"}),
+                           State.model_validate({"settings": {"backend": "local"}}),
+                           StateChange(), _context(), "a fox")
+    row, backend, reason = build.backend(remote_only.operation, {})
+    assert (row.kind, backend) == (remote_only.kind, "local")
+    assert reason == (f"state.settings.backend asks for the local GPU; {remote_only.kind} "
+                      "runs there with device local.")
+    assert build.decisions[-1] == {
+        "code": "device_local",
+        "message": f"The local GPU has no executor of its own for generate, so "
+                   f"{remote_only.kind} runs on this machine with device local."}
+    image = _compile({"operation": "generate", "count": 2},
+                     {"references": {"identity": CHARACTER}, "settings": {"backend": "local"}},
+                     text="x", context=_context({"image_edit_local": "no edit model"}))
+    assert {j["kind"] for j in image.jobs} == {"image_edit"}
+    assert all(j["params"]["device"] == "local" for j in image.jobs)
+    refused = _refused({"operation": "generate"}, {"settings": {"backend": "local"}}, text="x",
+                       context=_context({"image_local": "no CUDA", "image_colab": "no CUDA"}))
+    assert (refused.status_code, refused.code) == (503, "unavailable")
+
+
+def test_remote_without_a_remote_executor_uses_the_session_host():
+    hosting = _context(hosted=("upscale", "image_edit_local"))
+    compiled = _compile({"operation": "upscale", "target": 40},
+                        {"settings": {"backend": "remote"}}, context=hosting)
+    assert compiled.backend == "remote"
+    assert compiled.jobs == [{"kind": "upscale", "inputs": {"images": [40]},
+                              "params": {"device": "remote"}}]
+    assert compiled.decisions[-1] == {
+        "code": "device_remote",
+        "message": "The Remote GPU has no executor of its own for upscale, so upscale runs on the "
+                   "connected session host with device remote."}
+    edited = _compile({"operation": "edit", "target": 40}, {"settings": {"backend": "remote"}},
+                      text="red jacket", context=hosting)
+    assert edited.jobs[0]["kind"] == "image_edit_local"
+    assert edited.jobs[0]["params"]["device"] == "remote"
+    moved = next(d for d in edited.decisions if d["code"] == "device_remote")
+    assert moved["message"].startswith(
+        "image_edit cannot run on the Remote GPU now (no connected session host runs it)")
+    local = _compile({"operation": "upscale", "target": 40}, context=hosting)
+    assert "device" not in local.jobs[0]["params"] and "device_remote" not in _codes(local)
 
 
 def test_a_kind_without_batch_makes_one_job_per_image():

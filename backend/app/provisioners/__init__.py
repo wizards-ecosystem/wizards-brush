@@ -43,11 +43,15 @@ def _build(name: str) -> Provisioner:
         from .runpod import RunpodProvisioner
 
         return RunpodProvisioner(_STORE)
+    if name == "colab":
+        from .colab import ColabProvisioner
+
+        return ColabProvisioner(_STORE)
     return ManualProvisioner()
 
 
 def available() -> tuple[str, ...]:
-    return ("manual", "runpod")
+    return ("manual", "runpod", "colab")
 
 
 def get_provisioner() -> Provisioner:

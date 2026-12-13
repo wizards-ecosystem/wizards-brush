@@ -1,6 +1,9 @@
 export interface ShowIf {
   field: string;
   equals: any | any[]; // array = "any of these values"
+  /** Replaces `equals` when another field's value has an entry: the LoRA
+   *  picker's variants on the device the job runs on. */
+  equals_by?: { field: string; values: Record<string, any | any[]> };
 }
 
 export interface Control {
@@ -101,7 +104,7 @@ export interface GeneratorSpec {
   device?: string;
   needs_image: boolean;
   needs_mask?: boolean;
-  needs_remote: boolean;
+  default_device: "local" | "remote";
   /** A live, actionable reason this process cannot currently start. Omitted
    * while capability is usable or still being detected. */
   unavailable_reason?: string;
@@ -978,6 +981,16 @@ export interface RemoteSession {
   /** Unix seconds of the provider's last answer; 0 = never observed by this process. */
   observed_at?: number;
   observe_error?: string;
+  /** The provider's rate in its own unit: USD for Runpod, compute units for Colab. */
+  rate_per_hour?: number | null;
+  rate_unit?: string;
+  balance?: number | null;
+  /** "up" or "down" when the app reaches the host through its own forward; "" otherwise. */
+  connection?: string;
+  /** Seconds until the app stops an idle session it started; null when it will not. */
+  idle_stop_in_s?: number | null;
+  /** Why the app last stopped a session on its own. */
+  notice?: string;
 }
 
 // ---- studio presets, plans, resources and targets ------------------------------------------
@@ -1548,15 +1561,6 @@ export interface ImportTask {
   created_at: string;
   updated_at: string;
   finished_at: string | null;
-}
-
-/** Copying an adapter to the Remote GPU worker, by content. */
-export interface RemotePrepare {
-  resource_id: string;
-  state: "running" | "verified" | "present" | "failed" | "canceled" | string;
-  sent: number;
-  size: number;
-  error: string;
 }
 
 export interface RoutingPolicy {

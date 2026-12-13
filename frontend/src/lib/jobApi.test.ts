@@ -40,7 +40,7 @@ describe("jobRequestFor", () => {
     output: "image",
     needs_image: true,
     needs_mask: true,
-    needs_remote: false,
+    default_device: "local",
     controls: [
       { name: "prompt", label: "Prompt", type: "textarea", default: "" },
       { name: "guidance", label: "Guidance", type: "slider", default: 1 },
@@ -77,7 +77,7 @@ describe("mcpCallText", () => {
     output: "image",
     needs_image: true,
     needs_mask: true,
-    needs_remote: false,
+    default_device: "local",
     controls: [
       { name: "prompt", label: "Prompt", type: "textarea", default: "" },
       { name: "guidance", label: "Guidance", type: "slider", default: 1 },
@@ -117,7 +117,7 @@ describe("form submission", () => {
     subtitle: "",
     output: "video",
     needs_image: true,
-    needs_remote: true,
+    default_device: "remote",
     controls: [
       { name: "prompt", label: "Prompt", type: "textarea", default: "" },
       { name: "num_frames", label: "Frames", type: "slider", default: 49 },

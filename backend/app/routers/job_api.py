@@ -167,7 +167,7 @@ class JobCreate(BaseModel):
     target: Literal["local", "remote", "auto"] | None = Field(
         default=None, description="Where to run: local, remote or auto (default).")
     allow_remote: bool | None = Field(
-        default=None, description="Let auto routing use a connected remote worker. Never rents "
+        default=None, description="Let auto routing use a connected session host. Never rents "
                                   "hardware.")
     seed: int | None = Field(default=None, ge=0, le=2**32 - 1,
                              description="Omit for a random seed, chosen once on preparation.")
@@ -271,10 +271,10 @@ async def remote_state() -> dict[str, Any]:
 
 
 def remote_blocker(state: dict[str, Any] | None) -> str | None:
-    """Why remote-lane work cannot run right now, or None when it can.
+    """Why work for the remote session cannot run right now, or None when it can.
 
-    Configured is not the same as reachable: a remote kind is only available
-    while the worker actually answers, or a job would be queued only to fail.
+    Configured is not the same as reachable: work is sent only while a session
+    host actually answers, or a job would be queued only to fail.
     """
     if state is None or state.get("connected"):
         return None
@@ -282,24 +282,25 @@ def remote_blocker(state: dict[str, Any] | None) -> str | None:
     if reason == "no url set":
         return ("The Remote GPU is not set up: add its URL and secret in "
                 "Settings -> Connections.")
-    return (f"The Remote GPU is not connected ({reason}). Start its worker, then check "
-            "Settings -> Connections.")
+    return (f"The Remote GPU is not connected ({reason}). Start a session host, then check "
+            "Settings -> Connections, or run it on this machine with device local.")
 
 
 def _catalogue(remote: dict[str, Any] | None = None) -> dict[str, JobKindInfo]:
-    """Every kind with its availability. `remote` is the Remote GPU's state;
-    without it, remote kinds are judged on configuration alone."""
+    """Every kind with whether it can run on this machine. A kind whose default
+    device is the remote session can also run here with `device: "local"`, so
+    the remote session's state does not make it unavailable; submitting it
+    without a device while none is connected is a 503 that says so."""
     from ..variant_sets.operations import registry_specs
 
-    offline = remote_blocker(remote)
+    del remote
     out: dict[str, JobKindInfo] = {}
     for kind, spec in registry_specs().items():
         row = operations.find(kind)
         if row is None or not row.generates:
             continue
         inputs = inputs_for(kind, spec)
-        reason = spec.get("unavailable_reason") or (
-            offline if row.backend == "remote" else None)
+        reason = _with_device_hint(kind, spec.get("unavailable_reason"))
         out[kind] = JobKindInfo(
             kind=kind, title=str(spec.get("title") or kind),
             description=str(spec.get("subtitle") or ""), category="generator",
@@ -310,13 +311,13 @@ def _catalogue(remote: dict[str, Any] | None = None) -> dict[str, JobKindInfo]:
         )
     for kind, tool in tools.TOOLS.items():
         row = operations.executor(kind)
-        reason = tool.unavailable() or (offline if row.backend == "remote" else None)
+        reason = _with_device_hint(kind, tool.unavailable())
         out[kind] = JobKindInfo(
             kind=kind, title=tool.title, description=tool.description, category="tool",
             operation=row.operation, backend=row.backend, output=row.output, lane=row.backend,
             available=not reason, unavailable_reason=reason,
             inputs=_inputs_view(inputs_for(kind)),
-            params=controls.params_schema({str(c["name"]): c for c in tool.controls}),
+            params=controls.params_schema(_tool_controls(kind)),
         )
     if (target := out.get("inpaint_remote") or out.get("image_edit")) is not None:
         from ..generators import parsing
@@ -348,6 +349,56 @@ def _catalogue(remote: dict[str, Any] | None = None) -> dict[str, JobKindInfo]:
 
 def _controls_of(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {str(c["name"]): c for c in spec.get("controls") or []}
+
+
+def _tool_controls(kind: str) -> dict[str, dict[str, Any]]:
+    from ..generators.registry import device_controls
+
+    return {str(c["name"]): c for c in (*tools.TOOLS[kind].controls, *device_controls(kind))}
+
+
+def _with_device_hint(kind: str, reason: str | None) -> str | None:
+    """A kind that cannot run here says when the remote session can."""
+    from ..remote import client
+
+    row = operations.find(kind)
+    if reason and row is not None and row.host_runnable and client.can_run(kind):
+        return f"{reason} Send params.device = \"remote\" to run it on the session host."
+    return reason
+
+
+def split_device(kind: str, params: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """(params without `device`, the device asked for or None).
+
+    Taken out before the strict check: `device` is accepted whether or not a
+    remote session is connected, so asking for one that is not is a 503 that
+    says so rather than a 400 about an unknown setting.
+    """
+    if "device" not in params:
+        return params, None
+    rest = {k: v for k, v in params.items() if k != "device"}
+    device = params["device"]
+    if device not in ("local", "remote"):
+        raise RequestError(400, f"params.device is {device!r}; it may be local or remote",
+                           code="invalid_option", field="params.device",
+                           valid_options=["local", "remote"])
+    row = operations.find(kind)
+    if row is None:
+        raise RequestError(400, f"{kind} chooses where it runs; send no params.device",
+                           code="invalid_request", field="params.device")
+    if device == "remote" and row.host_refusal:
+        raise RequestError(400, f"{kind} cannot run on a session host: {row.host_refusal}",
+                           code="invalid_option", field="params.device",
+                           valid_options=["local"])
+    return rest, device
+
+
+def with_device(kind: str, params: dict[str, Any], device: str | None) -> dict[str, Any]:
+    """`params` recording `device` when it differs from the kind's default, so a
+    job stored without the key replays where it would have run."""
+    if device is not None and device != operations.executor(kind).backend:
+        params["device"] = device
+    return params
 
 
 def _inputs_view(inputs: Inputs, references: bool = False) -> KindInputs:
@@ -577,7 +628,7 @@ async def _create_job(body: JobCreate) -> JobSubmission | DryRunResult | Prepare
     prepared = prepare_job(body, request_id)
     if isinstance(prepared, DryRunResult):
         return prepared
-    await _require_runnable(prepared.info)
+    await _require_runnable(prepared.info, prepared.params.get("device"))
     if operations.executor(prepared.kind).fans_out:
         fanned = await images.maybe_fanout(prepared.kind, prepared.params, prepared.handler)
         if fanned:
@@ -613,6 +664,9 @@ def prepare_job(body: JobCreate, request_id: str | None = None) -> PreparedJob |
                            suggestions=["Bind a set to a role as inputs.references.<role> = "
                                         "{reference_set, revision}."])
     info = _require_known(body.kind)
+    params_in, device = split_device(body.kind, body.params)
+    body = body.model_copy(update={"params": params_in})
+    assert body.kind
     takes_references = (body.kind not in tools.TOOLS and body.kind != "refine"
                         and operations.executor(body.kind).operation == "edit")
     if body.inputs.references and not takes_references:
@@ -632,13 +686,17 @@ def prepare_job(body: JobCreate, request_id: str | None = None) -> PreparedJob |
         _resolve(body.kind, inputs_for(body.kind), body.inputs)
         source = db.get_asset(body.inputs.images[0])
         assert source is not None  # _resolve already refused a missing id
-        built = tool.build(source, clean)
+        built = with_device(body.kind, tool.build(source, clean), device)
         if body.dry_run:
             return _dry(body.kind, built, 1)
         return PreparedJob(body.kind, built, _handler(body.kind), info)
 
     if body.kind == "refine":
+        if device is not None:
+            raise RequestError(400, "refine chooses its own kind; send no params.device",
+                               code="invalid_request", field="params.device")
         return _prepare_refine(body, info, request_id)
+    on_host = (device or operations.executor(body.kind).backend) == "remote"
 
     from ..variant_sets.operations import registry_specs
 
@@ -655,7 +713,7 @@ def prepare_job(body: JobCreate, request_id: str | None = None) -> PreparedJob |
         paths, mask_path, last_path = _resolve(body.kind, inputs_for(body.kind, spec),
                                                body.inputs)
     row = operations.executor(body.kind)
-    if row.loads_local_model:
+    if row.loads_local_model and not on_host:
         images.require_local_gpu()
     raw = {**clean, **_composed(body, known), "request_id": request_id}
     if row.category == "image":
@@ -664,8 +722,9 @@ def prepare_job(body: JobCreate, request_id: str | None = None) -> PreparedJob |
         images.refuse_adjusted(clean, params)
     else:
         params = videos.build_params(body.kind, raw, paths, last_path)
-    if row.model_access:
+    if row.model_access and not on_host:
         images.require_model_access(params)
+    with_device(body.kind, params, device)
     if body.dry_run:
         return _dry(body.kind, params, _would_queue(body.kind, params))
     return PreparedJob(body.kind, params, _handler(body.kind), info)
@@ -774,26 +833,28 @@ async def _plan_job(body: JobCreate) -> PreparedPlan | JobSubmission:
     return await submission.submit_plan(body, plan, request)
 
 
-async def require_runnable(kind: str) -> None:
+async def require_runnable(kind: str, device: str | None = None) -> None:
     """503 when ``kind`` cannot run here now. A dry run judges the request
     without asking this."""
-    await _require_runnable(_require_known(kind))
+    await _require_runnable(_require_known(kind), device)
 
 
-async def _require_runnable(info: JobKindInfo) -> None:
-    """503 when the kind cannot run here now; remote kinds need a live worker."""
+async def _require_runnable(info: JobKindInfo, device: str | None = None) -> None:
+    """503 when the kind cannot run on the device the job would use: the remote
+    session must be connected and run the kind, this machine must be able to."""
+    row = operations.find(info.kind)
+    if row is not None and (device or row.backend) == "remote":
+        from ..remote import client
+
+        if why := client.blocker(info.kind, await client.status()):
+            raise RequestError(503, why, code="remote_offline",
+                               field="params.device" if device else "kind",
+                               suggestions=["Connect a remote session, or send "
+                                            "params.device = \"local\"."])
+        return
     if not info.available:
-        remote = info.lane == "remote" or "remote gpu" in (info.unavailable_reason or "").lower()
-        raise RequestError(
-            503, info.unavailable_reason or "unavailable",
-            code="remote_offline" if remote else "unavailable", field="kind",
-            suggestions=(["Start the Remote GPU worker, then retry."] if remote else []),
-        )
-    if info.lane == "remote" and (blocker := remote_blocker(await remote_state())):
-        raise RequestError(
-            503, blocker, code="remote_offline", field="kind",
-            suggestions=["Start the Remote GPU worker, then retry."],
-        )
+        raise RequestError(503, info.unavailable_reason or "unavailable", code="unavailable",
+                           field="kind")
 
 
 def _validated(kind: str, params: dict[str, Any],
@@ -869,8 +930,7 @@ def kind_contract(kind: str) -> tuple[dict[str, dict[str, Any]], Inputs]:
 
 def _contract(kind: str) -> tuple[dict[str, dict[str, Any]], Inputs] | None:
     if kind in tools.TOOLS:
-        tool = tools.TOOLS[kind]
-        return {str(c["name"]): c for c in tool.controls}, inputs_for(kind)
+        return _tool_controls(kind), inputs_for(kind)
     if kind == "refine":
         if "refine" not in _catalogue():
             return None

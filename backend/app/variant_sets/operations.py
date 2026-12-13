@@ -61,8 +61,11 @@ class Operation:
     def build(self, raw: dict[str, Any], source_paths: Sequence[str],
               mask_path: str | None) -> dict[str, Any]:
         from ..routers.images import build_params
+        from ..routers.job_api import split_device, with_device
 
-        return build_params(self.kind, raw, source_paths, mask_path)
+        rest, device = split_device(self.kind, raw)
+        return with_device(self.kind, build_params(self.kind, rest, source_paths, mask_path),
+                           device)
 
     def handler(self) -> Callable:
         handler = operations.handler(self.kind)

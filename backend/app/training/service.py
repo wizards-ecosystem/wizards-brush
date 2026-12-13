@@ -6,6 +6,10 @@ the card and how long the run should take, without touching the GPU. `start`
 freezes that plan into a run row (`create`) and queues its job; `resume` queues
 a new job for an unfinished run, which continues from what the run already
 saved; `remove` deletes a run. The HTTP routes and the MCP tool both call these.
+
+`device` is where the run trains: this machine, or the connected session host
+(`remote`), which is judged by its own card and model cache. Absent on resume,
+the run continues where its last job ran.
 """
 from __future__ import annotations
 
@@ -14,7 +18,7 @@ import json
 import re
 import secrets
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from PIL import Image
 
@@ -27,6 +31,8 @@ from . import captions, dataset, families, retention, runs
 from .families import Settings, TrainFamily
 
 _CREATING = asyncio.Lock()
+KIND = "adapter_train"
+Device = Literal["local", "remote"]
 
 
 def _family(settings: Settings) -> TrainFamily:
@@ -92,6 +98,14 @@ def _card_gb() -> float | None:
     return _device_info()[1]
 
 
+def _host_card_gb() -> float | None:
+    from ..remote import client
+
+    device = (client.last_host() or {}).get("device")
+    total = device.get("vram_total_gb") if isinstance(device, dict) else None
+    return float(total) if isinstance(total, int | float) else None
+
+
 def _cached(repo: str, revision: str | None, names: tuple[str, ...]) -> bool:
     from huggingface_hub import try_to_load_from_cache
 
@@ -110,8 +124,8 @@ def _target_cached(family: TrainFamily, repo: str, revision: str) -> bool:
 
 
 def build(set_id: int, settings: Settings, revision: int | None = None,
-          *, with_captions: bool = False,
-          caption_overrides: dict[int, str] | None = None) -> dict[str, Any]:
+          *, with_captions: bool = False, caption_overrides: dict[int, str] | None = None,
+          device: Device = "local") -> dict[str, Any]:
     family = _family(settings)
     found = profiles.character(set_id, revision)
     trigger = settings.trigger or default_trigger(found["name"])
@@ -123,14 +137,20 @@ def build(set_id: int, settings: Settings, revision: int | None = None,
     if not repo:
         problems.append(f"the {family.label} model is not configured here; set "
                         "LOCAL_IMAGE_MODEL_KLEIN to apply a trained adapter")
-    elif not _target_cached(family, repo, target_revision):
+    elif device == "local" and not _target_cached(family, repo, target_revision):
         problems.append(f"the target model {repo} is not downloaded here; generate one "
                         f"image with {family.label} first so its text encoder and VAE are "
                         "available")
-    fit = families.fit(family, settings, _card_gb())
+    if device == "remote":
+        from ..remote import client
+
+        if why := client.blocker(KIND, client.last_host()):
+            problems.append(why)
+    fit = families.fit(family, settings, _host_card_gb() if device == "remote" else _card_gb())
     if not fit["fits"]:
         problems.append(f"{settings.resolution} px at rank {settings.rank} needs about "
-                        f"{fit['peak_vram_gb']} GB of GPU memory, more than this card has")
+                        f"{fit['peak_vram_gb']} GB of GPU memory, more than "
+                        f"{'the session host' if device == 'remote' else 'this'} card has")
     view = planned.view()
     class_word = ""
     overrides = caption_overrides or {}
@@ -157,7 +177,7 @@ def build(set_id: int, settings: Settings, revision: int | None = None,
                        "cached": _base_cached(family)},
         "target_model": {"id": repo, "revision": target_revision},
         "trigger": trigger, "class_word": class_word,
-        "settings": settings.model_dump(), "dataset": view, "fit": fit,
+        "settings": settings.model_dump(), "device": device, "dataset": view, "fit": fit,
         "estimate_minutes": families.minutes(family, settings, len(planned.train)),
         "estimate": "from runs measured on a 16 GB card; an estimate, not a promise",
         "captions": ("included" if with_captions or overrides else
@@ -167,13 +187,14 @@ def build(set_id: int, settings: Settings, revision: int | None = None,
 
 
 def plan(set_id: int, settings: Settings, revision: int | None = None, *,
-         with_captions: bool = False) -> dict[str, Any]:
-    return build(set_id, settings, revision, with_captions=with_captions)
+         with_captions: bool = False, device: Device = "local") -> dict[str, Any]:
+    return build(set_id, settings, revision, with_captions=with_captions, device=device)
 
 
 def create(set_id: int, settings: Settings, revision: int | None = None, *,
            request_id: str | None = None,
-           caption_overrides: dict[int, str] | None = None) -> TrainingRun:
+           caption_overrides: dict[int, str] | None = None,
+           device: Device = "local") -> TrainingRun:
     """A new run frozen from the plan. Refuses a plan that cannot run."""
     if request_id and (existing := runs.by_request(request_id)) is not None:
         return existing
@@ -182,7 +203,8 @@ def create(set_id: int, settings: Settings, revision: int | None = None, *,
         raise RequestError(409, f"training run {busy.id} for this character is already queued "
                                 "or running", code="busy", field="reference_set",
                            state={"run_id": busy.id})
-    built = build(set_id, settings, revision, caption_overrides=caption_overrides)
+    built = build(set_id, settings, revision, caption_overrides=caption_overrides,
+                  device=device)
     if built["problems"]:
         fit = built["fit"]
         raise RequestError(400, "; ".join(built["problems"]), code="not_trainable",
@@ -220,18 +242,40 @@ def resumable(run_id: int) -> TrainingRun:
     return row
 
 
-async def _queue(run_id: int) -> None:
+async def _require_device(device: Device) -> None:
+    """503 when the run would go to a session host and none can take it."""
+    if device != "remote":
+        return
+    from ..remote import client
+
+    if why := client.blocker(KIND, await client.status()):
+        raise RequestError(503, why, code="remote_offline", field="device",
+                           suggestions=["Connect a remote session, or send device = "
+                                        "\"local\"."])
+
+
+def last_device(row: TrainingRun) -> Device:
+    """Where the run's last job ran, this machine when it had none."""
+    job = db.get_job(row.job_id) if row.job_id is not None else None
+    return "remote" if job is not None and job.params.get("device") == "remote" else "local"
+
+
+async def _queue(run_id: int, device: Device) -> None:
     from ..routers.common import submit
     from .job import run_training
 
-    submitted = await submit("adapter_train", {"run_id": run_id}, run_training)
+    params: dict[str, Any] = {"run_id": run_id}
+    if device == "remote":
+        params["device"] = "remote"
+    submitted = await submit(KIND, params, run_training)
     if "job_id" in submitted:
         await asyncio.to_thread(runs.update, run_id, job_id=submitted["job_id"])
 
 
 async def start(set_id: int, settings: Settings, revision: int | None = None, *,
                 request_id: str | None = None,
-                caption_overrides: dict[int, str] | None = None) -> dict[str, Any]:
+                caption_overrides: dict[int, str] | None = None,
+                device: Device | None = None) -> dict[str, Any]:
     """Create a run and queue its `adapter_train` job; a repeated `request_id`
     answers with the run it made."""
     from ..routers.common import normalize_request_id
@@ -239,21 +283,33 @@ async def start(set_id: int, settings: Settings, revision: int | None = None, *,
     request_id = normalize_request_id(request_id)
     if request_id and (existing := await asyncio.to_thread(runs.by_request, request_id)):
         return {**runs.view(existing), "duplicate": True}
+    where: Device = device or "local"
+    await _require_device(where)
     async with _CREATING:
         row = await asyncio.to_thread(create, set_id, settings, revision,
-                                      request_id=request_id, caption_overrides=caption_overrides)
+                                      request_id=request_id, caption_overrides=caption_overrides,
+                                      device=where)
         assert row.id is not None
-        await _queue(row.id)
+        await _queue(row.id, where)
     return {**runs.view(runs.require(row.id)), "duplicate": False}
 
 
-async def resume(run_id: int) -> dict[str, Any]:
+async def resume(run_id: int, device: Device | None = None) -> dict[str, Any]:
     async with _CREATING:
-        await asyncio.to_thread(resumable, run_id)
-        await _queue(run_id)
+        row = await asyncio.to_thread(resumable, run_id)
+        where: Device = device if device is not None else await asyncio.to_thread(
+            last_device, row)
+        await _require_device(where)
+        await _queue(run_id, where)
     return runs.view(runs.require(run_id))
 
 
 async def remove(run_id: int, *, detach: bool = False) -> dict[str, Any]:
     async with _CREATING:
-        return await asyncio.to_thread(retention.delete, run_id, detach=detach)
+        row = await asyncio.to_thread(runs.require, run_id)
+        removed = await asyncio.to_thread(retention.delete, run_id, detach=detach)
+    if row.metrics.get("state_on") == "remote":
+        from .remote import release_on_host
+
+        release_on_host(row.token)
+    return removed

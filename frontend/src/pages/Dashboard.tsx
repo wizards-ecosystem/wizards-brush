@@ -65,7 +65,8 @@ function GeneratorLedger({ specs, remoteConnected }: { specs: GeneratorSpec[]; r
   return (
     <div className="divide-y divide-edge border-y border-edge">
       {specs.map((spec) => {
-        const unavailable = !!spec.unavailable_reason || (spec.needs_remote && !remoteConnected);
+        const unavailable = !!spec.unavailable_reason;
+        const remote = spec.default_device === "remote" && remoteConnected;
         return (
           <Link
             key={spec.id}
@@ -86,10 +87,10 @@ function GeneratorLedger({ specs, remoteConnected }: { specs: GeneratorSpec[]; r
             <span className="flex items-center gap-2">
               <span
                 className={`technical text-[9px] uppercase tracking-wide ${
-                  unavailable ? "text-warn" : spec.needs_remote ? "text-accent2" : "text-ok"
+                  unavailable ? "text-warn" : remote ? "text-accent2" : "text-ok"
                 }`}
               >
-                {unavailable ? "offline" : spec.needs_remote ? "remote" : "local"}
+                {unavailable ? "offline" : remote ? "remote" : "local"}
               </span>
               <Icon
                 name="arrow-right"

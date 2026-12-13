@@ -67,7 +67,7 @@ class Plan:
 
 
 class DoesNotFit(RuntimeError):
-    pass
+    refusal = True
 
 
 def _gib(n: int) -> str:

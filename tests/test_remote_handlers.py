@@ -1,43 +1,41 @@
-"""Remote (Colab) job handlers: the base64 -> image -> asset -> meta path.
+"""The large-pipeline job handlers: pipeline -> image -> asset -> meta.
 
-This path had no coverage at all — every test that touched a handler used the
-local one. It is also the path that carries the most expensive work in the
-product, so a silent regression here costs real A100 time. run_remote is stubbed
-(its own protocol is covered in test_remote_gpu_client.py); everything downstream of
-it is exercised for real, including persistence and metadata.
+These carry the most expensive work in the product, so a silent regression here
+costs real GPU time. The pipelines module is stubbed at its run functions
+(`generate_image`, `edit_image`, `inpaint_image`, `generate_video`); everything
+downstream of them is exercised for real, including persistence and metadata.
+The pipelines themselves are covered in test_pipelines.py.
 """
 from __future__ import annotations
 
-import base64
-import io
 from itertools import pairwise
 
 import pytest
 from PIL import Image
 
 from backend.app import db
+from backend.app.generators import pipelines
 
 
-def _b64_png(w: int = 64, h: int = 48, color: str = "purple") -> str:
-    buf = io.BytesIO()
-    Image.new("RGB", (w, h), color).save(buf, format="PNG")
-    return base64.b64encode(buf.getvalue()).decode()
+def _png(w: int = 64, h: int = 48, color: str = "purple") -> Image.Image:
+    return Image.new("RGB", (w, h), color)
+
+
+def _images(monkeypatch, calls: list[dict], size=(64, 48)):
+    def fake(variant, **kw):
+        calls.append({"variant": variant, **kw})
+        kw["cb"](0.5, "half")
+        kw["cb"](1.0, "done")
+        return _png(*size)
+
+    monkeypatch.setattr(pipelines, "generate_image", fake)
 
 
 def test_colab_image_persists_every_image_with_its_own_seed_and_prompt(client, no_queue, monkeypatch):
     from backend.app.routers import images
 
-    sent = {}
-
-    def fake_run_remote(path, payload, progress_cb=None, **kw):
-        sent["path"] = path
-        sent["payload"] = payload
-        if progress_cb:
-            progress_cb(0.5, "half")
-        return {"images_b64": [_b64_png(), _b64_png(), _b64_png()]}
-
-    monkeypatch.setattr(images, "run_remote", fake_run_remote, raising=False)
-    monkeypatch.setattr("backend.app.remote_gpu_client.run_remote", fake_run_remote)
+    calls: list[dict] = []
+    _images(monkeypatch, calls)
     monkeypatch.setattr(images, "apply_image_post", lambda img, params, cb, **kw: (img, []))
 
     job = db.create_job("image_colab", {})
@@ -56,36 +54,37 @@ def test_colab_image_persists_every_image_with_its_own_seed_and_prompt(client, n
     assert all(a.meta["remote"] is True for a in assets)
     assert all(a.generator == "colab_a100" for a in assets)
     assert all((a.width, a.height) == (64, 48) for a in assets)
-    # the whole batch goes in ONE round-trip — that is the point of this handler
-    assert sent["payload"]["seeds"] == [500, 501, 502]
-    assert len(sent["payload"]["prompts"]) == 3
+    # one pipeline call per image, each with its own seed, so a batch is
+    # persisted image by image as it renders
+    assert [c["seed"] for c in calls] == [500, 501, 502]
+    assert all(c["prompt"] == "a lighthouse" and c["negative"] == "blur" for c in calls)
 
 
-def test_colab_image_accepts_the_single_image_response_shape(client, no_queue, monkeypatch):
-    """Older/edit responses return image_b64 rather than images_b64."""
+def test_a_skipped_item_is_left_out_and_the_batch_goes_on(client, no_queue, monkeypatch):
+    from backend.app.queue import SkipItem
     from backend.app.routers import images
 
-    monkeypatch.setattr("backend.app.remote_gpu_client.run_remote",
-                        lambda *a, **k: {"image_b64": _b64_png(32, 32)})
+    def fake(variant, **kw):
+        if kw["seed"] == 8:
+            raise SkipItem()
+        return _png(32, 32)
+
+    monkeypatch.setattr(pipelines, "generate_image", fake)
     monkeypatch.setattr(images, "apply_image_post", lambda img, params, cb, **kw: (img, []))
 
     job = db.create_job("image_colab", {})
     result = images._remote_image_handler(
-        job.id, {"prompt": "x", "seed": 7, "batch": 1, "steps": 30,
+        job.id, {"prompt": "x", "seed": 7, "seed_mode": "increment", "batch": 3, "steps": 30,
                  "guidance": 4.0, "width": 512, "height": 512},
         lambda *a, **k: None)
-    assert len(result["asset_ids"]) == 1
-    assert db.get_asset(result["asset_ids"][0]).meta["seed"] == 7
+    assert [db.get_asset(i).meta["seed"] for i in result["asset_ids"]] == [7, 9]
 
 
 def test_colab_image_reports_progress_across_the_whole_job(client, no_queue, monkeypatch):
     """Progress must stay monotonic and end near 1.0 — the UI bar depends on it."""
     from backend.app.routers import images
 
-    monkeypatch.setattr("backend.app.remote_gpu_client.run_remote",
-                        lambda p, pl, progress_cb=None, **k: (
-                            progress_cb and progress_cb(1.0, "done"),
-                            {"images_b64": [_b64_png(), _b64_png()]})[1])
+    _images(monkeypatch, [])
     monkeypatch.setattr(images, "apply_image_post", lambda img, params, cb, **kw: (img, []))
 
     seen: list[float] = []
@@ -95,9 +94,8 @@ def test_colab_image_reports_progress_across_the_whole_job(client, no_queue, mon
                  "guidance": 4.0, "width": 512, "height": 512},
         lambda f, m="", *, preview=None: seen.append(f))
 
-    # Monotonic to within float noise: the remote phase ends at 0.05 + 0.8*1.0,
-    # which is 0.8500000000000001, and the save phase starts at exactly 0.85.
-    # A 1e-9 dip is invisible in the UI; a real regression would be far larger.
+    # Monotonic to within float noise between one item's denoise window and
+    # the next item's start. A 1e-9 dip is invisible in the UI.
     assert all(b >= a - 1e-9 for a, b in pairwise(seen)), \
         f"progress went backwards: {seen}"
     assert seen[0] >= 0.0 and seen[-1] <= 1.0
@@ -107,13 +105,8 @@ def test_colab_image_falls_back_to_stored_resolution_for_legacy_jobs(client, no_
     """A rerun of an old job has no width/height — derive them, don't send 0x0."""
     from backend.app.routers import images
 
-    sent = {}
-
-    def fake(path, payload, progress_cb=None, **kw):
-        sent.update(payload)
-        return {"images_b64": [_b64_png()]}
-
-    monkeypatch.setattr("backend.app.remote_gpu_client.run_remote", fake)
+    calls: list[dict] = []
+    _images(monkeypatch, calls)
     monkeypatch.setattr(images, "apply_image_post", lambda img, params, cb, **kw: (img, []))
 
     job = db.create_job("image_colab", {})
@@ -121,16 +114,16 @@ def test_colab_image_falls_back_to_stored_resolution_for_legacy_jobs(client, no_
         job.id, {"prompt": "x", "seed": 1, "batch": 1, "steps": 30, "guidance": 4.0,
                  "resolution": "480p", "orientation": "landscape"},
         lambda *a, **k: None)
-    assert sent["width"] > 0 and sent["height"] > 0
+    assert calls[0]["width"] > 0 and calls[0]["height"] > 0
 
 
-def test_a_remote_failure_propagates_instead_of_persisting_nothing_quietly(client, no_queue, monkeypatch):
+def test_a_pipeline_failure_propagates_instead_of_persisting_nothing_quietly(client, no_queue, monkeypatch):
     from backend.app.routers import images
 
     def boom(*a, **k):
-        raise RuntimeError("Remote GPU job failed: out of memory")
+        raise RuntimeError("out of memory")
 
-    monkeypatch.setattr("backend.app.remote_gpu_client.run_remote", boom)
+    monkeypatch.setattr(pipelines, "generate_image", boom)
     job = db.create_job("image_colab", {})
     with pytest.raises(RuntimeError, match="out of memory"):
         images._remote_image_handler(
@@ -151,13 +144,17 @@ def test_high_fidelity_edit_calls_inpaint_not_plus(client, no_queue, monkeypatch
 
     sent: list[str] = []
 
-    def fake_run_remote(path, payload, progress_cb=None, **kw):
-        sent.append(path)
-        if path == "/inpaint":
-            assert "mask_b64" in payload
-        return {"image_b64": _b64_png(64, 48, "orange")}
+    def fake_inpaint(image, mask, **kw):
+        sent.append("inpaint")
+        assert mask.mode == "L"
+        return _png(64, 48, "orange")
 
-    monkeypatch.setattr("backend.app.remote_gpu_client.run_remote", fake_run_remote)
+    def fake_edit(images_in, **kw):
+        sent.append("edit")
+        return _png(64, 48, "orange")
+
+    monkeypatch.setattr(pipelines, "inpaint_image", fake_inpaint)
+    monkeypatch.setattr(pipelines, "edit_image", fake_edit)
     monkeypatch.setattr(images, "apply_image_post", lambda img, params, cb, **kw: (img, []))
     monkeypatch.setattr(identity, "_COMPARE", lambda a, b: 0.9)
     monkeypatch.setattr(
@@ -170,7 +167,7 @@ def test_high_fidelity_edit_calls_inpaint_not_plus(client, no_queue, monkeypatch
         {"prompt": "a terracotta knit", "input_fidelity": "high", "image_path": str(src),
          "seed": 1, "steps": 4, "guidance": 1.0, "quality": "Draft", "strength": 0.75},
         lambda *a, **k: None)
-    assert sent == ["/inpaint"]
+    assert sent == ["inpaint"]
 
     sent.clear()
     images._remote_edit_handler(
@@ -179,7 +176,7 @@ def test_high_fidelity_edit_calls_inpaint_not_plus(client, no_queue, monkeypatch
          "image_path": str(src), "image_paths": [str(src)],
          "seed": 1, "steps": 4, "guidance": 4.0},
         lambda *a, **k: None)
-    assert sent == ["/edit"]
+    assert sent == ["edit"]
 
 
 
@@ -203,21 +200,18 @@ def test_remote_inpaint_owns_crop_and_preserves_unmasked_source(client, no_queue
         crop_sizes.append((width, height))
         return 64, 64
 
-    def fake_remote(path, payload, **kwargs):
-        assert path == "/inpaint"
-        assert payload.get("padding_mask_crop") is None, "local plan already owns crop/context"
-        with Image.open(io.BytesIO(base64.b64decode(payload["image_b64"]))) as work:
-            assert work.size == (64, 64)
-        with Image.open(io.BytesIO(base64.b64decode(payload["mask_b64"]))) as work_mask:
-            assert work_mask.size == (64, 64)
-            assert work_mask.getpixel((0, 0)) == 0
-            assert work_mask.getpixel((32, 32)) == 255
+    def fake_inpaint(work, work_mask, **kwargs):
+        assert "padding_mask_crop" not in kwargs, "the local plan owns crop/context"
+        assert work.size == (64, 64)
+        assert work_mask.size == (64, 64)
+        assert work_mask.getpixel((0, 0)) == 0
+        assert work_mask.getpixel((32, 32)) == 255
         # Real Qwen inpaint auto-selects dimensions. Local compositing must restore
         # the crop even when the returned raster differs from the request size.
-        return {"image_b64": _b64_png(48, 48, "orange")}
+        return _png(48, 48, "orange")
 
     monkeypatch.setattr(base, "dims_for_ratio", small_bucket)
-    monkeypatch.setattr("backend.app.remote_gpu_client.run_remote", fake_remote)
+    monkeypatch.setattr(pipelines, "inpaint_image", fake_inpaint)
     monkeypatch.setattr(images, "apply_image_post", lambda img, params, cb, **kw: (img, []))
     job = db.create_job("inpaint_remote", {})
     result = images._remote_inpaint_handler(
@@ -238,3 +232,31 @@ def test_remote_inpaint_owns_crop_and_preserves_unmasked_source(client, no_queue
         outside = ImageChops.multiply(diff, ImageOps.invert(mask).convert("RGB"))
         assert outside.getbbox() is None, "every unmasked source pixel, including face, stays exact"
         assert rendered.getpixel((160, 128)) != source.getpixel((160, 128))
+
+
+def test_video_handlers_render_in_process_and_record_warnings(client, no_queue, monkeypatch):
+    from backend.app.routers import videos
+
+    calls: list[dict] = []
+
+    def fake_video(mode, **kw):
+        calls.append({"mode": mode, **kw})
+        kw["warnings"].append("offloaded")
+        kw["out"].write_bytes(b"mp4")
+        return kw["out"]
+
+    persisted: dict = {}
+
+    def fake_persist(src, **kw):
+        persisted.update(kw, exists=src.is_file())
+        return 41
+
+    monkeypatch.setattr(pipelines, "generate_video", fake_video)
+    monkeypatch.setattr(videos, "persist_video_file", fake_persist)
+    params = videos.build_params("t2v", {"prompt": "waves", "seed": 3, "engine": "wan"})
+    job = db.create_job("t2v", params)
+    result = videos._t2v_handler(job.id, params, lambda *a, **k: None)
+    assert result == {"asset_ids": [41]}
+    assert calls[0]["mode"] == "t2v" and calls[0]["engine"] == "wan" and calls[0]["image"] is None
+    assert persisted["exists"] and persisted["generator"] == "colab_wan:t2v"
+    assert persisted["meta"]["warnings"] == ["offloaded"]

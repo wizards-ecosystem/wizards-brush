@@ -45,3 +45,49 @@ def get_version() -> str:
         return str(data["project"]["version"])
     except (OSError, KeyError, tomllib.TOMLDecodeError):
         return UNKNOWN
+
+
+_ROOT = Path(__file__).resolve().parents[2]
+_APP = Path(__file__).resolve().parent
+BUILD_FILES = ("uv.lock", "scripts/image_requirements.py", "scripts/check_dependencies.py",
+               "docker/remote-gpu/Dockerfile")
+
+
+def build_inputs() -> list[tuple[str, Path]] | None:
+    """What decides what a session host image runs, as (label, path), in digest order:
+    the app's Python sources, then what decides its dependencies and the Dockerfile. None
+    when one of the latter is missing, as in an installed bundle."""
+    items = [(path.relative_to(_APP).as_posix(), path)
+             for path in sorted(_APP.rglob("*.py")) if "__pycache__" not in path.parts]
+    for name in BUILD_FILES:
+        path = _ROOT / name
+        if not path.is_file():
+            return None
+        items.append((name, path))
+    return items
+
+
+@lru_cache(maxsize=1)
+def build_id() -> str:
+    """Fingerprint of this build: the session host image tag, and what a host
+    reports so a client can tell it runs other code. "" when it cannot be
+    computed, which turns that comparison off.
+
+    Hashing the sources alone once let a lock-only change keep its image tag,
+    which the release workflow then declined to rebuild as already published.
+    The Dockerfile copies the lock and itself into the image at these paths, so
+    an image fingerprints itself from the same bytes as the checkout.
+    """
+    import hashlib
+
+    inputs = build_inputs()
+    if inputs is None:
+        return ""
+    digest = hashlib.sha256()
+    try:
+        for label, path in inputs:
+            digest.update(label.encode())
+            digest.update(path.read_bytes())
+    except OSError:
+        return ""
+    return digest.hexdigest()[:12]

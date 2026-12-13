@@ -28,7 +28,7 @@ const job = (id: number, status: Job["status"], progress = 0): Job => ({
 vi.mock("../api/client", () => ({
   api: {
     models: () =>
-      Promise.resolve([{ id: "image_local", title: "Local", output: "image", needs_remote: false }]),
+      Promise.resolve([{ id: "image_local", title: "Local", output: "image", default_device: "local" }]),
     presets: () => Promise.resolve({}),
     system: () =>
       Promise.resolve({ local_gpu: { available: true }, remote_gpu: { connected: false, url: "" } }),

@@ -10,18 +10,17 @@ what failed and leaves successful outputs alone — rather than about mocks.
 from __future__ import annotations
 
 import asyncio
-import base64
 import io
 import json
 
 import pytest
 from PIL import Image, ImageDraw
 
-from backend.app import db, remote_gpu_client
+from backend.app import db
 from backend.app import operations as op_registry
 from backend.app import queue as qmod
 from backend.app.config import settings
-from backend.app.generators import matting
+from backend.app.generators import matting, pipelines
 from backend.app.models import JobStatus
 from backend.app.routers import common
 from backend.app.variant_sets import service, store
@@ -60,24 +59,22 @@ def source(client):
 
 
 @pytest.fixture()
-def remote(monkeypatch):
-    """The Remote GPU, minus the network: returns an edited image or fails."""
+def remote(monkeypatch, host_runs_here):
+    """The edit model, minus the GPU: returns an edited image or fails."""
     calls: list[dict] = []
     state: dict[str, set[str]] = {"matte_fail": set()}
 
-    def run_remote(path, payload, progress_cb=None, *, job_id=None, **_kw):
-        calls.append({"path": path, "payload": payload, "job_id": job_id})
-        if FAIL_REMOTE in payload["prompt"]:
+    def edit_image(images, *, prompt, **_kw):
+        calls.append({"images": images, "prompt": prompt})
+        if FAIL_REMOTE in prompt:
             raise RuntimeError("remote exploded")
         img = Image.new("RGB", (96, 64), (230, 230, 225))
         ImageDraw.Draw(img).ellipse((24, 8, 72, 56), fill=(40, 90, 160))
-        if payload["prompt"] in state["matte_fail"]:
+        if prompt in state["matte_fail"]:
             img.putpixel((0, 0), MATTE_FAIL)
-        buf = io.BytesIO()
-        img.save(buf, "PNG")
-        return {"image_b64": base64.b64encode(buf.getvalue()).decode()}
+        return img
 
-    monkeypatch.setattr(remote_gpu_client, "run_remote", run_remote)
+    monkeypatch.setattr(pipelines, "edit_image", edit_image)
     return {"calls": calls, **state}
 
 
@@ -376,7 +373,7 @@ def test_cancel_remaining_keeps_finished_results(client, enqueued, source, remot
 
 # ---- restart ----------------------------------------------------------------------------------------
 def test_a_restart_settles_what_it_interrupted_and_resumes_the_rest(client, enqueued, source,
-                                                                   remote):
+                                                                   remote, monkeypatch):
     set_id = client.post("/api/variant-sets", json={"recipe": _staged(source.id)}).json()["id"]
     wood, steel = [i for i in _items(set_id) if i.stage == 0]
 
@@ -389,24 +386,23 @@ def test_a_restart_settles_what_it_interrupted_and_resumes_the_rest(client, enqu
 
     # The new process, in the order main.lifespan runs it.
     assert db.reconcile_orphans() >= 1
-    lane = qmod.LANES[qmod.lane_for("image_edit")]
-    try:
-        asyncio.run(qmod.resume_queued())
-        asyncio.run(service.reconcile_all())
-        got = {i.id: i for i in _items(set_id)}
-        assert got[steel.id].state == "canceled"
-        assert got[steel.id].state_reason == "interrupted by restart"
-        assert got[wood.id].state == "succeeded"
-        wood_children = [i for i in got.values() if i.parent_item_id == wood.id]
-        steel_children = [i for i in got.values() if i.parent_item_id == steel.id]
-        assert all(c.state == "queued" for c in wood_children)
-        assert all(c.state == "blocked" for c in steel_children)
-        # Reconciling twice changes nothing and never duplicates a job.
-        jobs_before = len(db.list_jobs_by_group(store.get_set(set_id).group_id))
-        asyncio.run(service.reconcile_all())
-        assert len(db.list_jobs_by_group(store.get_set(set_id).group_id)) == jobs_before
-    finally:
-        lane._pending.clear()
+    for name in ("local", "remote"):
+        monkeypatch.setitem(qmod.LANES, name, qmod.JobQueue(name))
+    asyncio.run(qmod.resume_queued())
+    asyncio.run(service.reconcile_all())
+    got = {i.id: i for i in _items(set_id)}
+    assert got[steel.id].state == "canceled"
+    assert got[steel.id].state_reason == "interrupted by restart"
+    assert got[wood.id].state == "succeeded"
+    wood_children = [i for i in got.values() if i.parent_item_id == wood.id]
+    steel_children = [i for i in got.values() if i.parent_item_id == steel.id]
+    assert all(c.state == "queued" for c in wood_children)
+    assert all(c.state == "blocked" for c in steel_children)
+    assert {c.job_id for c in wood_children} <= set(enqueued)
+    # Reconciling twice changes nothing and never duplicates a job.
+    jobs_before = len(db.list_jobs_by_group(store.get_set(set_id).group_id))
+    asyncio.run(service.reconcile_all())
+    assert len(db.list_jobs_by_group(store.get_set(set_id).group_id)) == jobs_before
 
 
 def test_a_submission_interrupted_before_it_was_recorded_is_recovered(client, enqueued,

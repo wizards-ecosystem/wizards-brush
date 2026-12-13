@@ -17,13 +17,12 @@ Control schema fields the frontend understands:
 """
 from __future__ import annotations
 
-from .. import backends, operations
+from .. import operations
 from ..config import settings
 from ..engine.families import Operation, SchedulerKind
 from ..engine.identify import family_key, for_model, refusal
 from ..modelprobe import short_name
 from ..presets import ASPECT_OPTIONS, CAMERA_OPTIONS, QUALITY_TIERS
-from ..remote_gpu_client import remote_gpu_seen
 from . import variants
 from .schedulers import OPTIONS as SAMPLER_OPTIONS
 
@@ -223,18 +222,34 @@ _LORAS = {"name": "loras", "label": "LoRAs", "type": "lora", "default": [],
           "hint_key": "loras"}
 
 
-def _loras() -> dict:
+def _loras() -> list[dict]:
+    """The picker, scoped to the variants that merge adapters on the job's device.
+
+    Absent when no variant can on either device. With a connected session host
+    its own answer (`lora_variants` in its health) applies when `device` is
+    `remote`; a host that does not report one is judged as this machine.
+    """
+    from ..remote import client
+
     # Basic tier once there is actually a library to pick from. Hiding it by
     # default is right on a fresh install (an empty picker is noise) and wrong
     # the moment adapters exist, because then it is a primary creative control
     # that Simple mode was silently withholding.
     base = {**_LORAS, "tier": "basic"} if _has_loras() else _LORAS
-    usable = _lora_variants()
+    usable = lora_variants()
+    reported = (client.last_host() or {}).get("lora_variants")
+    remote = [str(v) for v in reported] if isinstance(reported, list) else usable
+    if not usable and not remote:
+        return []
+    everything = [v.name for v in variants.available("local")]
     # Only constrain when it would actually hide something; an unconditional
     # show_if would wrongly hide the picker on generators with no model picker.
-    if len(usable) == len(variants.available("local")):
-        return base
-    return {**base, "show_if": {"field": "model_variant", "equals": usable}}
+    if set(everything) <= set(usable) and set(everything) <= set(remote):
+        return [base]
+    rule: dict = {"field": "model_variant", "equals": usable}
+    if remote != usable:
+        rule["equals_by"] = {"field": "device", "values": {"remote": remote}}
+    return [{**base, "show_if": rule}]
 _ASPECT = {"name": "aspect", "label": "Aspect ratio", "type": "aspect", "default": "1:1",
            "options": ASPECT_OPTIONS, "hint_key": "aspect", "tier": "basic"}
 _EDIT_ASPECT = {**_ASPECT, "hint_key": "aspect_edit"}
@@ -338,6 +353,11 @@ _POST = [
      "hint_key": "post_detail", "section": "Advanced", "show_if": _CUSTOM_FINISH},
     {"name": "detail_prompt", "label": "Detail prompt (optional)", "type": "textarea", "default": "",
      "section": "Advanced", "show_if": {"field": "post_detail", "equals": True}},
+    {"name": "detail_faces", "label": "Faces to detail", "type": "select", "default": "small",
+     "options": ["small", "all"],
+     "option_labels": {"small": "Small faces only", "all": "Every face"},
+     "hint_key": "detail_faces", "section": "Advanced",
+     "show_if": {"field": "post_detail", "equals": True}},
     {"name": "post_face", "label": "Restore faces (GFPGAN)", "type": "toggle", "default": False,
      "section": "Advanced", "show_if": _CUSTOM_FINISH},
     {"name": "post_upscale", "label": "Upscale (Real-ESRGAN)", "type": "toggle", "default": False,
@@ -415,7 +435,7 @@ def probe_lora_support() -> dict[str, bool]:
     return _LORAS_USABLE
 
 
-def _lora_variants() -> list[str]:
+def lora_variants() -> list[str]:
     """Variants whose selected model can actually take a merged adapter.
 
     Adapters are merged into the transformer, which the INT4 SVDQuant backend
@@ -429,11 +449,6 @@ def _lora_variants() -> list[str]:
     return [v.name for v in variants.available() if _LORAS_USABLE.get(v.name, True)]
 
 
-def _local_loras_usable() -> bool:
-    """Whether to offer the picker at all — true if ANY variant can merge."""
-    return bool(_lora_variants())
-
-
 def _img_controls(
     group: str, *, guidance: dict, steps: dict, extra: list | None = None,
     aspect: dict | None = _ASPECT,
@@ -442,8 +457,8 @@ def _img_controls(
         (_PROMPT_PHOTO if group == "a100" else _PROMPT), _NEGATIVE, _AUTO_NEG_IMAGE, _quality(),
         *([aspect] if aspect else []), guidance, _SEED, _BATCH,
     ]
-    if group == "local" and _local_loras_usable():
-        main.append(_loras())
+    if group == "local":
+        main.extend(_loras())
     advanced: list[dict] = [_PROMPT_SYNTAX, steps, *([_WIDTH, _HEIGHT] if aspect else []),
                             _SEED_MODE, _COMBINATORIAL]
     if group == "local":
@@ -540,43 +555,36 @@ _REMOTE_FEATURE_FOR_IMAGE_VARIANT = {
 
 
 def _available_remote_variants():
-    """Configured A100 variants that the current Remote GPU worker can really serve.
+    """Configured large-pipeline image slots the device these kinds run on can serve.
 
-    The primary model is always present. Each optional slot is included only
-    when the connected worker advertises the matching feature; an older worker
-    must not map an unknown name to its primary model.
+    The primary model is always present; each optional slot only when that
+    device reports the matching feature, so a picker never offers a slot the
+    device would serve from another model.
     """
-    configured = variants.available("colab")
-    if not remote_gpu_seen():
-        return configured
     return [
-        v for v in configured
+        v for v in variants.available("colab")
         if (feature := _REMOTE_FEATURE_FOR_IMAGE_VARIANT.get(v.name)) is None
-        or _remote_has(feature, True)
+        or _device_has(feature)
     ]
 
 
-def _remote_has(feature: str, configured: bool) -> bool:
-    """Should a Remote-GPU-dependent control be offered?
+def _device_has(feature: str) -> bool:
+    """Should a control of a large-pipeline kind be offered?
 
-    Gated on what the live session reported via /health, not on the local .env.
-    Those two can disagree — the worker may be an older build, or a Lightning
-    LoRA may have failed to load — and when they did, the UI happily offered
-    speed mode while the backend clamped to 4 steps and CFG 1.0, so a
-    non-distilled model ran 4 steps and returned noise with no error anywhere.
-
-    Until a session answers, fall back to what is configured: hiding controls
-    from a user who simply hasn't started their worker yet is worse than
-    showing one the A100 will reject with a clear message.
-
-    Now expressed through the backend registry, so a second remote answers the
-    same question the same way. `remote_gpu_seen()` is still consulted because it
-    distinguishes "reported an empty feature set" from "never answered", which a
-    frozenset alone cannot.
+    Asked of the device those kinds run on by default: the connected remote
+    session, from the features its health reports, else this install's own
+    `pipelines.features()`. The local `.env` alone is not the answer for a
+    remote session: when the two disagreed the UI offered speed mode against a
+    session whose Lightning LoRA never loaded, and a non-distilled model ran
+    4 steps and returned noise.
     """
-    if not remote_gpu_seen():
-        return configured
-    return backends.has_feature(feature, backend_id="remote_gpu", configured=configured)
+    from ..remote import client
+    from . import pipelines
+
+    host = client.last_host()
+    if host is not None:
+        return feature in (host.get("features") or [])
+    return feature in pipelines.features()
 
 
 def _video_extras() -> list[dict]:
@@ -586,14 +594,14 @@ def _video_extras() -> list[dict]:
     # and offering an engine whose model was never configured would queue a job
     # that fails on load.
     engines = ["wan"]
-    if _remote_has("hunyuan", bool(settings.hunyuan_video_model)):
+    if _device_has("hunyuan"):
         engines.append("hunyuan")
-    if _remote_has("ltx", bool(settings.ltx_video_model)):
+    if _device_has("ltx"):
         engines.append("ltx")
     if len(engines) > 1:
         extras.append({"name": "engine", "label": "Engine", "type": "segmented", "default": "wan",
                        "options": engines, "hint_key": "engine", "tier": "basic"})
-    if _remote_has("speed_video", bool(settings.video_lightning_lora)):
+    if _device_has("speed_video"):
         extras.append(_SPEED)
     return extras
 
@@ -643,11 +651,7 @@ def _image_speed(kind: str = "image") -> list[dict]:
     adapters. Gating them separately prevents a healthy generation LoRA from
     advertising a broken edit speed path, and vice versa.
     """
-    if kind == "edit":
-        feature, configured = "speed_edit", bool(settings.edit_lightning_lora)
-    else:
-        feature, configured = "speed_image", bool(settings.image_lightning_lora)
-    if not _remote_has(feature, configured):
+    if not _device_has("speed_edit" if kind == "edit" else "speed_image"):
         return []
     speed = {**_SPEED}
     if kind == "image" and len(_available_remote_variants()) > 1:
@@ -672,7 +676,7 @@ def _controlnet_entries() -> list[dict]:
             {"name": "control_weight", "label": "Control weight", "type": "slider", "default": 0.7,
              "min": 0.0, "max": 1.0, "step": 0.05, "hint_key": "control_weight"},
             _quality(), _ASPECT, _GUID_CONTROL, _SEED, _BATCH,
-                    *([_loras()] if _local_loras_usable() else []),
+                    *_loras(),
             *_POST, _PROMPT_SYNTAX, _SAMPLER, _STEPS_LOCAL, _WIDTH, _HEIGHT, _SEED_MODE,
         ],
     }]
@@ -686,7 +690,7 @@ def _local_edit_entry() -> dict:
     its controls then depend on no model picker.
     """
     editors = _local_variants_for(Operation.REFERENCE_EDIT)
-    loras = [_loras()] if _local_loras_usable() else []
+    loras = _loras()
     if editors:
         model: list[dict] = [_model_variant("local", editors)]
         guidance, sampler = _GUID_LOCAL, _sampler()
@@ -719,11 +723,39 @@ def registry() -> list[dict]:
     return [_with_aliases(_with_executor(entry), processors) for entry in _entries()]
 
 
+DEVICE_CONTROL = {
+    "name": "device", "label": "Run on", "type": "segmented", "default": "local",
+    "options": ["local", "remote"], "hint_key": "device", "tier": "basic",
+}
+
+
+def device_controls(kind: str) -> list[dict]:
+    """The `device` picker: where this job runs.
+
+    Offered when the connected remote session runs the kind, defaulting to the
+    kind's own default device. A kind whose default is the remote session gets
+    it with no session too, as the one choice it has then (this machine), so a
+    form submits something that can run. The job API accepts `device` either way.
+    """
+    from ..remote import client
+
+    row = operations.find(kind)
+    if row is None or row.host_refusal:
+        return []
+    if client.can_run(kind):
+        return [{**DEVICE_CONTROL, "default": row.backend}]
+    if row.backend == "remote":
+        return [{**DEVICE_CONTROL, "options": ["local"]}]
+    return []
+
+
 def _with_executor(entry: dict) -> dict:
     """The facts the operation registry owns, stated in the form the UI reads."""
     row = operations.executor(str(entry["kind"]))
+    if device := device_controls(row.kind):
+        entry = {**entry, "controls": [*entry.get("controls", []), *device]}
     facts: dict = {"output": row.output, "needs_image": row.inputs.min_images > 0,
-                   "needs_remote": row.backend == "remote"}
+                   "default_device": row.backend}
     if row.inputs.mask == "required":
         facts["needs_mask"] = True
     if row.profile is not None:
@@ -803,7 +835,7 @@ def _entries() -> list[dict]:
             "controls": [
                 _PROMPT, _NEGATIVE, _AUTO_NEG_IMAGE, _DIRECTION, _EXPAND, _quality(),
                 _GUID_LOCAL, _SEED, _BATCH,
-                *([_loras()] if _local_loras_usable() else []),
+                *_loras(),
                 _model_variant("local", _local_variants_for(Operation.INPAINT)), _OUT_STRENGTH,
                 *_POST, _PROMPT_SYNTAX, _sampler(), _STEPS_LOCAL, _SEED_MODE,
             ],
@@ -840,7 +872,7 @@ def _entries() -> list[dict]:
                 _MASK_GROW, _MASK_PADDING, _MASK_BLUR,
                 *_POST, _PROMPT_SYNTAX, _STEPS_A100, _SEED_MODE,
             ],
-        }] if _remote_has("edit_inpaint", True) else []),
+        }] if _device_has("edit_inpaint") else []),
         {
             "id": "t2v", "kind": "t2v", "title": "Text → Video",
             "subtitle": f"{short_name(settings.video_model)} · Remote GPU",
@@ -864,7 +896,7 @@ def _entries() -> list[dict]:
                 # discarded, producing an ordinary i2v with no hint that half
                 # the input was thrown away.
                 *([{"name": "last_frame", "label": "Last frame (FLF2V, optional)",
-                    "required": False}] if _remote_has("flf2v", True) else []),
+                    "required": False}] if _device_has("flf2v") else []),
             ],
             "controls": [
                 _PROMPT, _NEGATIVE, _AUTO_NEG_VIDEO, _quality(), _CAMERA,

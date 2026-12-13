@@ -1,7 +1,7 @@
 # Training a character adapter
 
 A character reference set (kind `character`, with `identity` entries) can
-train a LoRA adapter on this machine. The routes are in the
+train a LoRA adapter on this machine or on a connected session host. The routes are in the
 [API guide](api.md#training-a-character-adapter) and the MCP `training` tool in
 the [agents guide](agents.md#training); this page covers what a run does, what
 it costs here and where it stops.
@@ -73,6 +73,62 @@ Cancel stops it within one step, image or caption; a rerun of the job, or
 reusing the cache and every probe already rendered. The run fails before
 using the GPU if a reference file changed since it was planned.
 
+## On a session host
+
+A run started or resumed with `device: "remote"` trains on the connected
+session host (another install of this app with `SESSION_HOST=true`). The run
+row here stays the run: its plan, phase, checkpoints, evaluation, estimates,
+attached adapter and resume all read the same as a local run's.
+
+What is sent, through the host's ordinary job API: the train and held-out
+images (uploaded by SHA-256, skipped when the host already has the bytes),
+and for each one its asset id as a label, content hash, role, crop, bucket and
+caption; the settings, trigger and class word; the family, base model and
+target model with revisions. Rejected images, file paths beyond the upload
+map and face embeddings are not sent. The host refuses a different base or
+target model (`409 model_mismatch`) and a plan that differs from the one it
+already holds for the run (`409 plan_mismatch`).
+
+On the host, the run is a run row of its own keyed by this run's token, and
+the phases above run unmodified on its GPU: captions (when none were
+supplied), crops, the cache, training with its `state.pt`, probes through its
+`local_image.generate`, checkpoint and scale choice and the confirmation. The
+face embeddings for scoring are made there from the uploaded images by the
+same YuNet and SFace code the references were scanned with here;
+`metrics.scan_parity` counts any train or held-out image whose scan there was
+not one usable face. Only attaching happens here.
+
+What comes back: every poll (once a second) mirrors the host run's phase,
+checkpoints, evaluation, captions and measured cache and training metrics into
+the run row, and the job's progress, message and probe previews are the
+host's. When the host finishes, the chosen checkpoint is downloaded (checked
+against its SHA-256) to where a local run keeps it, the host is told to
+release the run, and it is attached here with its sidecar. Probe images do not
+come back: a local run deletes them when it finishes too, and the previews
+already showed them; they stay on the host only until it releases the run.
+
+What the host keeps, and for how long: the run's crops, cache, `state.pt`,
+checkpoints and probe images, and the uploaded images, until this install
+releases the run (after collecting the adapter, or when the run is deleted
+here, or when a reference photo it used is purged here), or 6 hours after the
+host run last changed with no job of it live. Releasing also replaces the plan
+and captions in the host's job records with the run key alone.
+
+Cancel and resume:
+
+| What happened | What happens next |
+| --- | --- |
+| Canceled here | The host job is canceled, saves `state.pt` at the step reached and keeps it. Resume continues from that step. |
+| This install restarted mid-run | Startup cancels the host job as above. Resume continues from the host's state. |
+| The connection dropped mid-run | The job fails after about ten missed polls. The host keeps training while its 10-minute lease lasts; a resume in that time takes over the running host job, after that it is canceled with its state saved and resume continues from it. |
+| The host no longer has the run (a new pod, or its 6 hours passed) | Training starts again from step 0 on the host with the same plan and captions. The run's checkpoints and evaluation are cleared and `metrics.restarts` says why. |
+| Resumed with the other device | State does not move between devices: training starts again from step 0 there, with the same entry in `metrics.restarts`. |
+| The host finished, but attaching failed here | The adapter and evaluation are already here, so a resume on either device attaches without the host. |
+
+A client polling normally renews the host's lease on every poll, so a run of
+any length is not canceled by it; a poll that sees no change in progress for
+30 minutes fails the job as stalled.
+
 ## Where the files go
 
 Everything a run writes is personal data and stays in gitignored storage in
@@ -85,8 +141,8 @@ the app folder:
 | `models/loras/trained/` | attached adapters and their sidecars |
 
 The run row holds asset ids, content hashes, crops, captions and scores, never
-file paths or face embeddings. Nothing is uploaded. The base weights are the
-only download.
+file paths or face embeddings. A local run uploads nothing, and the base
+weights are its only download; a remote run's uploads are described above.
 
 When files are removed:
 
@@ -143,6 +199,28 @@ applied to. The held-out references were variants of the same few renders as
 the training images, which is why the no-adapter baseline is already near the
 0.363 same-person bound and why these numbers overstate generalisation.
 
+One run on a session host, 2026-12-13: this install as the client, a Colab L4
+(22 GB VRAM, 52 GB RAM) started by the Colab provisioner as the host. 300 steps
+at 768, rank 32, checkpoints every 100, 12 training and 3 held-out references
+uploaded:
+
+- Preparing took 3 min 45 s, most of it the host downloading the base model.
+- The cache took 8.5 s and peaked at 8.3 GB VRAM.
+- Training ran at 2.40 s per step, peak VRAM 9.3 GB, peak RSS 11.1 GB.
+- Evaluation took 5 min 20 s on the host.
+- Wall time was 21 min 31 s from start to the adapter attached here (134 MB,
+  downloaded over the SSH forward). The host's scan of the uploaded images
+  agreed with this install's on all 15.
+
+A second run the same day, 150 steps with checkpoints every 50, on a fresh
+session each time: the first attempts failed in the cache phase because the
+host had never fetched the target model's VAE, text encoder and tokenizer
+files (fixed; the run now fetches them with the base). The failed run was
+then resumed on a new session, which no longer held it, so it started again
+from the stored plan and captions; it was canceled at step 60 and resumed, and
+training continued from step 61 on the host's saved state to a passing
+adapter (confirmation gain 0.25 over no adapter on 12 pairs).
+
 The run was made before the confirmation step existed. The step was then run
 on its stored checkpoints with the current code. Step 750 at scale 1.0 and the
 model without an adapter rendered the same prompts on seeds 33, 44, 55 and 66,
@@ -171,11 +249,18 @@ once, not how often it is right.
   whose identity is the character applies the adapter when the job's model
   is the klein variant it is pinned to, and says so in `compiled.decisions`;
   `state.settings.character_adapters: false` turns that off. The model is
-  never switched to fit the adapter. Other routes (the generator forms,
+  never switched to fit the adapter. The same turn re-renders the image's
+  small faces with the adapter and the identity references
+  (`state.settings.face_detail: false` turns that off), which is where an
+  adapter's likeness is weakest: faces about 50-60 px wide at 768 px scored
+  0.52-0.55 where close shots scored 0.58-0.79 (measured 2026-12-13). Other routes (the generator forms,
   presets, Variant Sets) do not add it on their own; the attached file can
   be picked in the LoRA picker like any other adapter, and its sidecar
   recommends the measured scale.
-- One run per character at a time. Training holds the local GPU for the whole
-  run, so other local jobs wait.
+- One run per character at a time. Training holds its device's GPU for the
+  whole run, so other jobs on that device wait.
+- The memory and pace figures come from a 16 GB card; a remote run is judged
+  against the host's card with the same figures, and its estimate does not
+  know the host's speed.
 - No Prodigy optimizer, 8-bit Adam or torchao quantization: those would be new
   dependencies.

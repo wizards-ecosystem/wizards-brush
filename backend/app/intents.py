@@ -42,6 +42,7 @@ from .sessions import Intent, SetBinding, State, StateChange
 Backend = Literal["local", "remote"]
 BACKEND_KEY = "backend"
 ADAPTERS_KEY = "character_adapters"
+FACE_DETAIL_KEY = "face_detail"
 RESERVED = {
     "prompt": "The prompt comes from intent.prompt or the turn's text.",
     "batch": "The number of images comes from intent.count.",
@@ -70,24 +71,30 @@ REFUSALS = {
                       "one of its control's options.",
     "out_of_range": "a setting is outside its control's range (field state.settings.<key>).",
     "invalid_type": "a setting has the wrong type (field state.settings.<key>).",
-    "no_executor": "the backend asked for has no executor for the operation.",
+    "no_executor": "no kind runs the operation on the device asked for (a session host "
+                   "never trains adapters).",
     "over_capacity": "the bound and kept roles need more images than the edit model takes.",
     "unavailable": "503: nothing can run the operation now (field intent.operation or "
                    "state.settings.backend).",
-    "remote_offline": "503: state.settings.backend asks for the Remote GPU and it is not "
-                      "connected.",
+    "remote_offline": "503: state.settings.backend asks for the Remote GPU and no connected "
+                      "session host runs the operation.",
 }
 TOOLS = {"upscale": "upscale", "remove_background": "matte"}
 NEEDS_TARGET = frozenset({"edit", "variations", "inpaint", "outpaint", *TOOLS})
 _NAMES = {"local": "the local GPU", "remote": "the Remote GPU"}
 
 
+def _cap(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
 @dataclass(frozen=True)
 class Context:
     """What the compiler asks the app.
 
-    `unavailable(kind)` says why a kind cannot run here now, or None when it
-    can. `controls(kind)` names its settings. `target_prompt(asset)` is the
+    `unavailable(kind)` says why a kind cannot run on this machine now, or
+    None when it can; `host_runs(kind)` whether the connected session host
+    runs it. `controls(kind)` names its settings. `target_prompt(asset)` is the
     prompt that made an asset, if one is known, and `ancestor_prompt` the
     prompt of the nearest earlier turn that had one.
     """
@@ -99,6 +106,7 @@ class Context:
         lambda _set, _revision: None)
     model: Callable[[str, Mapping[str, Any]], dict[str, Any] | None] = (
         lambda _kind, _params: None)
+    host_runs: Callable[[str], bool] = lambda _kind: False
 
 
 @dataclass
@@ -288,46 +296,128 @@ class _Build:
                                           "to keep. Bind a reference set or image to it.")
 
     # ---- where it runs -----------------------------------------------------------------
-    def backend(self, op: str) -> tuple[operations.Executor, Backend, str]:
+    def backend(self, op: str,
+                references: Mapping[str, Any]) -> tuple[operations.Executor, Backend, str]:
+        """The kind and the device it runs on. Every kind takes a device, so an
+        asked-for device uses any kind of the operation that can run there, its
+        own default kind first; the fit check on that device is what refuses a
+        model too large for it. With nothing asked, a kind runs on its default
+        device when that is available, else on the other one. A kind whose model
+        takes the identity character's adapter comes before one that does not:
+        the model within a kind is never changed for an adapter, but the adapter
+        decides between two kinds that both run."""
         asked = self.state.settings.get(BACKEND_KEY)
         if asked is not None and asked not in ("local", "remote"):
             raise RequestError(400, f"state.settings.backend is {asked!r}; it may be local, "
                                     "remote, or absent for automatic", code="invalid_option",
                                field="state.settings.backend", valid_options=["local", "remote"])
+        rows = [row for row in (executor(op, "local"), executor(op, "remote")) if row is not None]
+        if not rows:
+            raise _bad(f"Nothing here runs {self.intent.operation}", "intent.operation",
+                       "no_executor")
+        fitting, who = self._adapter_kinds(rows, references)
         if asked is not None:
-            row = executor(op, asked)
-            if row is None:
-                other = "remote" if asked == "local" else "local"
-                raise _bad(f"{_NAMES[asked].capitalize()} has no executor for "
-                           f"{self.intent.operation}", "state.settings.backend", "no_executor",
-                           [f"Set state.settings.backend to {other}, or clear it with null."])
-            why = self.context.unavailable(row.kind)
-            if why:
-                raise RequestError(
-                    503, f"state.settings.backend asks for {_NAMES[asked]}, which cannot run "
-                         f"{row.kind} now: {why}",
-                    code="remote_offline" if asked == "remote" else "unavailable",
-                    field="state.settings.backend",
-                    suggestions=["Clear state.settings.backend to let the server choose."])
-            return row, asked, f"state.settings.backend asks for {_NAMES[asked]}."
-        local, remote = executor(op, "local"), executor(op, "remote")
-        local_why = (self.context.unavailable(local.kind) if local is not None
-                     else "it has no executor for this operation")
-        if local is not None and not local_why:
-            return local, "local", (f"No backend was asked for, and {_NAMES['local']} can run "
-                                    f"{local.kind}.")
-        remote_why = (self.context.unavailable(remote.kind) if remote is not None
-                      else "it has no executor for this operation")
-        if remote is not None and not remote_why:
-            return remote, "remote", (f"No backend was asked for, and {_NAMES['local']} "
-                                      f"cannot run this ({local_why}), so {_NAMES['remote']} "
-                                      f"runs {remote.kind}.")
+            return self._asked(rows, asked, fitting, who)
+        rows.sort(key=lambda row: row.kind not in fitting)
+        for row in rows:
+            if self._why_not(row, row.backend) is None:
+                if row.backend == "local":
+                    return row, "local", (f"No backend was asked for, and {_NAMES['local']} "
+                                          f"can run {row.kind}.")
+                local_why = self._local_why(rows)
+                return row, "remote", (f"No backend was asked for, and {_NAMES['local']} "
+                                       f"cannot run this ({local_why}), so {_NAMES['remote']} "
+                                       f"runs {row.kind}.")
+        for row in rows:
+            other: Backend = "remote" if row.backend == "local" else "local"
+            if self._why_not(row, other) is None:
+                why = self._why_not(row, row.backend)
+                self._moved(row, other, f"{row.kind} cannot run on {_NAMES[row.backend]} now "
+                                        f"({why})")
+                return row, other, (f"No backend was asked for, and {row.kind} cannot run on "
+                                    f"{_NAMES[row.backend]} ({why}), so it runs with device "
+                                    f"{other}.")
+        local_why = self._local_why(rows)
+        remote_why = "; ".join(f"{row.kind}: {self._why_not(row, 'remote')}" for row in rows)
         raise RequestError(
-            503, f"Nothing can run {self.intent.operation} now. {_NAMES['local'].capitalize()}:"
-                 f" {local_why} {_NAMES['remote'].capitalize()}: {remote_why}",
+            503, f"Nothing can run {self.intent.operation} now. {_cap(_NAMES['local'])}:"
+                 f" {local_why} {_cap(_NAMES['remote'])}: {remote_why}",
             code="unavailable", field="intent.operation",
-            suggestions=["Start the Remote GPU worker or configure the local model, then "
-                         "retry."])
+            suggestions=["Connect a session host or configure the local model, then retry."])
+
+    def _adapter_kinds(self, rows: list[operations.Executor],
+                       references: Mapping[str, Any]) -> tuple[set[str], str]:
+        """The kinds among `rows` whose model takes an installed adapter of the
+        identity character, and that character's name."""
+        binding = references.get("identity")
+        if not isinstance(binding, SetBinding) or not _switch(self.state, ADAPTERS_KEY):
+            return set(), ""
+        character = self.context.character(binding.reference_set, binding.revision)
+        adapters = [a for a in (character or {}).get("adapters") or []
+                    if a.get("path") is not None]
+        if not character or not adapters:
+            return set(), ""
+        from .training.adapters import fits
+
+        kinds: set[str] = set()
+        for row in rows:
+            known = set(self.context.controls(row.kind))
+            if "loras" not in known:
+                continue
+            chosen = self.state.settings.get("model_variant")
+            model = self.context.model(
+                row.kind, {"model_variant": chosen} if chosen and "model_variant" in known else {})
+            if model and any(fits(a, model["variant"], model["family"]) for a in adapters):
+                kinds.add(row.kind)
+        return kinds, str(character["name"])
+
+    def _asked(self, rows: list[operations.Executor], asked: Backend,
+               fitting: set[str], who: str) -> tuple[operations.Executor, Backend, str]:
+        ordered = sorted(rows, key=lambda row: (row.kind not in fitting, row.backend != asked))
+        for row in ordered:
+            if self._why_not(row, asked) is None:
+                if row.backend != asked:
+                    own = next((r for r in ordered if r.backend == asked), None)
+                    own_why = self._why_not(own, asked) if own is not None else None
+                    why = (f"{_cap(_NAMES[asked])} has no executor of its own for "
+                           f"{self.intent.operation}" if own is None else
+                           f"{row.kind} runs the model {who}'s adapter is for, and "
+                           f"{own.kind} does not" if own_why is None else
+                           f"{own.kind} cannot run on {_NAMES[asked]} now ({own_why})")
+                    self._moved(row, asked, why)
+                    return row, asked, (f"state.settings.backend asks for {_NAMES[asked]}; "
+                                        f"{row.kind} runs there with device {asked}.")
+                return row, asked, f"state.settings.backend asks for {_NAMES[asked]}."
+        if asked == "remote" and rows and all(row.host_refusal for row in rows):
+            raise _bad(f"{self.intent.operation} cannot run on a session host: "
+                       f"{rows[0].host_refusal}", "state.settings.backend", "no_executor",
+                       ["Set state.settings.backend to local, or clear it with null."])
+        reasons = "; ".join(f"{row.kind}: {self._why_not(row, asked)}" for row in ordered)
+        raise RequestError(
+            503, f"state.settings.backend asks for {_NAMES[asked]}, which cannot run "
+                 f"{self.intent.operation} now: {reasons}",
+            code="remote_offline" if asked == "remote" else "unavailable",
+            field="state.settings.backend",
+            suggestions=["Clear state.settings.backend to let the server choose."])
+
+    def _why_not(self, row: operations.Executor, device: str) -> str | None:
+        """Why `row` cannot run on `device` now, or None when it can."""
+        if device == "local":
+            return self.context.unavailable(row.kind)
+        if row.host_refusal:
+            return row.host_refusal
+        return None if self.context.host_runs(row.kind) else "no connected session host runs it"
+
+    def _local_why(self, rows: list[operations.Executor]) -> str:
+        local = next((row for row in rows if row.backend == "local"), None)
+        if local is None:
+            return "it has no executor for this operation"
+        return self._why_not(local, "local") or "it can"
+
+    def _moved(self, row: operations.Executor, device: Backend, why: str) -> None:
+        where = ("on the connected session host" if device == "remote" else "on this machine")
+        self.decide(f"device_{device}", f"{why}, so {row.kind} runs {where} with device "
+                                        f"{device}.")
 
     # ---- what it says ------------------------------------------------------------------
     def prompt(self, takes_prompt: bool) -> tuple[str, str]:
@@ -369,7 +459,7 @@ class _Build:
         params: dict[str, Any] = {}
         for key, value in self.state.settings.items():
             where = f"state.settings.{key}"
-            if key in (BACKEND_KEY, ADAPTERS_KEY):
+            if key in (BACKEND_KEY, ADAPTERS_KEY, FACE_DETAIL_KEY):
                 continue
             if key in RESERVED:
                 self.leave(where, RESERVED[key])
@@ -416,10 +506,12 @@ def compile(intent: Intent, state: State, context: Context, *, text: str = "",
     if intent.mask is not None and op != "inpaint":
         build.leave("intent.mask", f"Only inpaint takes a mask; {op} does not.")
     exec_op, references, base = build.plan()
-    row, backend, reason = build.backend(exec_op)
+    row, backend, reason = build.backend(exec_op, references)
     known = set(context.controls(row.kind))
     prompt, source = build.prompt("prompt" in known)
     params = build.settings(row.kind, known)
+    if row.backend != backend:
+        params["device"] = backend
     if prompt:
         params["prompt"] = prompt
     inputs: dict[str, Any] = {}
@@ -434,32 +526,44 @@ def compile(intent: Intent, state: State, context: Context, *, text: str = "",
     if op == "inpaint":
         inputs["mask"] = intent.mask
         build.blame["inputs.mask"] = "intent.mask"
-    prompt = _apply_adapters(build, row, params, references, known) or prompt
+    adapted = _apply_adapters(build, row, params, references, known)
+    prompt = adapted.prompt or prompt
+    if adapted.applied:
+        _detail_small_faces(build, params, known, adapted.who,
+                            has_identity_images=row.operation == "edit"
+                            and "identity" in references)
     jobs = _spread(build, row, params, inputs, intent.count, known)
     return Compiled(jobs=jobs, backend=backend, backend_reason=reason, prompt=prompt,
                     prompt_source=source, decisions=build.decisions, unused=build.unused,
                     blame=build.blame)
 
 
-def _adapters_on(state: State) -> bool:
-    value = state.settings.get(ADAPTERS_KEY, True)
+def _switch(state: State, key: str) -> bool:
+    value = state.settings.get(key, True)
     if not isinstance(value, bool):
-        raise RequestError(400, f"state.settings.{ADAPTERS_KEY} must be true or false",
-                           code="invalid_type", field=f"state.settings.{ADAPTERS_KEY}")
+        raise RequestError(400, f"state.settings.{key} must be true or false",
+                           code="invalid_type", field=f"state.settings.{key}")
     return value
 
 
+@dataclass(frozen=True)
+class _Adapted:
+    prompt: str | None = None
+    applied: bool = False
+    who: str = ""
+
+
 def _apply_adapters(build: _Build, row: operations.Executor, params: dict[str, Any],
-                    references: Mapping[str, Any], known: Collection[str]) -> str | None:
-    """Add the identity character's fitting adapters to `params`; the new prompt
-    when a trigger was added to it."""
-    enabled = _adapters_on(build.state)
+                    references: Mapping[str, Any], known: Collection[str]) -> _Adapted:
+    """Add the identity character's fitting adapters to `params`: the new prompt
+    when a trigger was added to it, and whether any adapter was applied."""
+    enabled = _switch(build.state, ADAPTERS_KEY)
     binding = references.get("identity")
     if not isinstance(binding, SetBinding):
-        return None
+        return _Adapted()
     character = build.context.character(binding.reference_set, binding.revision)
     if not character or not character.get("adapters"):
-        return None
+        return _Adapted()
     from .training.adapters import fits as _fits
 
     who = character["name"]
@@ -498,15 +602,60 @@ def _apply_adapters(build: _Build, row: operations.Executor, params: dict[str, A
             build.decide("adapter_applied",
                          f"Applied adapter {name} at {scale:g} for {who}{note}.")
     if not added:
-        return None
+        return _Adapted()
     present = list(params.get("loras") or [])
     paths = {str(item.get("path")) for item in present if isinstance(item, dict)}
     params["loras"] = present + [a for a in added if a["path"] not in paths]
     build.blame.setdefault("params.loras", build.origin("identity"))
     if "prompt" in params and params["prompt"] != prompt:
         params["prompt"] = prompt
-        return prompt
-    return None
+        return _Adapted(prompt, True, who)
+    return _Adapted(None, True, who)
+
+
+_FINISH_WITH_DETAIL = {"faces", "faces + upscale"}
+_FINISH_FLAGS = {"none": (False, False), "upscale": (False, True)}
+
+
+def _detail_small_faces(build: _Build, params: dict[str, Any], known: Collection[str],
+                        who: str, *, has_identity_images: bool) -> None:
+    """Turn on the detail pass for small faces when a character's adapter was
+    applied, unless state.settings.face_detail is false or the finishing set in
+    the state cannot carry it."""
+    key = f"state.settings.{FACE_DETAIL_KEY}"
+    if not _switch(build.state, FACE_DETAIL_KEY):
+        build.decide("face_detail_off", f"Small faces are not re-rendered: {key} is false. "
+                                        "Clear it with null to turn it back on.")
+        return
+    if not {"post_detail", "detail_faces", "finish"} <= set(known):
+        return
+    finish = str(params.get("finish") or "none").strip().lower()
+    if params.get("post_detail") is not None or finish in _FINISH_WITH_DETAIL:
+        build.decide("face_detail_as_set",
+                     "Face detailing is left as state.settings sets it.")
+        return
+    if finish == "custom":
+        face, upscale = bool(params.get("post_face")), bool(params.get("post_upscale"))
+    elif finish in _FINISH_FLAGS:
+        face, upscale = _FINISH_FLAGS[finish]
+    else:
+        build.decide("face_detail_not_applied",
+                     f"Small faces are not re-rendered: state.settings.finish is {finish}, "
+                     "which does not combine with a detail pass. Set it to custom with "
+                     "post_detail true to have both.")
+        return
+    params.update(finish="custom", post_detail=True, post_face=face, post_upscale=upscale,
+                  detail_faces="small")
+    origin = build.origin("identity")
+    for name in ("finish", "post_detail", "post_face", "post_upscale", "detail_faces"):
+        build.blame.setdefault(f"params.{name}", origin)
+    from .generators.detailer import SMALL_FACE_FRACTION
+
+    using = "its adapter and identity references" if has_identity_images else "its adapter"
+    build.decide("face_detail_on",
+                 f"Faces smaller than {SMALL_FACE_FRACTION:.1%} of the image's side are "
+                 f"re-rendered after generation with the same model and {using}, so a "
+                 f"full-body shot keeps {who}'s likeness. Set {key} to false to turn it off.")
 
 
 def _for(adapter: Mapping[str, Any]) -> str:
@@ -568,6 +717,12 @@ def schema() -> dict[str, Any]:
         "settings": {
             "backend": "local, remote, or absent for automatic: local when it can run the "
                        "operation, else the Remote GPU.",
+            FACE_DETAIL_KEY: "true (the default) or false. When a character's adapter is "
+                             "applied, its job re-renders faces smaller than about a ninth "
+                             "of the image's side after generation (finish custom with "
+                             "post_detail and detail_faces small), with the same model, "
+                             "adapter and identity references. false leaves the finishing "
+                             "as set.",
             ADAPTERS_KEY: "true (the default) or false. A character bound to identity brings "
                           "the adapters trained for it: each one that fits the job's model is "
                           "added to params.loras at its stored scale, with its trigger in the "

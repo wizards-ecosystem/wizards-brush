@@ -253,11 +253,12 @@ export function GeneratorView() {
       .catch(() => setWildcards([]));
   }, [spec?.id]);
 
-  const remoteBlocked = spec?.needs_remote && !system?.remote_gpu?.connected;
+  const remoteBlocked =
+    (values.device ?? spec?.default_device) === "remote" && !system?.remote_gpu?.connected;
   const blockedReason =
     spec?.unavailable_reason ||
     (remoteBlocked
-      ? "Remote GPU is disconnected. Start the remote service and update the connection in Settings."
+      ? "No session host is connected. Start one and set its URL in Settings, or run this on this machine."
       : "");
   const results = useStore(
     useShallow((s) => s.assets.filter((a) => a.job_id != null && submitted.includes(a.job_id))),

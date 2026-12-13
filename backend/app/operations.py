@@ -2,9 +2,10 @@
 
 A persisted `Job.kind` names one (operation, backend) pair. The kind strings are
 API and are stored in every job row, so they are never renamed or removed; the
-facts about each one live here and nowhere else. The queue lane is `backend`,
-the job API's input contract is `inputs`, the resolver's (operation, target)
-lookup is `executor_for`, and so on.
+facts about each one live here and nowhere else. `backend` is the kind's default
+device: every kind runs on either device, and `device()` says which one a job
+uses (its queue lane). The job API's input contract is `inputs`, the resolver's
+(operation, target) lookup is `executor_for`, and so on.
 
 Pure: the standard library only, so the queue, error rules and contracts can
 import it without pulling in routers or the imaging stack. Handlers are named
@@ -13,7 +14,7 @@ by dotted path and imported on first use.
 from __future__ import annotations
 
 import importlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -52,12 +53,17 @@ _A100_PROFILE = Profile("a100", "a100", 4.0, 30)
 class Executor:
     """One persisted kind.
 
-    `handler` is "module:attribute" under this package. `model_keyed` jobs run
+    `backend` is where a job of this kind runs when its params name no device:
+    the component-store models default to this machine, the large pipelines to
+    the remote session. `handler` is "module:attribute" under this package. `model_keyed` jobs run
     through a resident pipeline chosen by `model_variant`, so they carry a
     model key for queue affinity. `model_access` refuses a cold gated local
     download before queuing. `fans_out` splits a combinatorial prompt into
     jobs; `gridable` may be an X/Y grid cell. `composite` output keeps real
     source pixels (IPTC). A `set_note` lets a Variant Set stage drive it.
+    `host_handler` runs a job of the kind sent to the session host here, in place
+    of the generic `remote.client.run`, when its work is not image or video
+    outputs.
     """
     kind: str
     operation: str
@@ -73,22 +79,26 @@ class Executor:
     gridable: bool = False
     composite: bool = False
     set_note: str = ""
+    host_refusal: str = ""
+    host_handler: str = ""
 
     @property
     def variant_lane(self) -> str:
-        """The `variants` catalogue key for this backend."""
+        """The `variants` catalogue key for this kind's models: the component-store
+        models ("local") or the large pipelines' slots (the legacy key "colab")."""
         return "local" if self.backend == "local" else "colab"
 
     @property
     def loads_local_model(self) -> bool:
-        """A local diffusion generator: checks the card before queuing, and a
-        gated-download error from it is about a local model."""
+        """A component-store generator: checks the card before queuing, and a
+        gated-download error from it is about a store model."""
         return self.backend == "local" and self.category == "image"
 
     @property
     def prompt_chars(self) -> int | None:
-        """The longest prompt the executor accepts: the Remote GPU worker refuses
-        a longer one (`worker/api.py` `Prompt`); a local pipeline takes any."""
+        """The longest prompt the kind accepts. The large-pipeline kinds have
+        always refused more than 2000 characters, and stored jobs and clients
+        were built against that; the store models take any."""
         return REMOTE_PROMPT_CHARS if self.backend == "remote" else None
 
     @property
@@ -100,6 +110,11 @@ class Executor:
     @property
     def single_input(self) -> bool:
         return self.category == "image" and self.inputs.max_images == 1
+
+    @property
+    def host_runnable(self) -> bool:
+        """A kind a connected session host may run with `device: "remote"`."""
+        return not self.host_refusal
 
 
 EXECUTORS: tuple[Executor, ...] = (
@@ -162,7 +177,7 @@ EXECUTORS: tuple[Executor, ...] = (
              "routers.tools:_extend_handler", Inputs(1, 1, image_kind="video"),
              composite=True),
     Executor("adapter_train", "adapter_train", "local", "training", "adapter",
-             "training.job:run_training"),
+             "training.job:run_training", host_handler="training.remote:run_on_host"),
 )
 
 _BY_KIND: dict[str, Executor] = {e.kind: e for e in EXECUTORS}
@@ -190,11 +205,43 @@ def executor_for(operation: str, backend: str) -> Executor | None:
                  and e.operation == operation and e.backend == backend), None)
 
 
+def device(kind: str, params: Mapping[str, Any] | None = None) -> Backend:
+    """Where a job runs, which is also its queue lane.
+
+    `params["device"]` chooses; absent, the kind's default device answers, so
+    every job stored before the key existed replays where it ran (a stored
+    `image_colab` job still goes to the remote session). An unknown kind keeps
+    the remote lane.
+    """
+    row = _BY_KIND.get(kind)
+    if row is None:
+        return "remote"
+    asked = (params or {}).get("device")
+    if asked in ("local", "remote") and not (asked == "remote" and row.host_refusal):
+        return asked
+    return row.backend
+
+
+def on_host(kind: str, params: Mapping[str, Any] | None = None) -> bool:
+    """A job the remote session runs: the remote lane sends it through
+    `remote.client` instead of calling its handler here."""
+    return kind in _BY_KIND and device(kind, params) == "remote"
+
+
+def _imported(dotted: str) -> Callable[..., Any]:
+    module, _, attr = dotted.partition(":")
+    found: Callable[..., Any] = getattr(importlib.import_module(f".{module}", __package__), attr)
+    return found
+
+
 def handler(kind: str) -> Callable[..., Any] | None:
     """The function that runs a job of `kind`, or None for an unknown kind."""
     row = _BY_KIND.get(kind)
-    if row is None:
-        return None
-    module, _, attr = row.handler.partition(":")
-    found: Callable[..., Any] = getattr(importlib.import_module(f".{module}", __package__), attr)
-    return found
+    return None if row is None else _imported(row.handler)
+
+
+def host_handler(kind: str) -> Callable[..., Any] | None:
+    """The kind's own runner for a job sent to the session host, or None when the
+    generic one serves it."""
+    row = _BY_KIND.get(kind)
+    return None if row is None or not row.host_handler else _imported(row.host_handler)

@@ -1,23 +1,22 @@
-# Running the Remote GPU worker on RunPod
+# Running a session host on RunPod
 
-[The Remote GPU lane](remote-gpu.md) connects a local install of The Wizard's Brush to a
-GPU worker you operate. This guide covers one way to get that hardware: renting it from
+[The remote session](remote-gpu.md) is a second install of The Wizard's Brush running
+as a session host. This guide covers one way to get the hardware for it: renting it from
 RunPod by the second.
 
-Nothing here is required. The worker is provider-neutral and the notebook/VM path in
-`docs/remote-gpu.md` is unchanged. This is the path for people who want the 80 GB-class
-models without owning an 80 GB card.
+Nothing here is required. The image is provider-neutral and any GPU machine that can run
+the app works. This is the path for people who want the 80 GB-class models without owning
+an 80 GB card.
 
 You are renting the machine, so you are the operator: the account, the spend, the network
 exposure, the model licences and applicable law are yours.
 
 ## Why a container here
 
-On your own hardware, a worker installing its dependencies at startup is merely
-slow. On rented hardware it is the worst possible moment — a network call, a dependency
-resolver and an ABI negotiation, each able to fail minutes into a metered session. It is
-also a bet on the host's Python: the worker's lock is a set of CPython 3.12 manylinux
-wheel hashes and it refuses to start on anything else.
+On your own hardware, installing dependencies at startup is merely slow. On rented
+hardware it is the worst possible moment: a network call, a dependency resolver and an ABI
+negotiation, each able to fail minutes into a metered session. The image's lock is a set
+of CPython 3.12 manylinux wheel hashes for the app's own dependencies.
 
 `docker/remote-gpu/Dockerfile` moves all of that to your machine, once. The image picks
 its own interpreter, so the 3.12 requirement is satisfied by construction.
@@ -51,24 +50,24 @@ fast for 1.7× the price is the cheaper card.
 
 ## 2. Get the image
 
-**Use the published one.** Each release pushes the worker image to GHCR, tagged
-with the worker's build id and built from the shipped default config:
+**Use the published one.** Each release pushes the session host image to GHCR,
+tagged with the app's build id and built from the shipped model slots:
 
 ```
 ghcr.io/wizards-ecosystem/wizards-brush-remote-gpu:<build-id>
 ```
 
-`python -c "from worker import build_id; print(build_id())"` prints the tag
+`python -c "from backend.app.version import build_id; print(build_id())"` prints the tag
 that matches your checkout, and the app's Start GPU control uses exactly that
 tag when `RUNPOD_IMAGE` is empty. Nothing to build, no registry of your own.
 
-**Build your own** when you have changed `worker/` (the build id changes with
+**Build your own** when you have changed the app (the build id changes with
 it, and no release published that tag) or want model slots other than the
 defaults baked in. From the repo root, with Docker running:
 
 ```bash
-make remote-gpu-config      # non-secret: model slots + reviewed revision pins
-make remote-gpu-image       # builds and tags with the build id
+make remote-gpu-image       # model slots as the image's .env, uv.lock as its
+                            # requirements, then builds and tags with the build id
 ```
 
 Then push it somewhere RunPod can pull from:
@@ -91,7 +90,9 @@ docker build --platform=linux/amd64 -f docker/remote-gpu/Dockerfile \
   -t wizards-brush-remote-gpu:<build-id>-cu130 .
 ```
 
-The image is about **12 GB**. It was 19.1 GB until the `nvidia/cuda` base went:
+The worker image was about **12 GB** (measured 2026-09-26); the session host image adds
+the app's other dependencies and has not been measured. It was 19.1 GB until the
+`nvidia/cuda` base went:
 torch's cu128 wheels already pull `nvidia-cudnn-cu12` and friends, so the base
 was carrying a second copy of CUDA for ~7 GB. A plain `python:3.12-slim` base
 keeps only what the host cannot supply — the driver comes from the container
@@ -102,20 +103,21 @@ Two rules that are not style preferences:
 - **`--platform=linux/amd64`.** RunPod hosts are x86_64. An arm64 image built on Apple
   Silicon fails with `exec format error` after the push, not before it.
 - **Never tag `latest`.** Hosts cache images per machine, so a mutable tag silently
-  serves stale code — the exact failure `/health`'s `build` fingerprint exists to catch.
+  serves stale code, the exact failure the host health's `build` exists to catch.
   Tag with the build id, which `make remote-gpu-image` does for you.
 
 ## 3. Decide where the weights live
 
-`REMOTE_GPU_ROOT` decides this, and it is the single most consequential setting. Under it
-go the HuggingFace cache, the HiDream checkout and everything else the worker downloads —
-realistically 150–250 GB if you enable image, edit and video.
+The image keeps every mutable path under `/app/data`: the HuggingFace cache, the HiDream
+checkout, the database and the host's uploads and outputs, realistically 150-250 GB if
+you enable image, edit and video. Where `/app/data` lives is the single most
+consequential choice.
 
-| Choice | Set it to | Rate | Survives |
+| Choice | Mount it at | Rate | Survives |
 |---|---|---|---|
-| Container disk | leave default | $0.10/GB/mo, running only | nothing |
-| Pod volume disk | `/workspace/wizards-brush` | $0.10 running, **$0.20 stopped** | stop, not terminate |
-| Network volume | `/workspace/wizards-brush` | $0.07/GB/mo | everything |
+| Container disk | nothing | $0.10/GB/mo, running only | nothing |
+| Pod volume disk | `/app/data` | $0.10 running, **$0.20 stopped** | stop, not terminate |
+| Network volume | `/app/data` | $0.07/GB/mo | everything |
 
 The counter-intuitive part: a 250 GB container disk costs about **$0.04/hr**, so a
 four-hour session pays $0.16 in storage and maybe $0.20 of GPU time re-pulling weights.
@@ -140,30 +142,29 @@ pattern.
 
 | Variable | Value |
 |---|---|
-| `REMOTE_GPU_SHARED_SECRET` | a real secret — `openssl rand -hex 32` |
+| `API_TOKEN` | a real secret: `openssl rand -hex 32` |
 | `HF_TOKEN` | a HuggingFace token, read-only scope is enough |
-| `REMOTE_GPU_ROOT` | `/workspace/wizards-brush` if you attached a volume |
 
-The worker refuses to start on an empty or placeholder secret.
+Mount a volume at `/app/data` if you attached one. The host refuses to start without
+`API_TOKEN`.
 
 **The secret is not optional.** The pod proxy URL is public and RunPod adds no
-authentication in front of it; the shared secret is the only thing between this GPU and
-anyone who finds the hostname.
+authentication in front of it; the token is the only thing between this GPU and anyone
+who finds the hostname.
 
 ## 5. Connect the app
 
-The worker prints its URL on startup:
+The pod's URL is:
 
 ```
 https://<pod-id>-8000.proxy.runpod.net
 ```
 
-Paste it into **Models and hardware -> Connection**, with the same secret. The pod id is stable
+Paste it into **Models and hardware -> Connection**, with the token as the secret. The pod id is stable
 across stop/start, so this URL is worth saving.
 
-The app's Diagnosis page should then report the GPU, the feature list, model
-availability, queue depth, free disk, and whether the worker is running an older build
-than your checkout.
+The app's Diagnosis page should then report the GPU, host RAM, the kinds the host runs,
+queue depth, free disk, and whether the host runs another build than your checkout.
 
 ## Measured, 2026-09-20
 
@@ -248,7 +249,7 @@ RUNPOD_GPU_TYPE=NVIDIA A100-SXM4-80GB
 
 `RUNPOD_IMAGE` is optional: empty runs the published image for your checkout's
 build id. Before creating anything, Start checks that tag exists on GHCR and
-refuses if it does not — an edited `worker/` has a build id no release
+refuses if it does not: an edited app has a build id no release
 published, and a pod that cannot pull its image bills while it tries. Set
 `RUNPOD_IMAGE` to your own push in that case.
 
@@ -257,13 +258,14 @@ rate before you press it and the running spend while it is up. Starting writes
 the pod's URL into settings for you; stopping terminates the pod and clears it.
 
 **Your model slots travel with the pod.** The published image bakes the shipped
-defaults, but the app hands your `.env`'s slots and knobs (`A100_IMAGE_MODEL`,
-`A100_IMAGE_MODEL_ALT`, `QWEN_EDIT_MODEL`, `VIDEO_MODEL`, the Lightning LoRAs,
-`PREVIEW_EVERY`, …) to the pod as environment, which the worker reads before its
-baked config. Naming an alternate image model in `.env` is therefore enough for
-the worker to advertise it and the picker to appear - no image of your own. The
-reviewed revision pins exist only for the shipped defaults; a slot you point at
-another repository follows that repository's current revision.
+defaults, but the app hands your `.env`'s model slots and knobs (every local and
+remote image slot, `QWEN_EDIT_MODEL`, the video models, the Lightning LoRAs,
+`PREVIEW_EVERY`, ...) to the pod as environment, which beats the baked `.env`.
+A host refuses a job whose model it resolves differently, so this is what keeps
+the two machines agreeing. Start also refuses before renting anything when no
+Remote GPU secret is set: the pod gets it as `API_TOKEN`, and a host without
+one does not start. The reviewed revision pins exist only for the shipped
+defaults; a slot you point at another repository follows its current revision.
 
 The pod is placed on a host whose driver is at least `RUNPOD_MIN_CUDA` (default
 `12.8`, the published image's torch build). Leave it empty only for an image
@@ -301,8 +303,9 @@ that pod. Canceling a job stops the generation, never the rental.
 ### Keeping the model cache
 
 By default a terminated pod takes its container disk with it, so the next start
-re-downloads the weights. Set `RUNPOD_NETWORK_VOLUME_ID` and the worker's cache
-moves to `/workspace`, which survives termination — at roughly $0.07/GB/month and
+re-downloads the weights. Set `RUNPOD_NETWORK_VOLUME_ID` and the volume is mounted
+at `/app/data`, where the image keeps everything, which survives termination, at
+roughly $0.07/GB/month and
 the cost of pinning every pod to that volume's data centre. The arithmetic in the
 storage section above still applies: this is buying time, not money.
 
@@ -318,16 +321,16 @@ Only Runpod has been built, so the interface has not yet been proved against a
 provider that does things differently. What a second one would run into:
 
 - **Vast.ai** runs a Docker image with env vars, like Runpod, but exposes a
-  plain `IP:port` rather than a ready HTTPS proxy URL. The worker leaves HTTPS
-  to the host, so that provisioner would have to supply it.
+  plain `IP:port` rather than a ready HTTPS proxy URL. The app leaves HTTPS
+  to the platform, so that provisioner would have to supply it.
 - **Lambda** rents VMs, not containers. `start()` would have to SSH in and run
   the image, which is a much larger shape than a single create call.
 
 Both are deferred, not declined.
 
 **The two credentials are not independent.** Pod env is readable back through
-Runpod's API, so anyone holding `RUNPOD_API_KEY` can read
-`REMOTE_GPU_SHARED_SECRET` from a running pod. That is normal for platform env
+Runpod's API, so anyone holding `RUNPOD_API_KEY` can read the pod's
+`API_TOKEN` from a running pod. That is normal for platform env
 vars; it means rotating one does not protect you from a leak of the other.
 
 ## What it actually costs
@@ -374,15 +377,15 @@ this scale. Set a lower one.
 ## Troubleshooting
 
 **Requests die at ~100 seconds with a 524.** The pod proxy runs through Cloudflare, which
-caps connection time at 100s. The worker and client already handle this — every POST
-returns a token immediately and the client polls `/result/{token}` — so if you see this,
-something is calling the worker directly rather than through the app.
+caps connection time at 100s. The client already handles this: a submit returns a job id
+at once and the client polls `/api/host/jobs/{id}`, so if you see this, something is
+calling the host directly rather than through the app.
 
 **"Running" but nothing answers.** Green means the container object exists, not that the
 service is up. A pod has reported `RUNNING` with `runtime: null` for ~7 minutes while it
 pulled the image, and `ssh` answered `container not found` the whole time. The app shows
-this as "pulling the worker image" and reports the provisioner's state separately from
-whether the worker answers. First boot also loads a model. Check the pod logs.
+this as "pulling the image" and reports the provisioner's state separately from
+whether the session host answers. Check the pod logs.
 
 **SSH into the pod does not work.** Runpod's SSH proxy never registered on either pod this
 was tested with, and it needs a PTY, which breaks `scp`. Use the **direct TCP** endpoint
@@ -393,8 +396,8 @@ That is PEP 668; it wants `--break-system-packages`. The Dockerfile avoids it by
 that base, which is one more reason to run the image rather than install onto a pod.
 
 **Your code changes did nothing.** You are on a cached image tag. Rebuild with a new
-build id and recreate the pod; `/health` reports `build` so the app's Diagnosis page will
-tell you when the worker is behind your checkout.
+build id and recreate the pod; the host reports `build` so the app's Diagnosis page will
+tell you when it runs other code than your checkout.
 
 **Zero GPU pods on restart** ("not enough free GPUs on the host machine"). You stopped a
 pod and someone else rented the card; with no volume, the container disk is gone too. Either
@@ -404,22 +407,20 @@ wait, or terminate and redeploy — and use a network volume so the data does no
 window of the stack: torch 2.10 or newer *and* transformers 4. The published
 image meets the torch floor since 2026-10-11 but ships transformers 5, on which
 the runner fails in its rotary-embedding setup (`KeyError: 'default'`,
-measured on an A100), so the worker leaves the slot out of `/health` and the
-app does not offer it. `/health` reports `versions`, so the Diagnosis page can
-tell you what a worker is actually running. Offering HiDream again means
+measured on an A100), so a host leaves `image_hidream` out of its features and
+the app does not offer it. Offering HiDream again means
 re-pinning the runner to a commit that supports transformers 5 and testing it
 on a pod.
 
 **An edit fails with CUDA out of memory while text-to-image works.** Read the
-worker log: every load step prints `vram after <stage>` and an eviction that
-leaves memory behind says so by name. On an older worker build the line after
-`edit lightning LoRA` jumps from 54 GiB to the whole card: the masked-inpaint
+host log: every load step prints `vram after <stage>` and an eviction that
+leaves memory behind says so by name. On a 0.1.x worker the line after
+`edit lightning LoRA` jumped from 54 GiB to the whole card: the masked-inpaint
 pipeline that shares the edit weights was built with `from_pipe`, which casts
-the shared modules to float32. Changing the quality tier does not help; a pod
-on the current image does.
+the shared modules to float32. The app never uses `from_pipe`.
 
-**LTX-2 refuses with a 507.** Its checkpoints are 150–200 GB and `_load_ltx` checks free
-space before starting a download that cannot finish. Unlike a fixed-disk notebook, here
+**LTX-2 is refused for disk.** Its checkpoints are 150-200 GB, and the fit check refuses
+before starting a download that cannot finish. Unlike a fixed-disk notebook, here
 you can simply provision a bigger disk — up to 4 TB.
 
 ## Model licences

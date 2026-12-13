@@ -18,7 +18,7 @@ export function ProgressBar({ job, preview }: { job: Job; preview?: string }) {
   const percent = Math.round((job.progress || 0) * 100);
   const done = job.status === "done";
   const failed = job.status === "error" || job.status === "canceled";
-  const lane = laneOf(job.kind, specs);
+  const lane = laneOf(job.kind, specs, job.params);
   const remaining = eta(job);
   const width = job.status === "queued" ? 4 : done ? 100 : percent;
   const colour = failed ? "bg-danger" : done ? "bg-ok" : lane === "Remote GPU" ? "bg-accent2" : "bg-accent";

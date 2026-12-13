@@ -141,14 +141,12 @@ def _rule(pattern: str | None, tip: str, *, oom: bool = False, clears_gpu: bool 
 
 # Ordered: the first match wins, so put the specific before the general.
 # "" is a direct caller with no queue kind: it keeps the cleanup and the guidance.
-_LOCAL_GPU_KINDS = ("", *operations.kinds(lambda e: e.backend == "local"))
+# Every handler runs on this machine's GPU; a session host's failure arrives
+# with its own tip (`remote.client.HostJobError`) and never matches a rule.
 _LOCAL_MODEL_KINDS = ("", *operations.kinds(lambda e: e.loads_local_model))
 _rule(None, "The GPU ran out of memory. Try a lower quality tier, a smaller "
             "batch, or fewer LoRAs — then run it again.",
-      oom=True, clears_gpu=True, kinds=_LOCAL_GPU_KINDS)
-_rule(None, "The remote accelerator ran out of memory. Lower quality, frame count, "
-            "or batch size and retry; the local model was left untouched.",
-      oom=True)
+      oom=True, clears_gpu=True)
 _rule(r"mat1 and mat2 shapes|size mismatch for|shape.*invalid for input",
       "This usually means a LoRA was built for a different model than the one "
       "loaded. Check the LoRA's architecture in the picker.")
@@ -165,10 +163,10 @@ _rule(r"ControlNet cannot run with CPU offload",
 _rule(r"(?:Remote GPU|Colab) is not connected|no url set",
       "No Remote GPU service is configured. Paste its HTTPS URL into Settings.")
 _rule(r"(?:Remote GPU|Colab) lost this job|session expired",
-      "The Remote GPU worker restarted, so it no longer has this job. Restart "
-      "the worker if needed, then queue the job again.")
+      "The session host restarted, so it no longer has this job. Start a new "
+      "session if needed, then queue the job again.")
 _rule(r"(?:Remote GPU|Colab) connection lost|(?:Remote GPU|Colab) unreachable",
-      "The Remote GPU connection dropped. Check that the worker and its HTTPS "
+      "The Remote GPU connection dropped. Check that the session host and its HTTPS "
       "route are still running, then retry.", severity=Severity.transient)
 _rule(r"(?:Remote GPU|Colab) (?:error )?(?:401|403)|tunnel.*(?:401|403)",
       "The Remote GPU route refused this request. Confirm that its URL and shared "

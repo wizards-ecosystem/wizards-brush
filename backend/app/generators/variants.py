@@ -53,7 +53,9 @@ class Variant(NamedTuple):
     # never depends on table order.
     aliases: tuple[str, ...] = ()
     # A regional detail pass runs only `denoise * steps` callbacks. Each model
-    # needs enough requested steps to leave a useful partial schedule.
+    # needs enough requested steps to leave a useful partial schedule. A
+    # step-distilled model keeps the schedule it was distilled on, so its
+    # strength runs whole steps of it (`latent_start`).
     refine_steps: int = 12
     # Hub access is needed only for a cold fetch; a complete local snapshot can
     # still be used offline after the token is removed.
@@ -74,7 +76,7 @@ VARIANTS: tuple[Variant, ...] = (
             refine_steps=28, cfg_truncation=0.7),
     Variant("local", "klein", "local_image_model_klein", "local_klein", 1.0, 4,
             "FLUX.2-klein 4B: four-step realtime model for 4070-class GPUs.",
-            refine_steps=8),
+            refine_steps=4),
     Variant("local", "sdxl", "local_image_model_sdxl", "local_sdxl", 3.5, 30,
             "Configured SDXL checkpoint: deep LoRA ecosystem and a fixed ~1 MP bucket.",
             refine_steps=30),

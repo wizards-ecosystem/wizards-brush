@@ -183,7 +183,7 @@ script. A source was considered mined only after:
 | Corrupt runtime-settings quarantine | Adopt | byte-preserving rename, warning in Settings, writes blocked if preservation fails |
 | Complete configuration documentation test | Adopt | every public env key must appear in `.env.example` |
 | Diagnosis instead of one-time wizard | Adopt | rerunnable GPU/profile/model/cache/disk/Remote GPU/credential page |
-| Live backend capability gating | Adopt | controls follow the Remote GPU worker's reported build/features, not hopeful local config |
+| Live backend capability gating | Adopt | controls follow the session host's reported build/features, not hopeful local config |
 | Build identity across remote boundary | Adopt | Remote GPU build hash and stale warning |
 | SSRF guard on outbound Remote GPU URL | Adopt | HTTPS scheme, credentials/query rejection, and literal private/loopback rejection; secret never sent to invalid target |
 | Error classification with severity and retry meaning | Adapt | fatal/transient/warning/notice drives retry, UI, and GPU cleanup |

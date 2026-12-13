@@ -144,7 +144,7 @@ then any Host that presents the token is accepted. See
 | `annotate_assets` | Rate, favourite, tag, file into collections, trash or restore. |
 | `evaluate` | What the checks found on an image; run them again; list and run proposed fixes. |
 | `references` | Saved characters, outfits, styles and scenes: list, get, save, archive, identity summary, score. |
-| `training` | Train a character's LoRA adapter here: plan, start, list, get, cancel, resume, delete. |
+| `training` | Train a character's LoRA adapter here or on the session host: plan, start, list, get, cancel, resume, delete. |
 | `presets` | Versioned studio presets: list, get, revisions, save, update, clone, archive. |
 | `recipes` | Saved recipes: list, get, save. Run one with `run`. |
 | `variant_set` | Batches over named axes: preview, create, status, cancel, retry, rerun one item. |
@@ -154,7 +154,7 @@ then any Host that presents the token is accepted. See
 A tool with an `action` argument does what that action names. `body` is the
 JSON body of the matching HTTP route, checked by the same model, so the
 [HTTP guide](api.md) documents every field. None of the tools starts or rents
-hardware, changes the routing policy (whether Auto may use a remote worker is
+hardware, changes the routing policy (whether Auto may use a session host is
 the person's choice in Settings), or changes a secret or the network exposure.
 That policy governs preset requests to `run`. A turn runs on this machine
 when it can and otherwise on a connected Remote GPU, whatever the policy;
@@ -241,6 +241,17 @@ names the `model_variant` setting that would use it. Setting
 the reference images are still sent; `null` clears it. The stored job carries the adapter as an
 ordinary `loras` entry, so a rerun replays it.
 
+When an adapter is applied and the kind has finishing, the compiler also
+turns on face detail for small faces (`finish: custom`, `post_detail: true`,
+`detail_faces: small`, keeping an upscale the state asked for), so a
+full-body shot's face is re-rendered with the same model, adapter and
+identity references (`face_detail_on`). Faces already larger than about a
+ninth of the image's side are left as they are, and the output's `post`
+record counts both. `state.settings.face_detail: false` turns it off
+(`face_detail_off`); a finishing the state set that already details faces
+is left alone (`face_detail_as_set`), and `finish: photoreal` cannot carry a
+detail pass (`face_detail_not_applied`). See [Face detail](api.md#face-detail).
+
 #### A region without painting
 
 `intent.mask` takes a mask asset id or a shape, in fractions 0 to 1 of the
@@ -311,7 +322,7 @@ more instead of the same again) and `replay` (a preset job, `mode: exact` or
 
 `cancel` reports one of `removed_from_queue` (it never ran),
 `cancellation_requested` (it is running; the lane stops it at its next step,
-and a Remote GPU job's polling loop tells the worker), `canceled`,
+and a remote job's polling loop tells the session host), `canceled`,
 `settled_otherwise` (it finished first) or `already_settled`. Until the job
 settles, `settled` is false. `timeout` waits for that. Saved outputs are kept.
 
@@ -453,19 +464,25 @@ and why, the settings, `estimate_minutes`, `peak_vram_gb`, whether it
 `fits` this card (with `would_fit` settings when not) and `problems`, every
 reason it cannot run. `start` takes the same body plus `captions` and
 answers at once with the run id and its job; a run takes tens of minutes and
-holds the local GPU until it finishes or is canceled, so other local jobs
-wait. A repeated `request_id` returns the same run (`duplicate: true`).
-`list` (optionally for one `character`) and `get` give the phase, progress,
+holds its device's GPU until it finishes or is canceled, so other jobs on that
+device wait. `device` in the body of `plan`, `start` and `resume` is `local`
+(the default) or `remote`: the connected session host trains, judged by its
+card, while the run here mirrors its phase, checkpoints and estimates, and the
+adapter is attached here. `remote` with no host is `remote_offline`; `resume`
+without `device` continues where the last job ran. A repeated `request_id`
+returns the same run (`duplicate: true`).
+`list` (optionally for one `character`) and `get` give the phase, `device`, progress,
 the chosen checkpoint and scale and whether the adapter was `attached`;
 `get` adds the likeness numbers under `estimates`, which are automated
-estimates from the app's face model, never a judgement of the adapter.
+estimates from the app's face model, never a judgement of the adapter, and
+`restarts` when training started again on another device.
 `cancel` cancels the run's job as `job` `cancel` does, and `resume` queues
 an unfinished run again from its last saved checkpoint. `delete {detach}`
 removes the run, its files and its adapter; an attached adapter is refused
 (`attached`, naming the character) unless `detach: true`. Results hold ids,
 counts and scores, never a path, a face vector or an image. Nothing is
 downloaded but the base model from the configured model source, and no
-hardware is rented. `capabilities` lists a character's attached adapters
+hardware is rented: a remote run uses a host that is already connected. `capabilities` lists a character's attached adapters
 under its `characters` entry, with the model `variants` that apply each one.
 A `turn` whose identity is that character applies the adapter when the job's
 model is one of them (see the `character_adapters` setting under `turn`).
@@ -611,7 +628,6 @@ aliases.
 | `preview_sprite_export`, `create_sprite_export`, `get_artifact`, `fetch_artifact` | `export` |
 | `list_canvases`, `get_canvas`, `create_canvas`, `save_canvas`, `flatten_canvas`, `add_canvas_layer` | `canvas` |
 | `list_resources`, `get_resource`, `rescan_resources` | HTTP only: `/api/resources` |
-| `prepare_resource_on_remote`, `resource_preparation_status` | HTTP only: copying to a Remote GPU worker stays a person's action |
 
 The resources `brush://kinds`, `brush://kinds/{kind}`, `brush://jobs/{id}`,
 `brush://recipes` and `brush://recipes/{key}` were removed too; their content
@@ -687,11 +703,11 @@ the client's message stream stays valid JSON.
 
 These are development tools, not part of the product.
 
-- `scripts/dev_fake_worker.py` is a stand-in Remote GPU worker. It speaks the
-  worker protocol and answers every image, edit and inpaint request with a
-  Pillow placeholder. `--delay`, `--slow-prompt` and `--fail-prompt` make jobs
+- `scripts/dev_fake_worker.py` is a stand-in session host. It answers
+  `/api/host/health` and runs `image_colab`, `image_edit` and `inpaint_remote`
+  with a Pillow placeholder. `--delay`, `--slow-prompt` and `--fail-prompt` make jobs
   slow or failing.
-- `python scripts/dev_scratch_app.py <name> [port]` starts that worker and an
+- `python scripts/dev_scratch_app.py <name> [port]` starts that stand-in and an
   app with its own library under `.runtime/tmp/<name>/`, the local GPU
   hidden, so every job runs on the stand-in. `stop <name>` stops both.
 - `scripts/mcp_cli.py` lists the tools and calls them over streamable HTTP,

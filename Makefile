@@ -3,7 +3,7 @@ PROJECT_ENV = source scripts/project-env.sh &&
 .DEFAULT_GOAL := help
 
 .PHONY: host-check install setup bootstrap install-nunchaku migrate dev start stop browser browser-dev build models models-status \
-	benchmark-local-plan benchmark-local benchmark-a100-plan benchmark-a100 remote-gpu-lock remote-gpu-config remote-gpu-image test clean-gens \
+	benchmark-local-plan benchmark-local benchmark-a100-plan benchmark-a100 remote-gpu-config remote-gpu-requirements remote-gpu-image test clean-gens \
 	clean clean-build clean-cache clean-runtime lint typecheck check release-check doctor offline-check \
 	optional-check sbom-check release-layout-check release-bundle mcp-stdio help
 
@@ -58,30 +58,30 @@ benchmark-local-plan: ## print the two-prompt local smoke matrix; queue nothing
 benchmark-local: ## run the two-prompt local matrix and validate every result
 	$(PROJECT_ENV) .venv/bin/python scripts/sampling_matrix.py --smoke --wait
 
-benchmark-a100-plan: ## print the two-prompt Remote GPU matrix; no live worker needed
+benchmark-a100-plan: ## print the two-prompt Remote GPU matrix; no session needed
 	$(PROJECT_ENV) .venv/bin/python scripts/a100_sampling_matrix.py --smoke --dry-run
 
-benchmark-a100: ## run the two-prompt A100 matrix against a live Remote GPU worker
+benchmark-a100: ## run the two-prompt A100 matrix against a live remote session
 	$(PROJECT_ENV) .venv/bin/python scripts/a100_sampling_matrix.py --smoke --wait
 
-remote-gpu-lock: ## re-resolve the worker's hashed dependency closure from the app's own pins
-	$(PROJECT_ENV) .venv/bin/python scripts/lock_remote_gpu.py
+remote-gpu-config: ## write the non-secret model slots the session host image bakes in
+	$(PROJECT_ENV) .venv/bin/python scripts/make_remote_gpu_config.py docker/remote-gpu/remote-gpu-config.env
 
-remote-gpu-config: ## write the non-secret worker config the container image bakes in
-	$(PROJECT_ENV) .venv/bin/python scripts/make_remote_gpu_config.py docker/remote-gpu/remote-gpu-config.json
+remote-gpu-requirements: ## export uv.lock, with hashes, as the session host image's requirements
+	$(PROJECT_ENV) .venv/bin/python scripts/image_requirements.py docker/remote-gpu/requirements.txt
 
-remote-gpu-image: remote-gpu-config ## build the Remote GPU container image (tag from the build id)
+remote-gpu-image: remote-gpu-config remote-gpu-requirements ## build the session host container image (tag from the build id)
 	$(PROJECT_ENV) docker build --platform=linux/amd64 \
 	  -f docker/remote-gpu/Dockerfile \
-	  -t wizards-brush-remote-gpu:$$($(PROJECT_ENV) .venv/bin/python -c "from worker import build_id; print(build_id())") .
+	  -t wizards-brush-remote-gpu:$$($(PROJECT_ENV) .venv/bin/python -c "from backend.app.version import build_id; print(build_id())") .
 
 test:         ## run the backend test suite
 	$(PROJECT_ENV) .venv/bin/python -m pytest tests -q
 
-lint:         ## run ruff over backend, tests, scripts, and the remote runner
-	$(PROJECT_ENV) .venv/bin/ruff check backend worker tests scripts
+lint:         ## run ruff over backend, tests and scripts
+	$(PROJECT_ENV) .venv/bin/ruff check backend tests scripts
 
-typecheck:    ## type-check backend, tests, scripts, and remote runner
+typecheck:    ## type-check backend, tests and scripts
 	$(PROJECT_ENV) .venv/bin/python -m mypy
 
 check:        ## everything CI runs: backend (ruff/mypy/pytest) + frontend (lint/format/test/build)

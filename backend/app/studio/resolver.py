@@ -34,6 +34,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import operations
+from ..controls import visible
 from ..edit_references import Binding, EditRequest, RoleGroup, SetRef
 from ..engine.families import required_for
 from ..engine.identify import Evidence, for_model
@@ -138,7 +139,7 @@ class ResolveRequest(BaseModel):
     target: contracts.Target = "auto"
     allow_remote: bool = Field(
         default=False,
-        description="Let auto routing choose a connected remote worker, and send the inputs "
+        description="Let auto routing choose a connected session host, and send the inputs "
                     "this request names to it. Never starts or rents hardware.")
     seed: int | None = Field(default=None, ge=0, le=2**32 - 1)
     capability_revision: str | None = Field(default=None, max_length=80)
@@ -266,15 +267,6 @@ def _check(control: Mapping[str, Any], value: Any, values: Mapping[str, Any],
                            suggestions=error.suggestions) from None
 
 
-def _visible(control: Mapping[str, Any], values: Mapping[str, Any]) -> bool:
-    rule = control.get("show_if")
-    if not isinstance(rule, Mapping):
-        return True
-    want = rule.get("equals")
-    got = values.get(str(rule.get("field")))
-    return got in want if isinstance(want, list) else got == want
-
-
 def _render(template: str, slots: Mapping[str, str]) -> str:
     """The fixed grammar, then separator clean-up.
 
@@ -389,8 +381,8 @@ def _resolve(request: ResolveRequest, ctx: Context,
         origins["notes"] = ("override" if any(b["origin"] == "override" for b in bound.values())
                             else "preset")
     prompt = _prompt(prompt_request, preset, values, origins)
-    adapters, loras = _adapters(request, preset, ctx, model_facts, slot, target, known, blockers,
-                                warnings)
+    adapters, loras = _adapters(request, preset, ctx, model_facts, slot, target, known, values,
+                                blockers, warnings)
     finish = _finish(request, preset, ctx, warnings)
     if stage_only:
         return {
@@ -655,7 +647,7 @@ def _candidates(operation: str, model_id: str, ctx: Context) -> list[dict[str, A
             if not remote.get("connected"):
                 issues.append(_issue(
                     "target_unavailable", "the Remote GPU is not connected", field="target",
-                    action="Start or connect the Remote GPU worker (this request never "
+                    action="Start or connect a session host (this request never "
                            "starts paid hardware)."))
         out.append({"target": target, "kind": kind, "slot": slot, "issues": issues})
     return out
@@ -777,7 +769,7 @@ def _settings(request: ResolveRequest, preset: contracts.PresetDefinition | None
         values[name] = forced
         origins[name] = "runtime"
     for name, control in known.items():
-        if origins.get(name) == "override" and not _visible(control, values):
+        if origins.get(name) == "override" and not visible(control, values, {}):
             rule = control.get("show_if") or {}
             warnings.append(_issue(
                 "ignored_override",
@@ -839,7 +831,8 @@ def _prompt(request: ResolveRequest, preset: contracts.PresetDefinition | None,
 
 def _adapters(request: ResolveRequest, preset: contracts.PresetDefinition | None, ctx: Context,
               model: dict[str, Any], slot: Slot | None, target: str | None,
-              known: dict[str, dict[str, Any]], blockers: list[dict[str, Any]],
+              known: dict[str, dict[str, Any]], values: Mapping[str, Any],
+              blockers: list[dict[str, Any]],
               warnings: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     from ..modelprobe import compatible
 
@@ -885,20 +878,19 @@ def _adapters(request: ResolveRequest, preset: contracts.PresetDefinition | None
                 block("incompatible_resource",
                       f"adapter {index + 1} declares it is for {', '.join(pinned)}, not "
                       f"{slot.variant}", "Choose a model it is made for, or remove it.")
-            if target == "remote":
-                block("adapters_unsupported_on_target",
-                      "the Remote GPU worker does not apply your adapters yet; they would be "
-                      "dropped", "Run on Local, or remove the adapters.")
-            elif target == "local":
+            if known and ("loras" not in known or not visible(known["loras"], values, known)):
+                where = ("on the session host" if values.get("device") == "remote"
+                         else "here")
+                block("adapters_unsupported_for_model",
+                      f"{model['repo'] or 'this model'} does not take user adapters {where} "
+                      "(its pipeline or its loaded quantization cannot apply them); they would "
+                      "be dropped", "Choose a model that takes adapters, or remove them.")
+            elif target is not None:
                 path = ctx.adapter_path(rid)
                 entry["library_path"] = path
                 if path is None:
                     block("resource_not_ready", f"adapter {index + 1} has no copy in the LoRA "
                           "library", "Import the adapter, or rescan the library.")
-                elif known and "loras" not in known:
-                    block("adapters_unsupported_for_model",
-                          "this model's loaded quantization cannot merge adapters",
-                          "Change LOCAL_QUANT, choose another model, or remove the adapters.")
                 elif entry["status"] == "ok":
                     lora: dict[str, Any] = {"path": path, "weight": adapter.strength}
                     if adapter.text_encoder_strength is not None:
