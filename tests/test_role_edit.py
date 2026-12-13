@@ -530,7 +530,7 @@ def test_rerun_replays_the_same_plan(client, enqueued, cast, faces, klein_slot):
 
 # ---- the remote handler -------------------------------------------------------------------------
 @pytest.fixture()
-def remote(monkeypatch):
+def remote(monkeypatch, host_runs_here):
     calls: list[dict] = []
 
     def edit_image(images, *, prompt, **_kw):
@@ -538,7 +538,6 @@ def remote(monkeypatch):
         return Image.new("RGB", (64, 48), (0, 0, 0))
 
     monkeypatch.setattr(pipelines, "edit_image", edit_image)
-    monkeypatch.setattr(qmod, "_host_handler", op_registry.handler)
     return calls
 
 

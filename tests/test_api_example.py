@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from backend.app import operations, queue
 from backend.app.generators import pipelines
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,9 +36,7 @@ def _fake_edit(images, *, prompt, cb, **_kwargs):
 
 
 @pytest.fixture()
-def session_here(monkeypatch):
-    """The remote session is this process: its lane runs the kind's handler."""
-    monkeypatch.setattr(queue, "_host_handler", operations.handler)
+def session_here(monkeypatch, host_runs_here):
     monkeypatch.setattr(pipelines, "edit_image", _fake_edit)
 
 

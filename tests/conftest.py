@@ -144,6 +144,34 @@ def no_queue(monkeypatch):
     return
 
 
+@pytest.fixture()
+def host_runs_here(monkeypatch):
+    """The session host is this process: a job sent to the remote device runs
+    its kind's own handler. Only jobs created after the fixture starts get it;
+    an older job a live lane picks up raises instead of reaching a pipeline
+    after another test's fakes are gone."""
+    from sqlmodel import func, select
+
+    from backend.app import db, operations
+    from backend.app import queue as qmod
+    from backend.app.models import Job
+
+    with db.session() as s:
+        floor = s.exec(select(func.max(Job.id))).one() or 0
+
+    def host_handler(kind: str):
+        handler = operations.handler(kind)
+
+        def run(job_id, params, cb):
+            if job_id <= floor or handler is None:
+                raise RuntimeError(f"job {job_id} was not submitted by this test")
+            return handler(job_id, params, cb)
+
+        return run
+
+    monkeypatch.setattr(qmod, "_host_handler", host_handler)
+
+
 @pytest.fixture(autouse=True)
 def _remote_gpu_answers(request, monkeypatch):
     """The suite has no remote session. The job API and Variant Set creation
