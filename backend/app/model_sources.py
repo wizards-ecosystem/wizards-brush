@@ -8,6 +8,7 @@ from __future__ import annotations
 
 MODEL_REVISIONS: dict[str, str] = {
     "Tongyi-MAI/Z-Image-Turbo": "f332072aa78be7aecdf3ee76d5c247082da564a6",
+    "black-forest-labs/FLUX.2-klein-4B": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
     "Qwen/Qwen-Image-2512": "25468b98e3276ca6700de15c6628e51b7de54a26",
     "HiDream-ai/HiDream-O1-Image": "0b0901d99f200389e138c61946af1185f5f49a13",
     "Qwen/Qwen-Image-Edit-2511": "6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9",

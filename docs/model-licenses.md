@@ -16,7 +16,7 @@ an engineering inventory, not legal advice.
 | --- | --- | --- | --- |
 | `LOCAL_IMAGE_MODEL` - [Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) | Enabled | Apache-2.0 | Starter local checkpoint |
 | `LOCAL_IMAGE_MODEL_HQ` - [Z-Image](https://huggingface.co/Tongyi-MAI/Z-Image) | Disabled | Apache-2.0 | Optional larger local quality slot |
-| `LOCAL_IMAGE_MODEL_KLEIN` - [FLUX.2-klein-4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) | Disabled | Apache-2.0 | The 4B checkpoint is Apache-2.0; other Klein sizes can use different terms |
+| `LOCAL_IMAGE_MODEL_KLEIN` - [FLUX.2-klein-4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) | Enabled | Apache-2.0 | Local reference editing; downloaded on first use. The 4B checkpoint is Apache-2.0; other Klein sizes can use different terms |
 | `LOCAL_IMAGE_MODEL_CHROMA` - [Chroma1-HD](https://huggingface.co/lodestones/Chroma1-HD) | Disabled | Apache-2.0 | Optional compatibility slot |
 | `LOCAL_IMAGE_MODEL_FLUX` - [FLUX.1-dev](https://huggingface.co/black-forest-labs/FLUX.1-dev) | Disabled | Non-commercial model license | Gated and not an open-source model license |
 | `LOCAL_IMAGE_MODEL_SDXL` | Disabled | User-selected | The slot accepts many checkpoints; audit the exact repository |

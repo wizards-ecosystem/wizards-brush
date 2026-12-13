@@ -78,7 +78,8 @@ class Settings(BaseSettings):
     # validates on 4070-class cards at roughly 13 GB VRAM.  Kept in its own slot
     # because its distilled 4-step / CFG-1 recipe is not compatible with the
     # older FLUX.1 compatibility slot below.
-    local_image_model_klein: str = Field(default="", alias="LOCAL_IMAGE_MODEL_KLEIN")
+    local_image_model_klein: str = Field(default="black-forest-labs/FLUX.2-klein-4B",
+                                         alias="LOCAL_IMAGE_MODEL_KLEIN")
     # Optional legacy-family slots. Empty by default: the two official Z-Image
     # checkpoints are the strongest practical choices on the target 16 GB card,
     # and a clean install should not silently download another 60+ GB of older

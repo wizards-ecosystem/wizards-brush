@@ -208,9 +208,12 @@ def test_local_guidance_declares_a_variant_dependent_default():
         g = next(c for c in spec["controls"] if c["name"] == "guidance")
         assert g["defaults_by"]["field"] == "model_variant"
         assert g["defaults_by"]["map"] == expected
-        # Every offered model must be selectable, and every CFG in range.
+        # A form offers the models whose family has its operation (FLUX.2 klein
+        # has no image-to-image), each with its own CFG in range.
         picker = next(c for c in spec["controls"] if c["name"] == "model_variant")
-        assert set(picker["options"]) == set(expected)
+        assert picker["options"] and set(picker["options"]) <= set(expected)
+        if spec_id == "image_local":
+            assert set(picker["options"]) == set(expected)
         for name, cfg in expected.items():
             assert g["min"] <= cfg <= g["max"], f"{name} CFG {cfg} outside the slider"
 
