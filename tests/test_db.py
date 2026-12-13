@@ -145,7 +145,7 @@ def test_a_purged_id_is_never_handed_out_again():
 
     job = db.create_job("image_local", {})
     with db.session() as s:
-        s.exec(sa_delete(Job).where(col(Job.id) == job.id))  # type: ignore[call-overload]
+        s.exec(sa_delete(Job).where(col(Job.id) == job.id))
         s.commit()
     assert db.create_job("image_local", {}).id > job.id
 

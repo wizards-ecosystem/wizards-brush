@@ -418,7 +418,8 @@ def test_the_compiled_turn_counts_the_images_its_jobs_make(client, no_queue):
                      intent={"operation": "generate", "count": 4},
                      state={"settings": {"backend": "remote", "combinatorial": True}}))
     made = [db.get_job(j["id"]) for j in turn["jobs"]]
-    assert sum(int(j.params.get("batch") or 1) for j in made) == 2
+    batches = [int(j.params.get("batch") or 1) for j in made if j is not None]
+    assert len(batches) == 2 and sum(batches) == 2
     assert (turn["compiled"]["images"], turn["compiled"]["job_count"]) == (2, 2)
     assert "intent.count" in {u["field"] for u in turn["compiled"]["unused"]}
     batch = _ok(_post(client, sid, compile=True, dry_run=True, text="a cup",
