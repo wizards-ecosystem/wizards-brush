@@ -1,9 +1,11 @@
 """Which family a model belongs to, and on what evidence.
 
 The class name in a cached `model_index.json` decides. The repository name is
-consulted only when no index can be read, and the answer says so. This never
-touches the network: a model that has not been downloaded is identified by its
-name until it has been.
+consulted when no index can be read, and the answer says so. A class no family
+registers contradicts a name that points at a registered family, so that model
+is unknown; a name pointing at a family with no specification here (a video
+model) keeps its key. This never touches the network: a model that has not been
+downloaded is identified by its name until it has been.
 """
 from __future__ import annotations
 
@@ -94,10 +96,13 @@ def for_model(model_id: str) -> Identification:
     declared = _declared_class(model_id)
     if declared:
         spec = by_class(declared)
-        if spec is None:
+        if spec is not None:
+            return Identification(model_id, spec.id, Evidence.CLASS_NAME, spec, declared)
+        named = guess_from_name(model_id)
+        if named == "unknown" or by_id(named) is not None:
             return Identification(model_id, "unknown", Evidence.UNKNOWN,
                                   pipeline_class=declared)
-        return Identification(model_id, spec.id, Evidence.CLASS_NAME, spec, declared)
+        return Identification(model_id, named, Evidence.NAME_GUESS, pipeline_class=declared)
     guess = guess_from_name(model_id)
     if guess == "unknown":
         return Identification(model_id, "unknown", Evidence.UNKNOWN)

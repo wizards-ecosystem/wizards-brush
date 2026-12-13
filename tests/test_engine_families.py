@@ -143,6 +143,14 @@ def test_an_unregistered_class_is_unknown_and_restricts_nothing(hub):
     assert all(identified.allows(op) for op in Operation)
 
 
+def test_an_unregistered_class_keeps_the_key_of_a_family_with_no_specification(hub):
+    hub("someone/wan-finetune", "WanPipeline")
+    identified = for_model("someone/wan-finetune")
+    assert (identified.family, identified.evidence, identified.spec) == (
+        "wan", Evidence.NAME_GUESS, None)
+    assert identified.pipeline_class == "WanPipeline"
+
+
 def _fake_diffusers(monkeypatch, tmp_path, class_name: str, **classes: type) -> None:
     index = tmp_path / "model_index.json"
     index.write_text(json.dumps({"_class_name": class_name}))
