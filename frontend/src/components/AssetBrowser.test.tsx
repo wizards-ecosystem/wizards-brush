@@ -22,8 +22,21 @@ const make = (id: number, prompt = `asset ${id}`): Asset => ({
   tags: [],
 });
 
-const mocks = vi.hoisted(() => ({ assets: vi.fn(), revision: 0 }));
-vi.mock("../api/client", () => ({ api: { assets: mocks.assets } }));
+const mocks = vi.hoisted(() => ({
+  assets: vi.fn(),
+  asset: vi.fn(),
+  evaluations: vi.fn(),
+  corrections: vi.fn(),
+  revision: 0,
+}));
+vi.mock("../api/client", () => ({
+  api: {
+    assets: mocks.assets,
+    asset: mocks.asset,
+    evaluations: mocks.evaluations,
+    corrections: mocks.corrections,
+  },
+}));
 vi.mock("../store/useStore", () => ({
   useStore: (select: (state: unknown) => unknown) => select({ assetRevision: mocks.revision }),
 }));
@@ -162,6 +175,61 @@ describe("AssetBrowser", () => {
     fireEvent.click(show);
     await screen.findByRole("button", { name: "Open image: fresh arrival" });
     expect(screen.getByRole("button", { name: "Open image: asset 300" })).toBeInTheDocument();
+  });
+
+  it("marks findings from the list response alone, with no request per tile", async () => {
+    const findings = [
+      { check: "exposure", issue: "clipped", tier: "objective" as const, status: "warn" as const, count: 1 },
+    ];
+    const library = Array.from({ length: 40 }, (_, n) => ({
+      ...make(40 - n),
+      evaluation:
+        n % 2
+          ? { counts: { pass: 4 }, worst: "pass" as const, findings: [] }
+          : { counts: { pass: 3, warn: 1 }, worst: "warn" as const, findings },
+    }));
+    mocks.assets.mockImplementation(serve(() => library));
+    render(<Harness />);
+    await screen.findByRole("button", { name: "Open image: asset 40" });
+    const marks = screen.getAllByRole("img", { name: "Clipped pixels" });
+    expect(marks.length).toBe(Math.ceil(mounted() / 2));
+    expect(mocks.assets).toHaveBeenCalledTimes(1);
+    expect(mocks.asset).not.toHaveBeenCalled();
+    expect(mocks.evaluations).not.toHaveBeenCalled();
+    expect(mocks.corrections).not.toHaveBeenCalled();
+  });
+
+  it("updates a loaded tile in place when its checks land", async () => {
+    let library = Array.from({ length: 5 }, (_, n) => make(5 - n));
+    mocks.assets.mockImplementation(serve(() => library));
+    const view = render(<Harness />);
+    await screen.findByRole("button", { name: "Open image: asset 5" });
+    expect(screen.queryByRole("img", { name: "Soft face" })).toBeNull();
+
+    library = library.map((asset) =>
+      asset.id === 4
+        ? {
+            ...asset,
+            evaluation: {
+              counts: { warn: 1 },
+              worst: "warn" as const,
+              findings: [
+                {
+                  check: "sharpness",
+                  issue: "soft_face",
+                  tier: "objective" as const,
+                  status: "warn" as const,
+                  count: 1,
+                },
+              ],
+            },
+          }
+        : asset,
+    );
+    mocks.revision = 1;
+    view.rerender(<Harness />);
+    expect(await screen.findByRole("img", { name: "Soft face" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Show \d+ new/ })).toBeNull();
   });
 
   it("moves one roving tab stop with the arrow keys and toggles with Space", async () => {

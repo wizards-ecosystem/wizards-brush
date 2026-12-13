@@ -21,6 +21,7 @@ export function Gallery() {
   const [kind, setKind] = useState<"" | "image" | "video">("");
   const [search, setSearch] = useState("");
   const [favoriteOnly, setFavoriteOnly] = useState(false);
+  const [findingsOnly, setFindingsOnly] = useState(false);
   const [minimumRating, setMinimumRating] = useState(0);
   const [sort, setSort] = useState("newest");
   const [compare, setCompare] = useState<[Asset, Asset] | null>(null);
@@ -42,8 +43,9 @@ export function Gallery() {
       favorite: favoriteOnly || undefined,
       min_rating: minimumRating || undefined,
       collection_id: collectionId ?? undefined,
+      has_findings: findingsOnly || undefined,
     }),
-    [sort, q, kind, favoriteOnly, minimumRating, collectionId],
+    [sort, q, kind, favoriteOnly, minimumRating, collectionId, findingsOnly],
   );
   const feed = useAssetFeed(query);
   const items = feed.items;
@@ -109,6 +111,7 @@ export function Gallery() {
     search ||
     kind ||
     favoriteOnly ||
+    findingsOnly ||
     minimumRating ||
     collectionId != null ||
     sort !== "newest"
@@ -117,6 +120,7 @@ export function Gallery() {
     setSearch("");
     setKind("");
     setFavoriteOnly(false);
+    setFindingsOnly(false);
     setMinimumRating(0);
     setSort("newest");
     setCollectionId(null);
@@ -126,6 +130,7 @@ export function Gallery() {
     setSearch(state.q ?? "");
     setKind((state.kind as "" | "image" | "video") ?? "");
     setFavoriteOnly(Boolean(state.favorite));
+    setFindingsOnly(Boolean(state.has_findings));
     setMinimumRating(state.min_rating ?? 0);
     setSort(state.sort ?? "newest");
     setCollectionId(state.collection_id ?? null);
@@ -204,6 +209,22 @@ export function Gallery() {
           />
         </span>
       </button>
+      <button
+        className={`flex w-full items-center justify-between border-y border-edge py-3 text-sm ${findingsOnly ? "text-accent" : "text-muted hover:text-ink"}`}
+        onClick={() => setFindingsOnly((value) => !value)}
+        aria-pressed={findingsOnly}
+      >
+        <span className="flex items-center gap-2">
+          <Icon name="alert" size={16} /> Has findings
+        </span>
+        <span
+          className={`h-5 w-9 rounded-full p-0.5 transition-colors ${findingsOnly ? "bg-accent" : "bg-edge"}`}
+        >
+          <span
+            className={`block size-4 rounded-full bg-bg transition-transform ${findingsOnly ? "translate-x-4" : ""}`}
+          />
+        </span>
+      </button>
       {footer}
     </div>
   );
@@ -255,6 +276,14 @@ export function Gallery() {
             >
               <Icon name="heart" size={14} /> Favorites
             </button>
+            <button
+              className={`btn text-xs ${findingsOnly ? "border-accent text-accent" : ""}`}
+              onClick={() => setFindingsOnly((value) => !value)}
+              aria-pressed={findingsOnly}
+              title="Images whose latest checks flagged something, measured or estimated"
+            >
+              <Icon name="alert" size={14} /> Has findings
+            </button>
             <label>
               <span className="sr-only">Minimum rating</span>
               <select
@@ -304,6 +333,7 @@ export function Gallery() {
             min_rating: minimumRating || undefined,
             sort,
             collection_id: collectionId ?? undefined,
+            has_findings: findingsOnly || undefined,
           }}
           onApply={applySearch}
         />

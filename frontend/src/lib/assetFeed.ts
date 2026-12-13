@@ -80,7 +80,9 @@ function appendUnique(items: Asset[], more: Asset[]): Asset[] {
  * When the library announces new assets the head of the order is reread and
  * whatever precedes the first loaded asset is held in `pending`: the caller
  * decides whether to show it now (the reader is at the top) or offer it, so
- * the list never moves under someone who has scrolled away.
+ * the list never moves under someone who has scrolled away. Loaded assets the
+ * reread returned are replaced in place, which is how a tile learns that its
+ * checks landed.
  */
 export function useAssetFeed(query: FeedQuery, { pageSize = 60 }: { pageSize?: number } = {}): AssetFeed {
   const revision = useStore((state) => state.assetRevision) ?? 0;
@@ -197,11 +199,13 @@ export function useAssetFeed(query: FeedQuery, { pageSize = 60 }: { pageSize?: n
             const tailItems = tail ? tail.items.filter((asset) => !known.has(asset.id)) : [];
             const headIds = new Set(added.map((asset) => asset.id));
             const appended = tailItems.filter((asset) => !headIds.has(asset.id));
+            const reread = new Map(head.items.map((asset) => [asset.id, asset]));
+            const items = previous.items.map((asset) => reread.get(asset.id) ?? asset);
             return {
               ...previous,
               pending: [...added, ...previous.pending],
               pendingGap: previous.pendingGap || (!overlap && added.length > 0),
-              items: appended.length ? [...previous.items, ...appended] : previous.items,
+              items: appended.length ? [...items, ...appended] : items,
               next: tail?.next_cursor ?? previous.next,
               done: tail ? !tail.next_cursor : previous.done,
               total: head.total ?? previous.total,

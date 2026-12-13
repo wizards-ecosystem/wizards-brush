@@ -9,7 +9,7 @@ import { ConfirmDialog, NameDialog } from "./ui";
  *  paging position is not part of what makes a search yours. */
 export type SearchState = Pick<
   AssetQuery,
-  "q" | "kind" | "favorite" | "min_rating" | "sort" | "collection_id"
+  "q" | "kind" | "favorite" | "min_rating" | "sort" | "collection_id" | "has_findings"
 >;
 
 export function SavedSearches({
