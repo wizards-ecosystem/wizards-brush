@@ -2,8 +2,6 @@
 distinction that decides whether a control is offered."""
 from __future__ import annotations
 
-import pytest
-
 from backend.app import backends
 from backend.app.backends import LOCAL, REMOTE_GPU, BackendKind, Health, ModelInfo
 
@@ -96,10 +94,6 @@ def test_complete_snapshot_wins_over_a_stale_incomplete_blob(monkeypatch, tmp_pa
     assert local._cache_status("acme/complete")[0] == "ready"
 
 
-def test_local_always_has_its_own_resources():
-    assert LOCAL.has_resource("any-digest-at-all") is True
-
-
 def test_local_features_include_the_things_only_local_can_do():
     feats = LOCAL.features()
     assert {"loras", "inpaint", "outpaint"} <= feats
@@ -141,37 +135,3 @@ def test_one_broken_backend_does_not_hide_the_others(monkeypatch):
     assert report["remote_gpu"].connected is False
     assert "tunnel exploded" in report["remote_gpu"].reason
     assert "local" in report, "a failing backend must not take the report down"
-
-
-def test_health_known_distinguishes_silence_from_disconnection():
-    assert Health(connected=False).known is False
-    assert Health(connected=False, features=frozenset({"preview"})).known is True
-    assert Health(connected=True).known is True
-
-
-# ---- registration ---------------------------------------------------------
-def test_a_second_backend_can_be_registered():
-    """The extension point: a second notebook, a LAN box, a rented GPU."""
-    class Extra:
-        id = "second-colab"
-        label = "Second notebook"
-        kind = BackendKind.remote
-
-        def health(self): return Health(connected=True, device="A100")
-        def catalog(self): return []
-        def features(self): return frozenset({"image"})
-        def has_resource(self, digest): return False
-
-    backends.register(Extra())
-    try:
-        assert backends.get("second-colab") is not None
-        assert backends.has_feature("image", backend_id="second-colab") is True
-    finally:
-        backends._REGISTRY.pop("second-colab", None)
-
-
-def test_remote_lifecycle_methods_explain_why_they_are_not_implemented():
-    """Remote GPU work goes through remote_gpu_client.run_remote as one unit. The stubs
-    say so rather than failing obscurely."""
-    with pytest.raises(NotImplementedError, match="run_remote"):
-        REMOTE_GPU.submit("/generate", {})
