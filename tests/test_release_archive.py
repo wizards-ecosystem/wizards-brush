@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from scripts.build_release import REQUIRED_BUNDLE_FILES, verify_archive
+from backend.app.config import Settings
+from scripts.build_release import REQUIRED_BUNDLE_FILES, smoke_environment, verify_archive
 
 
 def _archive(tmp_path: Path, files: dict[str, bytes]) -> Path:
@@ -61,3 +62,12 @@ def test_manifest_must_cover_every_file_exactly_once(tmp_path):
     archive = _archive(tmp_path, files)
     with pytest.raises(RuntimeError, match="coverage mismatch"):
         verify_archive(archive)
+
+
+def test_the_bundle_smoke_run_keeps_every_storage_setting_inside_the_bundle(tmp_path, monkeypatch):
+    storage = {field.alias for field in Settings.model_fields.values()
+               if field.alias and field.alias.endswith("_DIR")}
+    for name in storage:
+        monkeypatch.setenv(name, "/somewhere/else")
+    env = smoke_environment(tmp_path, "1.2.3")
+    assert {name for name in storage if not Path(env[name]).is_relative_to(tmp_path)} == set()

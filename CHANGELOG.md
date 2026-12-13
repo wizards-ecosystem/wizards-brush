@@ -6,6 +6,19 @@ contributors know which user-facing changes need release notes.
 
 ## Unreleased
 
+## [0.3.1] - 2026-12-13
+
+0.3.0 was tagged but never published: its release build stopped at the
+bundle's self-test. 0.3.1 is the first published release with everything
+listed under 0.3.0.
+
+### Fixed
+
+- The release build's self-test ran the extracted bundle with the build
+  checkout's `TRAINING_DIR`, which the bundle refuses as outside itself. The
+  test now points every storage setting into the bundle, and a test holds it
+  to the app's list of storage settings.
+
 ## [0.3.0] - 2026-12-13
 
 Brush is now built to be driven by an AI agent over MCP, with the web UI as
@@ -797,7 +810,8 @@ shipped in 0.2.0.
 - Published the supported-version policy, trust boundaries, security
   invariants, reportability criteria, accepted risks, and known limitations.
 
-[0.3.0]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.3.0
+[0.3.1]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.3.1
+[0.3.0]: https://github.com/wizards-ecosystem/wizards-brush/blob/v0.3.0/CHANGELOG.md
 [0.2.1]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.2.1
 [0.2.0]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.2.0
 [0.1.7]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.1.7
