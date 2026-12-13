@@ -215,6 +215,45 @@ def test_the_faces_finish_reaches_the_small_face_pass(monkeypatch):
     assert applied[0]["faces"] == "small" and applied[0]["operation"] == "detail"
 
 
+def test_face_restore_is_left_out_when_the_faces_belong_to_a_character(monkeypatch):
+    """GFPGAN redraws a face toward a generic one, so it does not run over a
+    face rendered from identity references or by the detail pass with the
+    image's adapters; any other image is restored as before."""
+    from backend.app.routers.common import apply_image_post
+
+    restored: list[int] = []
+
+    def restore(img, **_kw):
+        restored.append(1)
+        return img
+
+    monkeypatch.setattr("backend.app.generators.postprocess.restore_faces", restore)
+    monkeypatch.setattr(detailer, "refine", lambda img, **kw: detailer.Detail(
+        img, refined=1, detected=1, regions=[{"box": [0, 0, 8, 8], "references": 0}]))
+    blank = Image.new("RGB", (64, 64))
+
+    def run(params, **kw):
+        warnings: list[str] = []
+        _img, applied = apply_image_post(blank, params, lambda *a, **k: None, seed=1,
+                                         model="local/model", warnings=warnings, **kw)
+        return applied, warnings
+
+    applied, warnings = run({"post_face": True}, identity_images=[blank])
+    assert "face_restored" not in applied and not restored
+    assert warnings == ["Face restore did not run: this image's faces follow its identity "
+                        "references, and face restore redraws faces without them. Run the "
+                        "face_restore tool on the result to apply it anyway."]
+    applied, warnings = run({"post_face": True, "post_detail": True,
+                             "loras": [{"path": "trained/mira.safetensors", "weight": 1.0}]})
+    assert "face_restored" not in applied and not restored
+    assert "the detail pass rendered its faces with the image's adapters" in warnings[0]
+    applied, warnings = run({"post_face": True, "post_detail": True})
+    assert applied[-1] == "face_restored" and restored == [1] and not warnings
+    applied, warnings = run({"post_face": True,
+                             "loras": [{"path": "style.safetensors", "weight": 1.0}]})
+    assert applied == ["face_restored"] and not warnings
+
+
 def test_a_reference_edit_details_with_its_identity_references(client, no_queue, monkeypatch,
                                                                  tmp_path):
     from backend.app.routers.images import _local_edit_handler

@@ -1781,6 +1781,12 @@ detailed by the local default model with a warning, and one with either is not
 detailed: a generation keeps its image with a warning, the `detail` tool
 fails naming why.
 
+Face restore (`post_face`, GFPGAN) does not run over a character's face: when
+the job has identity references, or the detail pass rendered faces with the
+job's adapters, it is left out with a warning, because it redraws a face
+toward a generic one (measured: likeness 0.75 fell to 0.46). The
+`face_restore` tool still runs on any image when asked.
+
 The output's `post` record (or the tool's `details`) lists what ran:
 `regions`, `detected`, `skipped_large`, `faces`, `references`, `adapters`,
 `model`, `seed`, and per region in `passes` the face `box`, `crop`, `render`

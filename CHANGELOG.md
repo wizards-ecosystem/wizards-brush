@@ -58,6 +58,12 @@ chosen per job.
   model: when the image's model does not run here and the image has an
   adapter or identity reference, it is refused instead.
 - FLUX.2 klein's detail pass runs its 4-step schedule instead of 8 steps.
+- Face restore (GFPGAN) in a finish preset is left out, with a warning, when
+  the image's faces follow identity references or were rendered by the detail
+  pass with the job's adapters: it lowered a character's likeness below where
+  it started. The `face_restore` tool is unchanged.
+- A turn sent to a session host uses the kind whose model takes the
+  character's adapter, when the identity reference is a character with one.
 - The large pipelines run in the app (`generators/pipelines.py`), under the
   GPU lock, on either device. The guarantees they had on the worker hold:
   one large model resident at a time, a cancel reports canceled, the SDXL-only

@@ -514,6 +514,23 @@ def _post_failed(warnings: list[str] | None, step: str, error: Exception) -> Non
         warnings.append(f"{step} did not run: {reason.rstrip('.')}.")
 
 
+def _character_faces(params: dict, applied: Sequence[Any],
+                     identity_images: Sequence[Image.Image]) -> str:
+    """Why this image's faces belong to a character, or "" when they do not.
+
+    GFPGAN restores a face toward a generic one. Measured 2026-12-13 on FLUX.2
+    klein with a trained character adapter: two faces the detail pass had just
+    rendered scored 0.75 and 0.66 likeness, and 0.46 and 0.51 after face
+    restore, below where they started before the detail pass."""
+    if identity_images or params.get("identity_ref"):
+        return "this image's faces follow its identity references"
+    detail = next((step for step in applied
+                   if isinstance(step, dict) and step.get("operation") == "detail"), None)
+    if detail and detail.get("regions") and detail.get("adapters"):
+        return "the detail pass rendered its faces with the image's adapters"
+    return ""
+
+
 def apply_image_post(
     img: Image.Image, params: dict, cb: ProgressCb, *, start: float = 0.85, end: float = 1.0,
     metrics: dict[str, float] | None = None, warnings: list[str] | None = None,
@@ -611,7 +628,15 @@ def apply_image_post(
             emit(hi, f"auto-detail skipped: {e}")
         else:
             emit(hi, "auto-detail complete")
-    if params.get("post_face"):
+    character = _character_faces(params, applied, identity_images)
+    if params.get("post_face") and character:
+        lo, hi = stage("face")
+        if warnings is not None:
+            warnings.append(f"Face restore did not run: {character}, and face restore redraws "
+                            "faces without them. Run the face_restore tool on the result to "
+                            "apply it anyway.")
+        emit(hi, "face restore left out to keep the character's face")
+    elif params.get("post_face"):
         lo, hi = stage("face")
         emit(lo, "restoring faces")
         try:
