@@ -112,6 +112,44 @@ def test_capabilities_name_what_runs_and_a_kind_schema_matches_http(client):
     assert described["params"] == expected
 
 
+def test_capabilities_say_what_the_local_gpu_holds_without_loading_anything(client, monkeypatch):
+    import sys
+
+    from backend.app.config import settings
+    from backend.app.engine.residency import ComponentKey, OffloadMode, Placement
+    from backend.app.generators import components, local_image
+
+    monkeypatch.setattr(local_image, "_STORE", components.Store())
+    monkeypatch.delenv("LOCAL_OFFLOAD", raising=False)
+    gpu = _call("capabilities", {}).structured_content["local_gpu"]
+    assert gpu["resident_models"] == [] and gpu["components"] == []
+    assert gpu["offload"]["setting"] == settings.local_offload.value
+    assert gpu["free_vram_gb"] is None, "no torch, so no guess"
+    assert "torch" not in sys.modules
+
+    store = components.Store()
+    encoder = ComponentKey("qwen3", "text_encoder", "a3768440", "4bit")
+    for model in ("Tongyi-MAI/Z-Image-Turbo", "black-forest-labs/FLUX.2-klein-4B"):
+        transformer = ComponentKey(model, "transformer", "c0ffee", "4bit")
+        store.add(transformer, object(), 3 * 1024 ** 3, Placement.GPU)
+        store.add(encoder, object(), 2_822_193_152, Placement.GPU)
+        store.assemble(components.Assembly(
+            model=model, keys={"transformer": transformer, "text_encoder": encoder}, aux={},
+            classes=(), init_config={}, placement=Placement.GPU,
+            shared=frozenset({"text_encoder"})))
+    monkeypatch.setattr(local_image, "_STORE", store)
+    monkeypatch.setattr(settings, "local_offload", OffloadMode.ON)
+    monkeypatch.setenv("LOCAL_OFFLOAD", "on")
+    gpu = _call("capabilities", {}).structured_content["local_gpu"]
+    assert [m["model"] for m in gpu["resident_models"]] == [
+        "black-forest-labs/FLUX.2-klein-4B", "Tongyi-MAI/Z-Image-Turbo"]
+    shared = next(c for c in gpu["components"] if c["component"].startswith("qwen3/"))
+    assert shared["gb"] == 2.63 and len(shared["used_by"]) == 2
+    assert gpu["offload"] == {"setting": "on", "set_by": "LOCAL_OFFLOAD in the environment",
+                              "meaning": gpu["offload"]["meaning"]}
+    assert "auto keeps a model on the GPU" in gpu["offload"]["meaning"]
+
+
 # ---- refusals ------------------------------------------------------------------------------
 _BAD: dict[str, tuple[dict[str, Any], str]] = {
     "capabilities": ({"kind": "no-such-kind"}, "kind_unavailable"),

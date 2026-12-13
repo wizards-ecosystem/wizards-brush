@@ -18,7 +18,7 @@ from typing import Any
 
 from ..engine import weights
 from ..engine.families import FamilySpec, by_class
-from ..engine.residency import ComponentKey, Placement, Resident
+from ..engine.residency import GIB, ComponentKey, Placement, Resident
 from .vram import WEIGHT_SUFFIXES
 
 _LOADABLE_LIBRARIES = ("diffusers", "transformers")
@@ -197,6 +197,22 @@ class Store:
     def clear(self) -> None:
         self.entries.clear()
         self.assemblies.clear()
+
+    def describe(self) -> dict[str, list[dict[str, Any]]]:
+        """Resident models and components, most recently used first, for people and agents."""
+        assemblies = sorted(self.assemblies.values(), key=lambda a: a.last_used, reverse=True)
+        users: dict[ComponentKey, list[str]] = {}
+        for assembly in assemblies:
+            for key in assembly.keys.values():
+                users.setdefault(key, []).append(assembly.model)
+        models = [{"model": a.model, "placement": a.placement.value,
+                   **({"offload_reason": a.offload_reason} if a.offload_reason else {})}
+                  for a in assemblies]
+        entries = sorted(self.entries.items(), key=lambda item: item[1].last_used, reverse=True)
+        parts = [{"component": str(key), "gb": round(entry.bytes / GIB, 2),
+                  "placement": entry.placement.value, "used_by": users.get(key, [])}
+                 for key, entry in entries]
+        return {"models": models, "components": parts}
 
     def resident_models(self) -> tuple[str, ...]:
         """Models that would run without a load, most recently used first."""

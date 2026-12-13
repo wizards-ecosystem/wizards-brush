@@ -174,6 +174,7 @@ async def capabilities(kind: str | None = None, *, intent_schema: bool = False) 
     if kind is not None:
         return await describe(kind)
     from .. import finishing, intents, profiles, reference_summaries, references, sessions
+    from ..backends import local as local_backend
     from ..studio import catalogue as presets
     from ..studio import targets
 
@@ -216,6 +217,7 @@ async def capabilities(kind: str | None = None, *, intent_schema: bool = False) 
         "remote_gpu": {"connected": bool(remote.get("connected")),
                        "reason": job_api.remote_blocker(remote),
                        "routing": targets.policy()},
+        "local_gpu": local_backend.gpu_state(),
         "intent": intent,
         "characters": saved["character"], "outfits": saved["outfit"],
         "styles": saved["style"], "scenes": saved["scene"], "reference_sets": saved["generic"],

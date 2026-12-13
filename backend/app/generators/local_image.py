@@ -155,6 +155,14 @@ def resident_models() -> tuple[str, ...]:
     return _STORE.resident_models()
 
 
+def engine_state() -> dict[str, list[dict[str, Any]]]:
+    """Resident models and components now. Never loads; lock-free like `resident_models`."""
+    for _ in range(3):
+        with contextlib.suppress(RuntimeError):
+            return _STORE.describe()
+    return {"models": [], "components": []}
+
+
 def resolve_classes(model: str, *, local_files_only: bool = False):
     """Return (base, img2img, inpaint) pipeline classes for the model, from the
     task classes its family declares. None means the family cannot do that task.
