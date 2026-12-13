@@ -23,6 +23,7 @@ from .models import (
     Collection,
     CollectionItem,
     ExecutionPlan,
+    FaceEmbedding,
     Job,
     JobStatus,
     PromptHistory,
@@ -496,6 +497,7 @@ def clear_all() -> dict:
         # Bulk DELETE — loading every row just to delete it would drag a large
         # library through the ORM one object at a time.
         s.execute(sa_delete(Asset))
+        s.execute(sa_delete(FaceEmbedding))
         s.execute(sa_delete(Job))
         # Variant Sets are execution records of the jobs just wiped; recipes are
         # definitions the user wrote, and survive like presets do. Saved
@@ -601,6 +603,9 @@ def purge_deleted(ids: list[int] | None = None, older_than_days: int | None = No
         for a in rows:
             _unlink_asset_files(a)
             s.delete(a)
+        if rows:
+            s.execute(sa_delete(FaceEmbedding).where(
+                FaceEmbedding.asset_id.in_([a.id for a in rows])))  # type: ignore[attr-defined]
         s.commit()
         return len(rows)
 

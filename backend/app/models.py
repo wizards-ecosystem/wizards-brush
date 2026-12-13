@@ -642,10 +642,31 @@ class ReferenceSet(SQLModel, table=True):
     name: str = ""
     revision: int = 1
     digest: str = ""
+    # generic | character | outfit | style | scene (0021). Fixed at creation.
+    kind: str = Field(default="generic", index=True)
     client: str = ""
     archived_at: datetime | None = None
     created_at: datetime = Field(default_factory=_now)
     updated_at: datetime = Field(default_factory=_now)
+
+
+class FaceEmbedding(SQLModel, table=True):
+    """One aligned face embedding per asset and embedding model (0021).
+
+    Biometric-like and private: it stays in this database and is never
+    returned by an API, exported or written into image metadata. An asset's
+    pixels never change, so a row is valid until its asset is purged or the
+    `model` id changes. `vector` is little-endian float32 of unit length.
+    """
+    asset_id: int = Field(primary_key=True)
+    model: str = Field(primary_key=True)
+    status: str = ""
+    face_count: int = 0
+    face_px: float | None = None
+    confidence: float | None = None
+    box_json: str = ""
+    vector: bytes | None = None
+    created_at: datetime = Field(default_factory=_now)
 
 
 class ReferenceSetRevision(SQLModel, table=True):

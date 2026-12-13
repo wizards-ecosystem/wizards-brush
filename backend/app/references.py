@@ -1,9 +1,17 @@
 """Reference sets: named, revisioned, ordered references for presets and runs.
 
-A set groups gallery asset ids by role (``character``, ``product``, ``style``
-or any other role name), in order. Each entry may carry a mask painted on that
-asset and a short note. The set is reference material only: it is not
-training data, and nothing here claims a model will preserve an identity.
+A set groups gallery asset ids by role, in order. Each entry may carry a mask
+painted on that asset and a short note. The set is reference material only:
+it is not training data, and nothing here claims a model will preserve an
+identity.
+
+A set has a kind, fixed at creation. A ``generic`` set takes any role names.
+A profile kind (``character``, ``outfit``, ``style``, ``scene``) takes only
+the roles in :data:`ROLES`, must hold its own role, and may carry a
+:class:`Profile`. Who a character is and what they wear are separate profiles,
+so a character set holds no ``outfit`` role and only a character set holds an
+``identity`` role. Within a role the first entries are the canonical ones: a
+consumer that can take N images takes the first N.
 
 Every save writes a new immutable revision and moves the head with a
 compare-and-set on ``base_revision``, so two editors cannot silently overwrite
@@ -15,9 +23,16 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
@@ -25,13 +40,21 @@ from sqlmodel import col, select
 from . import db, log
 from .models import ReferenceSet, ReferenceSetRevision
 from .problems import RequestError
-from .studio.contracts import digest
+from .studio.contracts import ContractError, check_resource_id, digest
 
 logger = log.get("references")
 
 MAX_ROLES = 8
 MAX_ENTRIES = 16
 MAX_REPRESENTATIVES = 4
+MAX_PROFILE_PROMPT = 600
+MAX_PROFILE_ADAPTERS = 8
+
+Kind = Literal["generic", "character", "outfit", "style", "scene"]
+KINDS: tuple[str, ...] = get_args(Kind)
+ROLES: tuple[str, ...] = ("identity", "outfit", "pose", "scene", "style")
+REQUIRED_ROLE: dict[str, str] = {"character": "identity", "outfit": "outfit",
+                                 "style": "style", "scene": "scene"}
 
 
 class Entry(BaseModel):
@@ -51,6 +74,51 @@ class Role(BaseModel):
     entries: list[Entry] = Field(min_length=1, max_length=MAX_ENTRIES)
 
 
+class AdapterRef(BaseModel):
+    """A trained adapter for a profile, by resource id: never a file path."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    resource: str = Field(description="Resource id of the adapter, for example "
+                                      "local:sha256:<hash>.")
+    family: str = Field(pattern=r"^[a-z0-9][a-z0-9_.-]{0,31}$",
+                        description="The model family this adapter was trained for.")
+    scale: float = Field(default=1.0, ge=-2.0, le=2.0)
+    trigger: str = Field(default="", max_length=200)
+
+    @field_validator("resource")
+    @classmethod
+    def _resource(cls, value: str) -> str:
+        text = check_resource_id(value, "resource")
+        if text.partition(":")[2].startswith("/"):
+            raise ContractError("resource must be a resource id, not a path",
+                                field="resource", code="invalid_identifier")
+        return text
+
+
+class Profile(BaseModel):
+    """What a profile kind adds to its references. Stored, not interpreted here."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str = Field(default="", max_length=MAX_PROFILE_PROMPT,
+                        description="How to describe this subject to an image model.")
+    adapters: list[AdapterRef] = Field(default_factory=list, max_length=MAX_PROFILE_ADAPTERS)
+    identity_min: float | None = Field(
+        default=None, ge=0.0, le=1.0,
+        description="Character only: the face similarity a match must reach. Absent means "
+                    "the general bound.")
+    character: int | None = Field(
+        default=None, ge=1, description="Outfit only: the character set this outfit belongs to.")
+
+    @model_validator(mode="after")
+    def _unique(self) -> Profile:
+        keys = [a.resource for a in self.adapters]
+        if len(set(keys)) != len(keys):
+            raise ValueError("adapters names the same resource twice")
+        return self
+
+
 class Definition(BaseModel):
     """What one revision holds. Order is meaning and is kept exactly."""
 
@@ -64,6 +132,7 @@ class Definition(BaseModel):
     representatives: list[int] = Field(
         default_factory=list, max_length=MAX_REPRESENTATIVES,
         description="Approved representative asset ids; each must be an entry of this set.")
+    profile: Profile | None = None
 
     @model_validator(mode="after")
     def _shape(self) -> Definition:
@@ -87,7 +156,85 @@ def parse(raw: Any) -> Definition:
     except ValidationError as error:
         first = error.errors()[0]
         path = ".".join(str(p) for p in first.get("loc", ())) or "definition"
-        raise _bad(f"{path}: {first.get('msg')}", f"definition.{path}".rstrip(".")) from None
+        cause = (first.get("ctx") or {}).get("error")
+        code = cause.code if isinstance(cause, ContractError) else "invalid_request"
+        raise _bad(f"{path}: {first.get('msg')}", f"definition.{path}".rstrip("."),
+                   code=code) from None
+
+
+def _check_kind(kind: str, definition: Definition) -> None:
+    """The roles and profile fields a kind allows."""
+    names = [r.role for r in definition.roles]
+    profile = definition.profile
+    if kind == "generic":
+        if profile is not None:
+            raise _bad("a generic reference set cannot carry a profile; create the set with a "
+                       "profile kind", "definition.profile")
+        return
+    for index, name in enumerate(names):
+        if name not in ROLES:
+            raise _bad(f"a {kind} set takes the roles {', '.join(ROLES)}; {name!r} is not one",
+                       f"definition.roles.{index}.role", code="invalid_role")
+    if REQUIRED_ROLE[kind] not in names:
+        raise _bad(f"a {kind} set needs a {REQUIRED_ROLE[kind]!r} role", "definition.roles",
+                   code="missing_role")
+    if kind == "character" and "outfit" in names:
+        raise _bad("a character set cannot hold an 'outfit' role; save the outfit as its own "
+                   "outfit set", f"definition.roles.{names.index('outfit')}.role",
+                   code="invalid_role")
+    if kind != "character" and "identity" in names:
+        raise _bad(f"only a character set holds an 'identity' role, and this is a {kind} set",
+                   f"definition.roles.{names.index('identity')}.role", code="invalid_role")
+    if profile is None:
+        return
+    if profile.identity_min is not None and kind != "character":
+        raise _bad("identity_min applies to character sets only",
+                   "definition.profile.identity_min")
+    if profile.character is not None:
+        if kind != "outfit":
+            raise _bad("profile.character applies to outfit sets only",
+                       "definition.profile.character")
+        with db.session() as s:
+            owner = s.get(ReferenceSet, profile.character)
+            if owner is None or owner.kind != "character" or owner.archived_at is not None:
+                raise _bad(f"reference set {profile.character} is not a live character set",
+                           "definition.profile.character")
+
+
+def _body(definition: Definition) -> dict[str, Any]:
+    """The stored definition. A set without a profile stores exactly what it
+    stored before profiles existed, so its digest is unchanged."""
+    body = definition.model_dump()
+    if body["profile"] is None:
+        del body["profile"]
+    return body
+
+
+def _digest(kind: str, body: dict[str, Any]) -> str:
+    return digest(body if kind == "generic" else {"kind": kind, **body},
+                  domain="reference-set")
+
+
+def _adapter_status(definition: dict[str, Any]) -> list[dict[str, Any]]:
+    """Whether each profile adapter resolves here. A missing one is reported,
+    never an error: the profile stays readable."""
+    adapters = (definition.get("profile") or {}).get("adapters") or []
+    if not adapters:
+        return []
+    from .resources import catalogue, store
+
+    out = []
+    for adapter in adapters:
+        rid = str(adapter.get("resource") or "")
+        row = store.get(rid)
+        if row is not None and row.kind != "adapter":
+            status = "not_adapter"
+        elif row is None or catalogue.library_path(rid) is None:
+            status = "missing"
+        else:
+            status = "ok"
+        out.append({"resource": rid, "status": status})
+    return out
 
 
 def _check_assets(definition: Definition) -> None:
@@ -124,9 +271,10 @@ def _clean_name(name: str) -> str:
 def _view(head: ReferenceSet, row: ReferenceSetRevision) -> dict[str, Any]:
     definition = row.definition
     return {
-        "id": head.id, "name": head.name, "revision": row.revision,
+        "id": head.id, "name": head.name, "kind": head.kind, "revision": row.revision,
         "head_revision": head.revision, "digest": row.digest,
         "archived": head.archived_at is not None, "definition": definition,
+        "adapters": _adapter_status(definition),
         "roles": [{"role": r["role"], "label": r.get("label", ""), "count": len(r["entries"])}
                   for r in definition.get("roles", [])],
         "client": row.client, "created_at": head.created_at, "updated_at": head.updated_at,
@@ -136,7 +284,7 @@ def _view(head: ReferenceSet, row: ReferenceSetRevision) -> dict[str, Any]:
 def _summary(head: ReferenceSet, row: ReferenceSetRevision | None) -> dict[str, Any]:
     definition = row.definition if row is not None else {}
     return {
-        "id": head.id, "name": head.name, "head_revision": head.revision,
+        "id": head.id, "name": head.name, "kind": head.kind, "head_revision": head.revision,
         "archived": head.archived_at is not None,
         "description": definition.get("description", ""),
         "roles": [{"role": r["role"], "label": r.get("label", ""), "count": len(r["entries"])}
@@ -157,15 +305,19 @@ def _name_taken(name: str) -> RequestError:
                         suggestions=["Choose another name, or update the existing set."])
 
 
-def create(name: str, raw: Any, *, client: str = "") -> dict[str, Any]:
+def create(name: str, raw: Any, *, kind: str = "generic", client: str = "") -> dict[str, Any]:
+    if kind not in KINDS:
+        raise _bad(f"kind must be one of {', '.join(KINDS)}", "kind",
+                   code="invalid_request")
     definition = parse(raw)
+    _check_kind(kind, definition)
     _check_assets(definition)
     clean = _clean_name(name)
-    body = definition.model_dump()
-    hashed = digest(body, domain="reference-set")
+    body = _body(definition)
+    hashed = _digest(kind, body)
     now = datetime.now(UTC)
     with db.session() as s:
-        head = ReferenceSet(name=clean, revision=1, digest=hashed, client=client,
+        head = ReferenceSet(name=clean, kind=kind, revision=1, digest=hashed, client=client,
                             created_at=now, updated_at=now)
         s.add(head)
         try:
@@ -186,11 +338,18 @@ def create(name: str, raw: Any, *, client: str = "") -> dict[str, Any]:
 
 def update(set_id: int, raw: Any, *, base_revision: int, name: str | None = None,
            client: str = "") -> dict[str, Any]:
-    """Write a new revision if the head is still `base_revision`."""
+    """Write a new revision if the head is still `base_revision`. The kind
+    never changes."""
     definition = parse(raw)
+    with db.session() as s:
+        current = s.get(ReferenceSet, set_id)
+        if current is None:
+            raise _missing(set_id)
+        kind = current.kind
+    _check_kind(kind, definition)
     _check_assets(definition)
-    body = definition.model_dump()
-    hashed = digest(body, domain="reference-set")
+    body = _body(definition)
+    hashed = _digest(kind, body)
     now = datetime.now(UTC)
     with db.session() as s:
         head = s.get(ReferenceSet, set_id)
@@ -250,9 +409,11 @@ def get(set_id: int, revision: int | None = None) -> dict[str, Any]:
         return _view(head, row)
 
 
-def listing(*, include_archived: bool = False) -> list[dict[str, Any]]:
+def listing(*, include_archived: bool = False, kind: str | None = None) -> list[dict[str, Any]]:
     with db.session() as s:
         query = select(ReferenceSet).order_by(func.lower(col(ReferenceSet.name)))
+        if kind is not None:
+            query = query.where(ReferenceSet.kind == kind)
         if not include_archived:
             query = query.where(col(ReferenceSet.archived_at).is_(None))
         heads = list(s.exec(query))
