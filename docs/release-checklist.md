@@ -67,6 +67,35 @@ make release-bundle
   the templates before the first issue is opened.
 - Set `docs/assets/readme-social.png` as the repository social preview.
 
+## The sequence
+
+The bundle is built only on a tag, so pull request checks never build it. Two
+releases found that at the tag; build it locally first.
+
+1. On a `release/X.Y.Z` branch from `main`, set the version in `pyproject.toml`,
+   the root package in `uv.lock`, `frontend/package.json`, the two root entries of
+   `frontend/package-lock.json` and `CITATION.cff`. Date the changelog and add its
+   link reference. Commit.
+2. From that commit, build the frontend, run `scripts/build_release.py` and check
+   the archive with `sha256sum -c`. `scripts/build_sbom.py` needs the frontend's
+   dependencies installed with `npm ci`.
+3. Open the pull request, wait for CI and squash-merge it.
+4. Create the annotated tag `vX.Y.Z` ("The Wizard's Brush X.Y.Z") on the squash
+   commit and push it. A tag whose build fails stays where it is: bump the patch
+   version and say so in the changelog.
+5. The `release` workflow builds and attests, then waits on the `release`
+   environment. Before approving, download the run's artifacts and check the
+   checksums, the manifest (`source_commit` is the tagged commit, `dirty_build` is
+   false), both SBOMs, and `gh attestation verify` for each file.
+6. After publishing, apply the release notes, confirm the published assets are the
+   files you verified, and confirm the `worker-image` job published
+   `ghcr.io/wizards-ecosystem/wizards-brush-remote-gpu:<build id>` (an anonymous
+   manifest request answers 200). The notes name that tag and list what was not
+   qualified.
+7. A change to `backend/app`, `uv.lock`, the image's requirement scripts or the
+   Dockerfile changes the build id, and only a release publishes its image. Keep
+   `main` at a released build id unless the next release is under way.
+
 ## Tag and release
 
 - Move the changelog's Unreleased entries under the new semantic version and

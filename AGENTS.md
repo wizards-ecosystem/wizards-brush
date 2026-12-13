@@ -1,5 +1,30 @@
 # AGENTS.md
 
+## Direction
+
+- The product is an image tool suite for AI agents, used over MCP (`docs/agents.md`).
+  The web UI is for viewing results, testing and plain prompt-to-image; it is not
+  where new capability goes first.
+- Local and single user. No multi-user, accounts, scale or hosted-deployment work,
+  and no performance studies at library sizes nobody has.
+- Every model and tool runs on this machine, and any of them can be sent to a
+  connected remote session. Never add a kind only one side can run.
+- Inbound remote access (tunnels, exposing the app to the internet) is personal
+  tooling and never ships.
+- The quality bar is character consistency: an image of a saved character that keeps
+  the face, hair colour and length, and build in a new outfit, setting and pose.
+  Reference photos of real people, adapters trained on them and their evaluation
+  images never enter this repository. A session without that private material
+  cannot judge likeness of a real person and must say so.
+- Converge: finish and release what is in flight before starting anything new.
+  Open work is the "Not yet qualified" list in the latest release's notes.
+- Hardware is shared and at its limit. Run targeted tests locally, let CI be the
+  full gate, and do at most one GPU run per branch. Renting hardware or spending
+  Colab units needs the maintainer's yes each time.
+- Checked work reaches `main` through a squash-merged pull request, and releases
+  follow `docs/release-checklist.md`. Never force push, never move a pushed tag, and
+  put no AI attribution in commits or pull requests.
+
 ## Commands
 
 - `make dev` - backend :8000 (uvicorn --reload) + Vite :5173; `make start` - single-port serve
