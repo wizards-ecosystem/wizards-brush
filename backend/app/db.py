@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import delete as sa_delete
-from sqlalchemy import event, func
+from sqlalchemy import event, func, or_
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, col, create_engine, desc, select
@@ -27,6 +27,7 @@ from .models import (
     PromptHistory,
     Recipe,
     RecipeRevision,
+    Turn,
     UserPreset,
     VariantItem,
     VariantSet,
@@ -1025,6 +1026,8 @@ def prune_job_history(keep: int = JOB_HISTORY_KEEP) -> int:
         )
         # Or from a Variant Set: an item's latest attempt is its provenance.
         in_sets = select(VariantItem.job_id).where(VariantItem.job_id.is_not(None))  # type: ignore[union-attr]
+        # Or from a session: a turn's jobs are what the turn did.
+        in_turns = select(Turn.group_id)
         # The most recent `keep`, by when they actually finished.
         recent = (
             select(Job.id)
@@ -1037,6 +1040,7 @@ def prune_job_history(keep: int = JOB_HISTORY_KEEP) -> int:
                 Job.status.in_(terminal),  # type: ignore[attr-defined]
                 Job.id.not_in(referenced),  # type: ignore[union-attr]
                 Job.id.not_in(in_sets),  # type: ignore[union-attr]
+                or_(Job.group_id.is_(None), Job.group_id.not_in(in_turns)),  # type: ignore[union-attr]
                 Job.id.not_in(recent),  # type: ignore[union-attr]
             )
         ))

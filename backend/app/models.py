@@ -700,6 +700,56 @@ class CanvasRevision(SQLModel, table=True):
         return _json_or(self.document_json, {})
 
 
+class WorkSession(SQLModel, table=True):
+    """A conversation over images (0020): a tree of turns and where the user is in it."""
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    id: int | None = Field(default=None, primary_key=True)
+    title: str = ""
+    head_turn_id: int | None = None
+    client: str = ""
+    archived_at: datetime | None = None
+    created_at: datetime = Field(default_factory=_now)
+    updated_at: datetime = Field(default_factory=_now, index=True)
+
+
+class Turn(SQLModel, table=True):
+    """One step of a session (0020). Its jobs share `group_id`; `jobs_json`
+    holds the params they were built with, so an interrupted submission can be
+    completed under the same request ids. Only `selected_json` changes later."""
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    id: int | None = Field(default=None, primary_key=True)
+    session_id: int = Field(foreign_key="worksession.id", index=True)
+    parent_id: int | None = Field(default=None, index=True)
+    text: str = ""
+    intent_json: str = "{}"
+    state_json: str = "{}"
+    group_id: str = Field(unique=True)
+    jobs_json: str = "[]"
+    selected_json: str = "[]"
+    request_id: str | None = Field(default=None, unique=True)
+    submitted_at: datetime | None = None
+    client: str = ""
+    created_at: datetime = Field(default_factory=_now)
+
+    @property
+    def intent(self) -> dict[str, Any]:
+        return _json_or(self.intent_json, {})
+
+    @property
+    def state(self) -> dict[str, Any]:
+        return _json_or(self.state_json, {})
+
+    @property
+    def planned_jobs(self) -> list[dict[str, Any]]:
+        return _json_or(self.jobs_json, [])
+
+    @property
+    def selected(self) -> list[int]:
+        return [int(i) for i in _json_or(self.selected_json, [])]
+
+
 class VariantRecipe(SQLModel, table=True):
     """A reusable Variant Set definition: configuration only.
 
