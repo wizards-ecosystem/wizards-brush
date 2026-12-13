@@ -77,8 +77,12 @@ def layout(model: str, snapshot: Path, quantized: frozenset[str], quant: str,
             aux[role] = None
             continue
         library, class_name = str(value[0]), str(value[1])
+        if library not in _LOADABLE_LIBRARIES:
+            raise ValueError(
+                f"{model}: model_index.json names {library!r} for its {role}; only "
+                f"{' and '.join(_LOADABLE_LIBRARIES)} components are loaded")
         directory = snapshot / role
-        if library not in _LOADABLE_LIBRARIES or not _has_weights(directory):
+        if not _has_weights(directory):
             aux[role] = (library, class_name)
             continue
         if not weights.files(directory):

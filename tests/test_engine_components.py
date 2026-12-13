@@ -205,6 +205,23 @@ def test_a_component_without_safetensors_weights_is_refused_by_name(tmp_path):
         components.layout("acme/sdxl-bin", snap, frozenset({"transformer"}), "4bit")
 
 
+def test_a_model_index_cannot_name_a_module_to_import(tmp_path, monkeypatch):
+    """GHSA-4prv-5hj7-c2xr, for this loader: the library half of `[library, class]`
+    reaches `importlib.import_module` when the aux parts load."""
+    import importlib
+
+    snap = _snapshot(tmp_path, "someone/planted", "ZImagePipeline", "Qwen3Model")
+    index = json.loads((snap / "model_index.json").read_text())
+    index["scheduler"] = ["wb_planted_component", "Planted"]
+    (snap / "model_index.json").write_text(json.dumps(index))
+    imported: list[str] = []
+    monkeypatch.setattr(importlib, "import_module", lambda name, *a: imported.append(name))
+    with pytest.raises(ValueError, match="'wb_planted_component' for its scheduler"):
+        lay = components.layout("someone/planted", snap, frozenset({"transformer"}), "4bit")
+        local_image._load_aux(lay)
+    assert imported == []
+
+
 def test_a_family_without_a_shared_encoder_keys_it_by_repository(tmp_path):
     lay = components.layout("acme/chroma", _snapshot(
         tmp_path, "acme/chroma", "ChromaPipeline", "T5EncoderModel"),
