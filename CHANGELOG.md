@@ -6,6 +6,8 @@ contributors know which user-facing changes need release notes.
 
 ## Unreleased
 
+## [0.4.0] - 2026-12-13
+
 Any model or tool now runs on this machine or on a connected remote session,
 chosen per job.
 
@@ -79,6 +81,9 @@ chosen per job.
 - A submit to the session host is retried with the same request id, LoRA
   files are placed atomically, and a host cancels a client's jobs once the
   client stops polling them.
+- The Linux bundle carries the files its build id is hashed from (the image's
+  requirement scripts and Dockerfile), so an install from the bundle names the
+  published session host image and can tell when a host runs another build.
 
 ### Fixed
 
@@ -912,6 +917,7 @@ shipped in 0.2.0.
 - Published the supported-version policy, trust boundaries, security
   invariants, reportability criteria, accepted risks, and known limitations.
 
+[0.4.0]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.4.0
 [0.3.1]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.3.1
 [0.3.0]: https://github.com/wizards-ecosystem/wizards-brush/blob/v0.3.0/CHANGELOG.md
 [0.2.1]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.2.1
