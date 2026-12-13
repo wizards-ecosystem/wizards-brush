@@ -58,6 +58,21 @@ def local_path(text: str, field: str) -> Path:
     return Path(os.path.normpath(path))
 
 
+def windows_path(path: Path) -> str:
+    """The path a Windows program started from WSL uses for `path`, with forward slashes:
+    `/mnt/c/x` is `C:/x`, anything else is under `//wsl.localhost/<distro>/`. The
+    inverse of `local_path`."""
+    text = Path(os.path.normpath(path)).as_posix()
+    mounted = re.match(r"^/mnt/([A-Za-z])(?:/(.*))?$", text)
+    if mounted:
+        return f"{mounted.group(1).upper()}:/{mounted.group(2) or ''}"
+    distro = os.environ.get("WSL_DISTRO_NAME", "")
+    if not distro:
+        raise ValueError("WSL_DISTRO_NAME is not set, so a Linux path cannot be named "
+                         "for a Windows program")
+    return f"//wsl.localhost/{distro}{text}"
+
+
 def regular_file(path: Path, field: str, limit: int) -> int:
     """The size of a regular file at `path`, refusing anything else by name."""
     try:

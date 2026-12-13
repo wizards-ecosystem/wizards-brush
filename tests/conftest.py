@@ -85,6 +85,11 @@ os.environ["RUNPOD_GPU_TYPE"] = "NVIDIA A100-SXM4-80GB"
 os.environ["RUNPOD_MIN_CUDA"] = "12.8"
 os.environ["RUNPOD_NETWORK_VOLUME_ID"] = ""
 os.environ["RUNPOD_DATA_CENTER_IDS"] = ""
+os.environ["COLAB_CLI"] = "colab"
+os.environ["COLAB_GPU"] = "L4"
+os.environ["COLAB_HIGH_MEM"] = "false"
+os.environ["COLAB_SESSION"] = "brush"
+os.environ["COLAB_IDLE_STOP_MINUTES"] = "30"
 
 import pytest
 

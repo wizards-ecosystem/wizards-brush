@@ -37,3 +37,26 @@ class SessionStore:
         data = settings.load_overrides()
         if data.pop(KEY, None) is not None:
             settings.save_overrides(data)
+
+
+STOP_NOTE = "remote_gpu_last_stop"
+
+
+def note_stop(reason: str) -> None:
+    """Why the app stopped a session on its own, shown until the next start."""
+    import time
+
+    data = settings.load_overrides()
+    data[STOP_NOTE] = {"reason": reason, "at": time.time()}
+    settings.save_overrides(data)
+
+
+def last_stop() -> str:
+    raw: Any = settings.load_overrides().get(STOP_NOTE)
+    return str(raw.get("reason") or "") if isinstance(raw, dict) else ""
+
+
+def clear_stop_note() -> None:
+    data = settings.load_overrides()
+    if data.pop(STOP_NOTE, None) is not None:
+        settings.save_overrides(data)
