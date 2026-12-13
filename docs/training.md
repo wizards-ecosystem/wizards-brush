@@ -211,8 +211,15 @@ uploaded:
 - Wall time was 21 min 31 s from start to the adapter attached here (134 MB,
   downloaded over the SSH forward). The host's scan of the uploaded images
   agreed with this install's on all 15.
-- Cancel and resume were not exercised in this run; the tests cover them
-  against a host in the same process.
+
+A second run the same day, 150 steps with checkpoints every 50, on a fresh
+session each time: the first attempts failed in the cache phase because the
+host had never fetched the target model's VAE, text encoder and tokenizer
+files (fixed; the run now fetches them with the base). The failed run was
+then resumed on a new session, which no longer held it, so it started again
+from the stored plan and captions; it was canceled at step 60 and resumed, and
+training continued from step 61 on the host's saved state to a passing
+adapter (confirmation gain 0.25 over no adapter on 12 pairs).
 
 The run was made before the confirmation step existed. The step was then run
 on its stored checkpoints with the current code. Step 750 at scale 1.0 and the
