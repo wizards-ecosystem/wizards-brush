@@ -252,6 +252,16 @@
   setting values against the live kind — the published schema stays a
   save-time snapshot — and calls `create_job`. Not a Variant Set recipe
   (`variantrecipe`)
+- `backend/app/studio/` - revisioned **presets** and the resolver. A preset is a creative
+  setup that points at resources: a generator `Operation`, a model by resource id, settings,
+  styles and reference roles, resolved per request into a stored execution plan. The
+  resolver's `MANAGED` values (prompt, negative prompt, seed, LoRAs, `model_variant`,
+  `engine`, `finish_steps`) come from the request and are refused as preset settings.
+  **A recipe is a different thing and the two do not merge as they stand**: a recipe
+  freezes a whole job of any kind, tools included, with stored input assets, a seed and a
+  model named by slot, and runs only the fields it exposed. Folding recipes into presets
+  would need tool operations with no model, install-local asset ids and a seed inside a
+  hashed preset definition (examined 2026-12-12 and declined)
 - `backend/app/controls.py` - registry controls as a validation contract and JSON Schema,
   shared by the job API and Variant Set recipes. A new control `type` must be handled here
   and rendered by `DynamicControls` (`tests/test_registry.py` `VALID_TYPES`)
