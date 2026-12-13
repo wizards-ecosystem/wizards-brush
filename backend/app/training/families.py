@@ -90,7 +90,7 @@ FAMILIES: tuple[TrainFamily, ...] = (
         bucket_multiple=16,
         measured=(Measured(512, 32, 8.26, 0.68), Measured(768, 32, 8.8, 1.33),
                   Measured(1024, 32, 9.57, 2.41)),
-        seconds_per_probe=8.0,
+        seconds_per_probe=5.5,
         cache_seconds=120.0,
     ),
 )
