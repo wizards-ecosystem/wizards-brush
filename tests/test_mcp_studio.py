@@ -1,8 +1,9 @@
-"""P13: MCP parity for presets, plans, targets, cancellation, masks and bytes.
+"""MCP tools over sessions, the gallery, evaluations, characters, presets and
+Variant Sets, through the SDK's in-process client.
 
-Through the SDK's in-process client. The tools wrap the HTTP route functions,
-so the checks here are that they agree with HTTP (the same hashes for the same
-request), keep the structured error shape, and never overstate an outcome.
+The tools call the services the HTTP routes call, so the checks here are that
+they agree with HTTP, refuse with problem objects, and never overstate an
+outcome. Faces are injected and no job runs.
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import io
 import json
 import uuid
 from pathlib import Path
+from typing import Any
 
 import anyio
 import pytest
@@ -19,26 +21,35 @@ from mcp import Client
 from mcp.types import ImageContent
 from PIL import Image
 
-from backend.app import db, queue
-from backend.app.agent import mcp_server, studio_tools
+from backend.app import db, evaluations, identity_eval, profiles, queue, references
+from backend.app.agent import core, mcp_server
 from backend.app.config import ROOT, settings
 from backend.app.resources.catalogue import model_resource_id
 from backend.app.routers import common
+from backend.app.validators import Result, technical
 
 FIXTURES = json.loads((Path(__file__).parent / "fixtures" / "studio" / "presets.json").read_text())
 
 
-def _error(result) -> dict:
-    text = result.content[0].text
-    return json.loads(text[text.find("{"):])
-
-
-def _call(name: str, args: dict):
+def _call(name: str, args: dict[str, Any]):
     async def run():
         async with Client(mcp_server.mcp) as mcp:
             return await mcp.call_tool(name, args)
 
     return anyio.run(run)
+
+
+def _ok(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    result = _call(name, args)
+    assert result.is_error is False, result.content
+    return result.structured_content
+
+
+def _problem(result) -> dict:
+    assert result.is_error is True, result.content
+    body = result.structured_content
+    assert isinstance(body["detail"], str) and isinstance(body["code"], str)
+    return body
 
 
 def _definition(case: str = "no_lora") -> dict:
@@ -68,104 +79,316 @@ def local_ready(monkeypatch):
     monkeypatch.setattr(local, "unavailable_reason", lambda: "")
 
 
-def _png(size=(32, 24), mode="L", color=255) -> str:
+def _png(size=(32, 24), mode="L", color: Any = 255) -> str:
     buf = io.BytesIO()
     Image.new(mode, size, color).save(buf, "PNG")
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
-# ---- discovery -------------------------------------------------------------------------------
-def test_targets_and_processors_match_http_and_hide_the_install_path(client):
-    result = _call("list_targets", {})
+def _image(colour=(120, 130, 140), size=(64, 48), job_id: int | None = None) -> int:
+    settings.ensure_dirs()
+    path = settings.images_dir / f"mcp-{uuid.uuid4().hex}.png"
+    Image.new("RGB", size, colour).save(path)
+    return int(db.add_asset("image", path, width=size[0], height=size[1], job_id=job_id,
+                            generator="import").id or 0)
+
+
+def _set(kind: str, role: str, ids: list[int], prompt: str) -> dict:
+    return references.create(f"{kind} {uuid.uuid4().hex[:6]}", {
+        "roles": [{"role": role, "entries": [{"asset_id": i} for i in ids]}],
+        "profile": {"prompt": prompt}}, kind=kind)
+
+
+# ---- the owner's scenario ------------------------------------------------------------------
+def test_a_character_and_outfit_then_six_more_in_two_calls(client, no_queue):
+    faces = [_image((30 + n, 7, 9)) for n in range(3)]
+    coat = [_image((200, 40, 40)), _image((40, 200, 40))]
+    character = _set("character", "identity", faces, "tall, short dark hair, round glasses")
+    outfit = _set("outfit", "outfit", coat, "a long green wool coat")
+    found = _ok("capabilities", {})
+    assert character["id"] in [c["id"] for c in found["characters"]]
+    assert outfit["id"] in [o["id"] for o in found["outfits"]]
+
+    prompt = "A woman reading in a sunlit cafe, film photograph"
+    first = _ok("turn", {"wait": False, "body": {"text": prompt, "intent": {
+        "operation": "generate", "references": {
+            "identity": {"reference_set": character["id"]},
+            "outfit": {"reference_set": outfit["id"]}}}}})
+    pinned = {"identity": {"reference_set": character["id"], "revision": 1},
+              "outfit": {"reference_set": outfit["id"], "revision": 1}}
+    assert first["compiled"]["jobs"] == [{
+        "kind": "image_edit_local", "inputs": {"references": pinned}, "params": {"prompt": prompt}}]
+    assert first["settled"] is False and [j["kind"] for j in first["jobs"]] == ["image_edit_local"]
+    session = _ok("session", {"action": "get", "session_id": first["session_id"]})
+    assert session["title"] == prompt and session["client"] == "mcp"
+
+    photo = _image((5, 5, 5), job_id=first["jobs"][0]["id"])
+    second = _ok("turn", {"session_id": first["session_id"], "wait": False, "body": {
+        "parent_id": first["id"], "text": "Six more, same character and outfit",
+        "intent": {"operation": "variations", "target": photo, "count": 6,
+                   "keep": ["identity", "outfit"]}}})
+    assert second["compiled"]["jobs"] == [{
+        "kind": "image_edit_local", "inputs": {"references": pinned},
+        "params": {"prompt": prompt, "batch": 6}}]
+    [six] = second["jobs"]
+    stored = db.get_job(six["id"])
+    assert stored.params["batch"] == 6 and stored.client == "mcp"
+    read = _ok("session", {"action": "read_turn", "session_id": first["session_id"],
+                           "turn_id": second["id"]})
+    assert read["compiled"] == second["compiled"]
+    assert _problem(_call("turn", {"body": {"parent_id": first["id"], "text": "x",
+                                            "intent": {"operation": "generate"}}})
+                    )["code"] == "missing_input"
+
+
+def test_a_turn_dry_run_stores_and_queues_nothing(client, no_queue):
+    sid = _ok("session", {"action": "start", "body": {"title": "Dry"}})["id"]
+    jobs = len(db.list_jobs(limit=100_000))
+    preview = _ok("turn", {"session_id": sid, "body": {
+        "dry_run": True, "text": "a lighthouse", "intent": {"operation": "generate",
+                                                             "count": 2}}})
+    assert preview["dry_run"] is True and preview["session_id"] == sid
+    assert preview["compiled"]["jobs"][0]["params"]["batch"] == 2
+    assert len(db.list_jobs(limit=100_000)) == jobs
+    assert _ok("session", {"action": "get", "session_id": sid})["head_turn_id"] is None
+    listed = _ok("session", {"action": "list"})["sessions"]
+    assert sid in [row["id"] for row in listed]
+
+
+# ---- assets --------------------------------------------------------------------------------
+def test_import_then_annotate_and_trash(client):
+    imported = _ok("import_asset", {"data_url": _png(mode="RGB", color=(9, 9, 9)),
+                                    "tags": ["mcp"], "collection": "MCP inbox"})
+    asset_id = imported["id"]
+    assert imported["file_url"] == f"/api/assets/{asset_id}/file"
+    assert str(ROOT) not in json.dumps(imported)
+    noted = _ok("annotate_assets", {"asset_ids": [asset_id], "rating": 4, "favorite": True,
+                                    "add_tags": ["hero"], "collection_add": ["Keepers"]})
+    [view] = noted["assets"]
+    assert view["rating"] == 4 and view["favorite"] is True and view["tags"] == ["mcp", "hero"]
+    keepers = next(c for c, _n in db.list_collections() if c.name == "Keepers")
+    found = _ok("search_assets", {"collection": keepers.id})["items"]
+    assert [a["id"] for a in found] == [asset_id]
+    trashed = _ok("annotate_assets", {"asset_ids": [asset_id], "trash": True})
+    assert trashed["assets"][0]["trashed"] is True
+    edit = _problem(_call("annotate_assets", {"asset_ids": [asset_id], "rating": 1}))
+    assert edit["code"] == "conflict"
+    assert asset_id in [a["id"] for a in _ok("search_assets", {"trashed": True})["items"]]
+    restored = _ok("annotate_assets", {"asset_ids": [asset_id], "trash": False, "rating": 5})
+    assert restored["assets"][0]["rating"] == 5 and "trashed" not in restored["assets"][0]
+
+
+def test_a_mask_is_stored_only_when_it_fits_its_source(client):
+    source = _image(size=(32, 24))
+    wrong = _call("import_asset", {"data_url": _png(size=(10, 10)), "role": "mask",
+                                   "source_asset_id": source})
+    assert _problem(wrong)["code"] == "invalid_mask"
+    stored = _ok("import_asset", {"data_url": _png(), "role": "mask", "source_asset_id": source})
+    assert (stored["width"], stored["height"]) == (32, 24)
+    assert _ok("fetch_asset", {"asset_id": stored["id"]})["asset"]["generator"] == "mask"
+
+
+def test_a_mask_over_the_size_cap_is_refused(client, monkeypatch):
+    monkeypatch.setattr(core, "MASK_MAX_BYTES", 10)
+    result = _call("import_asset", {"data_url": _png(), "role": "mask"})
+    assert _problem(result)["code"] == "invalid_mask"
+
+
+def test_fetch_asset_returns_full_resolution_bytes_within_a_cap(client, monkeypatch):
+    source = _image(size=(40, 30))
+    result = _call("fetch_asset", {"asset_id": source})
     assert result.is_error is False
-    body = result.structured_content
-    assert body["capability_revision"] == client.get("/api/targets").json()["capability_revision"]
-    assert body["policy"]["auto_may_use_remote"] is False
-    assert str(ROOT) not in json.dumps(body)
-    processors = _call("list_processors", {}).structured_content
-    assert any(p["name"] == "background_removal" for p in processors["finishing"])
-    assert "validators" in processors
+    image = next(c for c in result.content if isinstance(c, ImageContent))
+    data = base64.b64decode(image.data)
+    with Image.open(io.BytesIO(data)) as opened:
+        assert opened.size == (40, 30)
+    assert result.structured_content["bytes"] == len(data)
+    assert result.structured_content["asset"]["mime_type"] == "image/png"
+    monkeypatch.setattr(core, "FETCH_MAX_BYTES", 8)
+    capped = _problem(_call("fetch_asset", {"asset_id": source}))
+    assert capped["code"] == "too_large" and "/api/assets/" in capped["suggestions"][0]
 
 
-def test_unknown_presets_and_bad_options_keep_the_error_shape(client):
-    missing = _call("get_preset", {"preset": "custom/does-not-exist"})
-    assert missing.is_error and _error(missing)["code"] == "unknown_preset"
-    bad = _call("list_presets", {"origin": "shipped"})
-    assert bad.is_error and _error(bad)["field"] == "origin"
+# ---- evaluations ---------------------------------------------------------------------------
+def _soft_face_asset() -> int:
+    asset_id = _image(size=(512, 512))
+    evaluations.record(asset_id, None, [
+        Result("sharpness", "warn", "soft face", {
+            "faces": [{"box": [100, 100, 200, 200], "variance": 1.2}],
+            "soft_faces": [{"box": [100, 100, 200, 200], "variance": 1.2}]},
+            score=300.0, threshold=5.0, region=(100, 100, 200, 200),
+            method=technical.SHARPNESS_METHOD),
+        Result("identity", "warn", "below", {}, score=0.1, threshold=0.363,
+               method="opencv.sface"),
+    ], source="request")
+    return asset_id
 
 
-# ---- presets ---------------------------------------------------------------------------------
+def test_an_evaluation_reads_and_a_correction_is_proposed_and_run(client, no_queue):
+    asset_id = _soft_face_asset()
+    read = _ok("evaluate", {"asset_id": asset_id})
+    assert read["evaluated"] is True
+    checks = {c["check"]: c["status"] for c in read["checks"]}
+    assert checks["sharpness"] == "warn" and "hands" in read["not_assessed"]
+    http = client.get(f"/api/assets/{asset_id}/evaluations").json()
+    assert _ok("evaluate", {"asset_id": asset_id, "full": True}) == http
+    proposed = _ok("evaluate", {"asset_id": asset_id, "action": "corrections"})
+    [proposal] = proposed["proposals"]
+    assert proposal["finding"] == "sharpness:soft_face@100,100,200,200"
+    assert proposal["tool"] == "detail"
+    assert "identity" in [p["finding"].split(":")[0] for p in proposed["not_proposed"]]
+    ran = _ok("evaluate", {"asset_id": asset_id, "action": "correct",
+                           "finding": proposal["finding"]})
+    job = db.get_job(ran["job_id"])
+    assert job.kind == "detail" and job.client == "mcp" and ran["attempts_left"] == 1
+    estimate = _call("evaluate", {"asset_id": asset_id, "action": "correct",
+                                  "finding": "identity:warn@image"})
+    assert _problem(estimate)["code"] == "not_correctable"
+    unknown = _call("evaluate", {"asset_id": asset_id, "action": "run", "checks": ["vibes"]})
+    assert "vibes" in _problem(unknown)["detail"]
+
+
+# ---- characters ----------------------------------------------------------------------------
+class _Faces:
+    """Each test image's colour names the scan it gets."""
+
+    def __init__(self) -> None:
+        self.by_colour: dict[tuple[int, int, int], identity_eval.FaceScan] = {}
+
+    def image(self, vector: list[float]) -> int:
+        colour = (len(self.by_colour) + 101, 7, 9)
+        self.by_colour[colour] = identity_eval.FaceScan(
+            "", "ok", face_count=1, face_px=120.0, confidence=0.93,
+            box=(4.0, 4.0, 120.0, 120.0), embedding=identity_eval.unit(vector))
+        return _image(colour)
+
+    def __call__(self, image: Image.Image) -> identity_eval.FaceScan:
+        found = self.by_colour[image.convert("RGB").getpixel((0, 0))]
+        return identity_eval.FaceScan(found.label, found.status, found.face_count,
+                                      found.face_px, found.confidence, found.box,
+                                      found.embedding)
+
+
+def _vector(i: int, wobble: int = 0, amount: float = 0.0) -> list[float]:
+    v = [0.0] * 8
+    v[i] += 1.0
+    v[wobble] += amount
+    return v
+
+
+def test_a_character_is_saved_summarised_and_scored(client, monkeypatch):
+    faces = _Faces()
+    monkeypatch.setattr(profiles, "_scan", faces)
+    ids = [faces.image(_vector(0, n, 0.1)) for n in range(1, 5)]
+    saved = _ok("references", {"action": "save", "body": {
+        "name": f"Courier {uuid.uuid4().hex[:6]}", "kind": "character",
+        "definition": {"roles": [{"role": "identity",
+                                  "entries": [{"asset_id": i} for i in ids]}],
+                       "profile": {"identity_min": 0.8}}}})
+    assert saved["kind"] == "character" and saved["client"] == "mcp"
+    summary = _ok("references", {"action": "identity", "reference_set": saved["id"]})
+    assert summary["usable"] == 4 and summary["outliers"] == []
+    same, other = faces.image(_vector(0, 5, 0.1)), faces.image(_vector(6))
+    scored = _ok("references", {"action": "score", "reference_set": saved["id"],
+                                "body": {"asset_ids": [same, other]}})
+    rows = {r["asset_id"]: r for r in scored["scores"]}
+    assert rows[same]["passes"] is True and rows[other]["passes"] is False
+    assert '"embedding":' not in json.dumps([summary, scored])
+    listed = _ok("references", {"kind": "character"})["reference_sets"]
+    assert saved["id"] in [r["id"] for r in listed]
+    outfit = references.create(f"coat {uuid.uuid4().hex[:6]}", {
+        "roles": [{"role": "outfit", "entries": [{"asset_id": _image()}]}]}, kind="outfit")
+    refused = _call("references", {"action": "identity", "reference_set": outfit["id"]})
+    assert _problem(refused)["code"] == "not_a_character"
+
+
+def test_reference_sets_match_http_and_conflicts_lose_nothing(client):
+    ids = [_image((n * 90, 40, 40)) for n in range(2)]
+    definition = {"roles": [{"role": "product", "entries": [{"asset_id": i} for i in ids]}]}
+    saved = _ok("references", {"action": "save", "body": {
+        "name": f"Mug {uuid.uuid4().hex[:6]}", "definition": definition}})
+    assert saved["revision"] == 1
+    assert client.get(f"/api/reference-sets/{saved['id']}").json()["digest"] == saved["digest"]
+    reordered = {"roles": [{"role": "product", "entries": [{"asset_id": i} for i in ids[::-1]]}]}
+    ok = _ok("references", {"action": "save", "reference_set": saved["id"],
+                            "body": {"definition": reordered, "base_revision": 1}})
+    assert ok["revision"] == 2
+    stale = _call("references", {"action": "save", "reference_set": saved["id"],
+                                 "body": {"definition": definition, "base_revision": 1}})
+    assert _problem(stale)["code"] == "revision_conflict"
+    first = _ok("references", {"action": "get", "reference_set": saved["id"], "revision": 1})
+    assert [e["asset_id"] for e in first["definition"]["roles"][0]["entries"]] == ids
+    _ok("references", {"action": "archive", "reference_set": saved["id"]})
+    listed = _ok("references", {})["reference_sets"]
+    assert saved["id"] not in [s["id"] for s in listed]
+
+
+# ---- presets and plans ---------------------------------------------------------------------
 def test_an_ai_saved_preset_is_custom_with_its_author_and_conflicts_lose_nothing(client):
-    saved = _call("save_preset", {"definition": _definition()}).structured_content
+    saved = _ok("presets", {"action": "save", "body": _definition()})
     assert saved["origin"] == "custom" and saved["client"] == "mcp"
-    curated = _call("save_preset", {"definition": {**_definition(), "origin": "curated"}})
-    assert curated.is_error and _error(curated)["code"] == "curated_reserved"
-
+    curated = _call("presets", {"action": "save", "body": {**_definition(),
+                                                           "origin": "curated"}})
+    assert _problem(curated)["code"] == "curated_reserved"
     first = copy.deepcopy(saved["definition"])
     first["settings"]["aspect"] = "16:9"
     second = copy.deepcopy(saved["definition"])
     second["settings"]["aspect"] = "9:16"
-    ok = _call("update_preset", {"preset": saved["id"], "definition": first, "base_revision": 1})
-    assert ok.structured_content["revision"] == 2
-    stale = _call("update_preset", {"preset": saved["id"], "definition": second,
-                                    "base_revision": 1})
-    assert stale.is_error and _error(stale)["code"] == "revision_conflict"
-    kept = _call("update_preset", {"preset": saved["id"], "definition": second,
-                                   "base_revision": 1, "on_conflict": "copy"}).structured_content
+    ok = _ok("presets", {"action": "update", "preset": saved["id"],
+                         "body": {"definition": first, "base_revision": 1}})
+    assert ok["revision"] == 2
+    stale = _call("presets", {"action": "update", "preset": saved["id"],
+                              "body": {"definition": second, "base_revision": 1}})
+    assert _problem(stale)["code"] == "revision_conflict"
+    kept = _ok("presets", {"action": "update", "preset": saved["id"], "body": {
+        "definition": second, "base_revision": 1, "on_conflict": "copy"}})
     assert kept["cloned_from"] == {"id": saved["id"], "revision": 1}
-    revisions = _call("preset_revisions", {"preset": saved["id"]}).structured_content
+    revisions = _ok("presets", {"action": "revisions", "preset": saved["id"]})
     assert [r["revision"] for r in revisions["revisions"]] == [1, 2]
-    archived = _call("archive_preset", {"preset": saved["id"]}).structured_content
-    assert archived["archived"] is True
-    assert _call("get_preset", {"preset": saved["id"], "revision": 1}).is_error is False
+    assert _ok("presets", {"action": "archive", "preset": saved["id"]})["archived"] is True
+    assert _ok("presets", {"action": "get", "preset": saved["id"], "revision": 1})
 
 
-# ---- plans -----------------------------------------------------------------------------------
-def test_mcp_and_http_resolve_the_same_request_to_the_same_hashes(client, local_ready):
+def test_a_preset_run_resolves_to_the_http_hashes_and_is_durable(client, enqueued, local_ready):
     preset = client.post("/api/studio/presets", json=_definition("style_template")).json()
     request = {"preset_id": preset["id"], "prompt": "a lantern festival", "seed": 5,
                "styles": ["warm"], "settings": {"aspect": "16:9"}}
     http = client.post("/api/jobs", json={**request, "dry_run": True}).json()
-    mcp = _call("resolve_preset", request)
-    assert mcp.is_error is False, mcp.content
-    via_mcp = mcp.structured_content["plan"]["hashes"]
-    assert via_mcp["creative_request_hash"] == http["plan"]["hashes"]["creative_request_hash"]
-    # Identical target state here, so what would run is identical too.
-    assert via_mcp["material_hash"] == http["plan"]["hashes"]["material_hash"]
-    assert via_mcp["execution_plan_hash"] == http["plan"]["hashes"]["execution_plan_hash"]
-
-
-def test_run_preset_returns_a_durable_job_and_its_plan(client, enqueued, local_ready):
-    preset = client.post("/api/studio/presets", json=_definition()).json()
-    request = {"preset_id": preset["id"], "prompt": "a fox", "seed": 9}
-    plan = _call("resolve_preset", request).structured_content["plan"]
+    plan = _ok("run", {"request": {**request, "dry_run": True}})
+    assert plan["hashes"] == http["plan"]["hashes"]
     rid = f"mcp-run-{uuid.uuid4().hex}"
-    ran = _call("run_preset", {**request, "wait": False, "request_id": rid,
-                               "expected_plan_hash": plan["hashes"]["execution_plan_hash"]})
-    assert ran.is_error is False, ran.content
-    job_id = ran.structured_content["job_id"]
+    ran = _ok("run", {"wait": False, "request": {
+        **request, "request_id": rid,
+        "expected_plan_hash": plan["hashes"]["execution_plan_hash"]}})
+    job_id = ran["job_id"]
     assert enqueued == [job_id]
-    job = db.get_job(job_id)
-    assert job.client == "mcp" and job.plan_id is not None
-    stored = _call("get_plan", {"plan_id": job.plan_id}).structured_content
-    assert stored["plan"]["hashes"] == plan["hashes"]
-    again = _call("run_preset", {**request, "wait": False, "request_id": rid})
-    assert again.structured_content["duplicate"] is True
-    conflict = _call("run_preset", {**request, "prompt": "a wolf", "wait": False,
-                                    "request_id": rid})
-    assert conflict.is_error and _error(conflict)["code"] == "request_conflict"
-    # Reconnecting later and asking by id needs no resubmission.
-    assert _call("get_job", {"job_id": job_id}).structured_content["job"]["id"] == job_id
+    stored = db.get_job(job_id)
+    assert stored.client == "mcp" and stored.plan_id is not None
+    detail = _ok("job", {"job_id": job_id, "full": True})
+    assert detail["plan"]["plan"]["hashes"] == plan["hashes"]
+    again = _ok("run", {"wait": False, "request": {**request, "request_id": rid}})
+    assert again["duplicate"] is True
+    conflict = _call("run", {"wait": False, "request": {**request, "prompt": "a wolf",
+                                                        "request_id": rid}})
+    assert _problem(conflict)["code"] == "request_conflict"
 
 
 def test_replay_of_a_legacy_job_is_refused_honestly(client, enqueued, local_ready):
     legacy = client.post("/api/jobs", json={"kind": "image_local", "params": {"prompt": "x"},
                                             "request_id": f"legacy-{uuid.uuid4().hex}"})
-    result = _call("replay_job", {"job_id": legacy.json()["job_id"]})
-    assert result.is_error and _error(result)["code"] == "legacy_unverified"
+    result = _call("job", {"job_id": legacy.json()["job_id"], "action": "replay"})
+    assert _problem(result)["code"] == "legacy_unverified"
 
 
-# ---- cancellation ----------------------------------------------------------------------------
+def test_retry_makes_a_new_job_from_the_old_one(client, enqueued, local_ready):
+    old = client.post("/api/jobs", json={"kind": "image_local",
+                                         "params": {"prompt": "x", "seed": 4}}).json()["job_id"]
+    db.mark_running(old)
+    db.mark_done(old, {"asset_ids": []})
+    again = _ok("job", {"job_id": old, "action": "retry", "reseed": True})
+    assert again["job_id"] != old and db.get_job(again["job_id"]).params["prompt"] == "x"
+
+
 def test_cancel_distinguishes_queued_running_and_settled(client, enqueued, local_ready):
     def new_job() -> int:
         return client.post("/api/jobs", json={
@@ -173,7 +396,7 @@ def test_cancel_distinguishes_queued_running_and_settled(client, enqueued, local
             "request_id": f"cancel-{uuid.uuid4().hex}"}).json()["job_id"]
 
     queued = new_job()
-    removed = _call("cancel_job", {"job_id": queued}).structured_content
+    removed = _ok("job", {"job_id": queued, "action": "cancel"})
     assert removed["state"] == "removed_from_queue" and removed["settled"] is True
 
     running = new_job()
@@ -181,119 +404,40 @@ def test_cancel_distinguishes_queued_running_and_settled(client, enqueued, local
     lane = queue.LANES["local"]
     lane._inflight.add(running)
     try:
-        asked = _call("cancel_job", {"job_id": running}).structured_content
+        asked = _ok("job", {"job_id": running, "action": "cancel"})
         assert asked["state"] == "cancellation_requested" and asked["settled"] is False
-        assert db.get_job(running).status == "running"      # a flag is not a cancellation
+        assert db.get_job(running).status == "running"
         assert "not canceled until" in asked["note"]
     finally:
         lane._inflight.discard(running)
         queue._CANCELLED.discard(running)
         db.mark_canceled(running, "test cleanup", {})
 
-    settled = _call("cancel_job", {"job_id": queued}).structured_content
+    settled = _ok("job", {"job_id": queued, "action": "cancel"})
     assert settled["state"] == "already_settled" and settled["changed"] is False
-    missing = _call("cancel_job", {"job_id": 10**9})
-    assert missing.is_error and _error(missing)["code"] == "not_found"
+    missing = _call("job", {"job_id": 10**9, "action": "cancel"})
+    assert _problem(missing)["code"] == "not_found"
 
 
-# ---- masks and bytes -------------------------------------------------------------------------
-def _source(size=(32, 24)) -> int:
-    settings.ensure_dirs()
-    path = settings.images_dir / f"mcp-src-{uuid.uuid4().hex[:6]}.png"
-    Image.new("RGB", size, (1, 2, 3)).save(path)
-    return db.add_asset("image", path, width=size[0], height=size[1],
-                        generator="import", meta={}).id or 0
-
-
-def test_a_mask_is_stored_only_when_it_fits_its_source(client):
-    source = _source()
-    wrong = _call("import_mask", {"mask": _png(size=(10, 10)), "source_asset_id": source})
-    assert wrong.is_error and _error(wrong)["code"] == "invalid_mask"
-    stored = _call("import_mask", {"mask": _png(), "source_asset_id": source})
-    assert stored.is_error is False
-    asset = stored.structured_content
-    assert asset["generator"] == "mask" and (asset["width"], asset["height"]) == (32, 24)
-    assert asset["mime_type"] == "image/png" and asset["file_url"].startswith("/api/assets/")
-    remote = _call("import_mask", {"mask": "https://example.com/mask.png"})
-    assert remote.is_error
-
-
-def test_a_mask_over_the_size_cap_is_refused(client, monkeypatch):
-    monkeypatch.setattr(studio_tools, "MASK_MAX_BYTES", 10)
-    result = _call("import_mask", {"mask": _png()})
-    assert result.is_error and _error(result)["code"] == "invalid_mask"
-
-
-def test_fetch_asset_returns_full_resolution_bytes_within_a_cap(client, monkeypatch):
-    source = _source(size=(40, 30))
-    result = _call("fetch_asset", {"asset_id": source})
-    assert result.is_error is False
-    image = next(c for c in result.content if isinstance(c, ImageContent))
-    data = base64.b64decode(image.data)
-    with Image.open(io.BytesIO(data)) as opened:
-        assert opened.size == (40, 30)                       # not a preview
-    assert result.structured_content["bytes"] == len(data)
-    monkeypatch.setattr(studio_tools, "FETCH_MAX_BYTES", 8)
-    capped = _call("fetch_asset", {"asset_id": source})
-    assert capped.is_error and _error(capped)["code"] == "too_large"
-    assert "/api/assets/" in _error(capped)["suggestions"][0]
-
-
-# ---- reference sets (P14) --------------------------------------------------------------------
-def test_reference_sets_through_mcp_match_http_and_conflicts_lose_nothing(client):
-    from PIL import Image
-
-    from backend.app import db
-
-    settings.ensure_dirs()
-    ids = []
-    for n in range(2):
-        path = settings.images_dir / f"mcp-ref-{uuid.uuid4().hex[:6]}-{n}.png"
-        Image.new("RGB", (32, 32), (n * 90, 40, 40)).save(path)
-        ids.append(int(db.add_asset("image", path, width=32, height=32).id or 0))
-    definition = {"roles": [{"role": "product", "entries": [{"asset_id": i} for i in ids]}]}
-    saved = _call("save_reference_set", {"name": f"Mug {uuid.uuid4().hex[:6]}",
-                                         "definition": definition}).structured_content
-    assert saved["revision"] == 1 and saved["client"] == "mcp"
-    http = client.get(f"/api/reference-sets/{saved['id']}").json()
-    assert http["digest"] == saved["digest"]
-    reordered = {"roles": [{"role": "product", "entries": [{"asset_id": i} for i in ids[::-1]]}]}
-    ok = _call("update_reference_set", {"reference_set": saved["id"], "definition": reordered,
-                                        "base_revision": 1})
-    assert ok.structured_content["revision"] == 2
-    stale = _call("update_reference_set", {"reference_set": saved["id"],
-                                           "definition": definition, "base_revision": 1})
-    assert stale.is_error and _error(stale)["code"] == "revision_conflict"
-    first = _call("get_reference_set", {"reference_set": saved["id"], "revision": 1})
-    assert [e["asset_id"] for e in first.structured_content["definition"]["roles"][0]
-            ["entries"]] == ids
-    listed = _call("list_reference_sets", {}).structured_content["reference_sets"]
-    assert saved["id"] in [s["id"] for s in listed]
-    _call("archive_reference_set", {"reference_set": saved["id"]})
-    listed = _call("list_reference_sets", {}).structured_content["reference_sets"]
-    assert saved["id"] not in [s["id"] for s in listed]
-
-
-# ---- variant sets (P15) ----------------------------------------------------------------------
-def test_variant_sets_through_mcp_match_http(client, enqueued, local_ready, monkeypatch):
+# ---- variant sets --------------------------------------------------------------------------
+def test_variant_sets_match_http(client, enqueued, local_ready, monkeypatch):
     from backend.app.routers import images
 
     monkeypatch.setattr(images, "require_local_gpu", lambda: None)
     monkeypatch.setattr(images, "require_model_access", lambda params: None)
-    saved = _call("save_preset", {"definition": _definition()}).structured_content
+    saved = _ok("presets", {"action": "save", "body": _definition()})
     recipe = {"seed": {"mode": "per_variant", "value": 9}, "stages": [{
         "preset": {"id": saved["id"]}, "prompt": "a {{animal}}",
         "axes": [{"name": "animal", "values": ["fox", "owl"]}]}]}
-    mcp_preview = _call("preview_variant_set", {"recipe": recipe}).structured_content
-    http_preview = client.post("/api/variant-sets/preview", json={"recipe": recipe}).json()
-    assert mcp_preview["items"] == http_preview["items"]
-    assert mcp_preview["presets"][0]["preset"]["revision"] == 1
-    bad = _call("preview_variant_set", {"recipe": {"stages": []}})
-    assert bad.is_error
-    made = _call("create_variant_set", {"recipe": recipe, "name": "mcp set",
-                                        "request_id": f"vs-{uuid.uuid4().hex}"}).structured_content
+    preview = _ok("variant_set", {"action": "preview", "body": {"recipe": recipe}})
+    http = client.post("/api/variant-sets/preview", json={"recipe": recipe}).json()
+    assert preview["items"] == http["items"]
+    assert preview["presets"][0]["preset"]["revision"] == 1
+    assert _call("variant_set", {"action": "preview", "body": {"recipe": {"stages": []}}}
+                 ).is_error
+    made = _ok("variant_set", {"action": "create", "body": {
+        "recipe": recipe, "name": "mcp set", "request_id": f"vs-{uuid.uuid4().hex}"}})
     assert made["created"] is True and len(enqueued) == 2
-    waited = _call("wait_variant_set", {"variant_set": made["id"], "timeout": 0}).structured_content
-    assert waited["settled"] is False
-    canceled = _call("cancel_variant_set", {"variant_set": made["id"]}).structured_content
-    assert canceled["canceled"] == 2
+    status = _ok("variant_set", {"action": "status", "variant_set": made["id"]})
+    assert status["settled"] is False
+    assert _ok("variant_set", {"action": "cancel", "variant_set": made["id"]})["canceled"] == 2

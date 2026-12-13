@@ -2,9 +2,41 @@
 
 An agent drives Brush through [MCP](https://modelcontextprotocol.io) or the
 OpenAI image API, both mounted on the same app as the [HTTP API](api.md).
-Tools and image calls use that API. There is no second generation path.
+Every tool calls the service the matching HTTP route calls, and validates its
+arguments with that route's own models. There is no second generation path.
 
 The app has to be running (`make dev` or `make start`) before a client connects.
+
+## The usual path
+
+1. `capabilities` once. It lists what can run where, the saved characters,
+   outfits, styles and scenes by id, the intent vocabulary and the limits.
+2. `turn` with an intent. The server compiles it into jobs, queues them and
+   waits up to 55 seconds.
+3. `session` `read_turn` (or `job` `wait`) until `settled` is true, then
+   `fetch_asset`, `annotate_assets` or `evaluate` the outputs.
+
+A saved character and outfit, then six more of the same, is two calls after
+discovery:
+
+```json
+{"tool": "turn", "arguments": {"body": {
+  "text": "A woman reading in a sunlit cafe, film photograph",
+  "intent": {"operation": "generate", "references": {
+    "identity": {"reference_set": 12}, "outfit": {"reference_set": 14}}}}}}
+```
+
+```json
+{"tool": "turn", "arguments": {"session_id": 3, "body": {
+  "parent_id": 41, "text": "Six more, same character and outfit",
+  "intent": {"operation": "variations", "target": 907, "count": 6,
+             "keep": ["identity", "outfit"]}}}}
+```
+
+The first call starts a session titled from the text. The second continues
+from turn 41, so its references and settings carry over; `target` is one of
+that turn's outputs. Each answer holds the jobs, the outputs so far and
+`compiled`, the compiler's account of its choices.
 
 ## Transports
 
@@ -43,184 +75,248 @@ then any Host that presents the token is accepted. See
 
 ## Tools
 
-| Tool | What it does |
+| Tool | When to use it |
 | --- | --- |
-| `list_kinds` | Kinds this install can run. `available_only` defaults to true. |
-| `describe_kind` | One kind, including the JSON Schema `POST /api/jobs` enforces. |
-| `generate` | Queue a generation. `kind` defaults to `image_local`. |
-| `edit` | Edit images given as asset ids or `data:image/...;base64` URLs. |
-| `get_job` | The job and any outputs already saved. |
-| `wait_job` | Wait until the job settles or `timeout` elapses (default 30 seconds, at most 60). |
-| `cancel_job` | Cancel and report what actually happened. |
-| `search_library` | Gallery search. |
-| `list_recipes` | Saved recipes. Each entry includes `input_schema`. |
-| `get_recipe` | One recipe by id, slug, or name, including frozen params. |
-| `save_recipe` | Save a kind's settings. `expose` names the fields a later run may change. |
-| `run_recipe` | Run one. `inputs` must match that recipe's `input_schema`. |
-| `list_targets` | Where work can run: capability reports, the routing policy, `capability_revision`. Read-only. |
-| `list_processors` | Finishing processors (options, availability) and validators. |
-| `list_presets` | The preset catalogue: head revisions by name. |
-| `get_preset` | One preset revision, with its full definition. |
-| `preset_revisions` | Every revision of a preset, oldest first. |
-| `save_preset` | Save a new custom preset. |
-| `update_preset` | Save an edit as the next revision. A stale `base_revision` is `revision_conflict`. |
-| `clone_preset` | Copy a revision into a new custom preset. |
-| `archive_preset` | Hide a preset from the catalogue, or return it. Revisions stay readable. |
-| `resolve_preset` | The execution plan for a preset request. No side effects. |
-| `run_preset` | Queue a plan as an ordinary job. |
-| `replay_job` | Replay a preset job exactly, or against the latest preset revision. |
-| `get_plan` | A stored execution plan and the request behind it. |
-| `list_resources` | Models and adapters by identity, with state, verification, licence and installs. |
-| `get_resource` | One resource. |
-| `rescan_resources` | Re-register configured models and hash new LoRA library files. |
-| `prepare_resource_on_remote` | Copy an imported adapter to the connected Remote GPU worker, in the background. |
-| `resource_preparation_status` | Progress of `prepare_resource_on_remote`. |
-| `list_reference_sets` | Reference sets: named, ordered references by role. |
-| `get_reference_set` | One revision of a reference set, with its entries and masks. |
-| `save_reference_set` | Create a reference set at revision 1. |
-| `update_reference_set` | Save the next revision. A stale `base_revision` is `revision_conflict`. |
-| `archive_reference_set` | Hide a reference set in pickers, or restore it. Revisions stay readable. |
-| `preview_variant_set` | Every variant a set would make, with readiness. No side effects. |
-| `create_variant_set` | Create a Variant Set and queue its first stage. |
-| `wait_variant_set` | The set's status, waiting up to `timeout` seconds (default 30, at most 60) for it to settle. |
-| `cancel_variant_set` | Cancel waiting variants and tell running ones to stop. |
-| `retry_variant_set` | Run failed, invalid and blocked variants again with their stored params. |
-| `rerun_variant_item` | Run one variant again from its stored params. |
-| `preview_sprite_export` | The pages, sizes and frame rectangles a sheet or atlas export would have. No side effects. |
-| `create_sprite_export` | Build, validate and publish a sprite sheet or atlas as an artifact. |
-| `get_artifact` | An export artifact's type, size, SHA-256, source and expiry. |
-| `fetch_artifact` | An artifact's bytes inline, up to 16 MB. |
-| `list_canvases` | Canvas projects: layered documents over gallery assets. |
-| `get_canvas` | One revision of a canvas document. `missing` lists assets no longer in the gallery. |
-| `create_canvas` | Create a canvas project at revision 1. |
-| `save_canvas` | Save the next revision. A stale `base_revision` is `revision_conflict`. |
-| `flatten_canvas` | Render a canvas revision into a new gallery PNG. The document is unchanged. |
-| `add_canvas_layer` | Put an asset, or a finished edit's output, on top as a new layer. |
-| `import_mask` | Store a mask (white = change) as a gallery asset. |
-| `fetch_asset` | Full-resolution image bytes, up to 16 MB. |
+| `capabilities` | First. What runs where, saved references, intent vocabulary, limits; `kind` gives one kind's settings schema. |
+| `turn` | Make or edit images by describing the change; continue an earlier turn with `parent_id`. |
+| `session` | Start, list, read or rename conversations; read a turn; select a turn's best outputs. |
+| `run` | One job a turn cannot express: a kind with exact settings, a preset, or a saved recipe. |
+| `job` | A job by id: get, wait, cancel, retry or replay. |
+| `search_assets` | Find gallery assets by text, rating, favourite, collection or meaning; list the trash. |
+| `fetch_asset` | An image's full-resolution bytes, up to 16 MB. |
+| `import_asset` | Add an image or a mask from a data URL and get its asset id. |
+| `annotate_assets` | Rate, favourite, tag, file into collections, trash or restore. |
+| `evaluate` | What the checks found on an image; run them again; list and run proposed fixes. |
+| `references` | Saved characters, outfits, styles and scenes: list, get, save, archive, identity summary, score. |
+| `presets` | Versioned studio presets: list, get, revisions, save, update, clone, archive. |
+| `recipes` | Saved recipes: list, get, save. Run one with `run`. |
+| `variant_set` | Batches over named axes: preview, create, status, cancel, retry, rerun one item. |
+| `export` | Sprite sheets and atlases from a variant set as artifacts; read or fetch an artifact. |
+| `canvas` | Layered canvas documents: list, get, create, save, flatten, add a layer. |
 
-Tools whose description begins "Side effect" change state: they save, queue,
-copy or import. The rest only read. None of them starts or rents hardware, and
-none changes the routing policy: whether Auto may use a remote worker, and
-whether inputs may be sent there, is the person's choice in Settings.
+A tool with an `action` argument does what that action names. `body` is the
+JSON body of the matching HTTP route, checked by the same model, so the
+[HTTP guide](api.md) documents every field. None of the tools starts or rents
+hardware, changes the routing policy (whether Auto may use a remote worker is
+the person's choice in Settings), or changes a secret or the network exposure.
 
-Call `list_kinds`, then `describe_kind`, before choosing settings. Unknown
-names and out-of-range values are refused. Do not invent settings.
+Results are compact: ids, status, sizes, `file_url` and evaluation summaries.
+`full: true` returns whole records (params, metadata, plans). Image bytes come
+only from `fetch_asset`, or as 512 px previews with `inline_images: true`.
 
-`generate` and `edit` wait for the job by default and report progress. After
-about 55 seconds they return with `settled: false` and a `job_id`; call
-`wait_job` to continue. `wait: false` returns as soon as the job is queued.
+### capabilities
 
-`request_id` (16–128 of letters, digits, `_` and `-`) makes a retry return the
-original jobs.
+```json
+{"kind": "image_local"}
+```
 
-### Images
+Without arguments: `operations` (each operation's kinds by backend, whether
+it is available and why not, and its models), `remote_gpu`, `intent`,
+`characters`, `outfits`, `styles`, `scenes`, `reference_sets`, `presets`,
+`recipes`, `finishing` and `limits`. `intent_schema: true` adds the full
+intent JSON Schema. With `kind`: that kind's inputs and the settings JSON
+Schema `POST /api/jobs` enforces. Do not invent settings; unknown names and
+out-of-range values are refused.
 
-Results carry resource links (`brush://assets/{id}`) and `file_url`. That is
-the default: the bytes stay on this machine until the client fetches them.
+### turn
 
-`inline_images: true` also attaches one PNG preview per image, downscaled so
-the long side is at most 512 px. Transparency is kept.
+```json
+{"session_id": 3, "body": {"parent_id": 41, "text": "now at night",
+ "intent": {"operation": "edit", "target": 907, "keep": ["identity"]}},
+ "wait": false}
+```
 
-`brush://assets/{id}` is a JSON resource (the asset record, its metadata, and
-`file_url`), not the PNG itself. Fetch the bytes from `file_url`.
+`body` is the `POST /api/sessions/{id}/turns` body. `compile` defaults to
+true when `jobs` is empty, so an intent is enough. `dry_run: true` compiles
+and returns `{session_id, dry_run, state, compiled}`, storing and queueing
+nothing. Omit `session_id` to start a session; a `parent_id` needs its
+session. The answer waits up to 55 seconds and says `settled`.
 
-`edit` accepts asset ids or data URLs. `http://` and `https://` URLs are
-refused, so a tool call cannot make the server fetch a remote file. A data
-URL is imported into the gallery when the edit is actually queued. `dry_run`
-decodes and checks it in memory: no asset is added and captioning does not
-start. Sending the same `request_id` again returns the original jobs and
-does not import the images a second time.
+### session
 
-### Checking a request
+```json
+{"action": "read_turn", "session_id": 3, "turn_id": 42, "wait": 30}
+```
 
-`dry_run: true` on `generate`, `edit` or `run_recipe` validates the request and
-returns the params that would be stored, including `would_queue`. It does not
-create a job, an asset, or a mask file. The same flag exists on `POST /api/jobs`
-and `POST /api/recipes/{key}/run`, and the paths share one validator. A dry run
-does not need the Remote GPU to be connected. Submitting that remote kind for
-real is still 503 until the worker answers. A local GPU kind is still refused
-when this machine cannot run one, because that probe runs before the dry run.
+`start {title}`, `list {limit, offset, include_archived}`, `get`,
+`update {title, archived, head_turn_id}`, `read_turn` (waits up to `wait`
+seconds, at most 60) and `select {asset_ids}`.
 
-### Saved recipes
+### run
 
-A saved recipe is a named setup: one job kind, its settings frozen, and a
-short list of fields a later run may change. `list_recipes` and `get_recipe`
-return `input_schema`, the JSON Schema `run_recipe`'s `inputs` must match.
-The same schema drives the Recipes page. Tool definitions stay fixed; the
-exact fields travel with the recipe, so saving one does not add a tool.
+```json
+{"request": {"kind": "image_local", "params": {"prompt": "a cup", "seed": 11},
+ "request_id": "cup-2026-12-12-a"}, "wait": false}
+```
 
-`save_recipe` takes `name`, `kind`, `params`, `expose`, and optional
-`description`, `inputs` (frozen gallery asset ids), `slug`,
-`field_descriptions` and `styles` (ordered `{id, text}` fragments a run
-appends to its prompt, as the form's style chips do). The result is the saved recipe, including
-`input_schema`. Its `client` is `mcp`.
+`request` is a `POST /api/jobs` body: the kind form, or the preset form
+(`preset_id` or `operation`, `prompt`, `styles`, `settings`, `finish`,
+`inputs`, `seed`, `expected_plan_hash`). A request with `recipe` runs that
+saved recipe: `{recipe, inputs, request_id, dry_run}`, where `inputs` must
+match the recipe's `input_schema`.
 
-`run_recipe` accepts only the exposed fields. An unknown key is
-`unknown_setting`, and `valid_options` lists those fields, not every setting
-of the kind. Omit a key to keep its saved default. A setting left at the
-kind's default is recomputed when the run changes the field it follows, so
-guidance left at the model's default moves with `model_variant`. Setting
-values are checked against the live kind: the published schema is a snapshot
-for discovery, and a sibling change can allow a value that snapshot's range
-would have refused. A real run waits, like `generate`. The outcome adds
-`recipe_id`, `recipe_slug` and `recipe_name`. The job itself is ordinary:
-its client is `mcp`, and its params do not carry the recipe id, so a later
-rerun still validates.
+`dry_run: true` in the request validates it and returns what would be stored
+(or, for a preset, the plan's hashes and readiness) without creating a job.
+A dry run does not need the Remote GPU to be connected. `request_id` (16-128
+letters, digits, `_` and `-`) makes a retry return the original job; a preset
+request that differs is `request_conflict`. A preset run with
+`expected_plan_hash` is refused as `plan_stale` if the plan would now differ.
 
-`brush://recipes` and `brush://recipes/{key}` return the same documents.
+The call waits up to 55 seconds and reports progress, then answers with
+`settled: false` and the `job_id`; continue with `job`. `wait: false`
+answers as soon as the job is queued.
 
-### Presets and plans
+### job
 
-A preset is a versioned creative setup (see
-[studio contracts](studio-contracts.md)). `resolve_preset` takes the same
-fields as the preset form of `POST /api/jobs` (`preset_id` or `operation` and
-`model`, `prompt`, `styles`, `settings`, `finish`, `inputs` with `references`,
-`target`, `allow_remote`, `seed`) and returns the execution plan: composed
-prompt, ordered adapters, effective params, everything the builder
-normalized, readiness and hashes. It is the HTTP dry run, so the same
-fixed-seed request gives the same `creative_request_hash` over MCP and HTTP.
-Omit `seed` and the chosen one comes back; send it back to keep the request.
+```json
+{"job_id": 88, "action": "wait", "timeout": 30}
+```
 
-`run_preset` queues it. Pass the `execution_plan_hash` you previewed as
-`expected_plan_hash`: if the plan would now run differently the call is
-refused as `plan_stale` instead of queueing something else. A `request_id`
-returns the same job for the same request and `request_conflict` for a
-different one. With `wait: false` the job id comes back at once; a transport
-timeout is not a failure, and `get_job` or `wait_job` picks the job up again
-by id. Outcomes name each asset's `mime_type`, size (or `duration_s` for a
-video), `warnings`, `plan_id` and `file_url`.
+`get` (with outputs; `full` adds params and the stored plan), `wait`
+(default 30 seconds, at most 60), `cancel`, `retry` (`reseed: true` makes
+more instead of the same again) and `replay` (a preset job, `mode: exact` or
+`latest`, with `dry_run` and `request_id`).
 
-`save_preset` and the other authoring tools share the HTTP catalogue. A
-preset an agent saves is `custom`, with `client: "mcp"`; `curated` is
-reserved for presets that ship with the app, and authorship is never a
-quality claim. `update_preset` needs the `base_revision` you edited; a stale
-one is `revision_conflict`, or a new copy with `on_conflict: "copy"`.
+`cancel` reports one of `removed_from_queue` (it never ran),
+`cancellation_requested` (it is running; the lane stops it at its next step,
+and a Remote GPU job's polling loop tells the worker), `canceled`,
+`settled_otherwise` (it finished first) or `already_settled`. Until the job
+settles, `settled` is false. `timeout` waits for that. Saved outputs are kept.
 
-### Cancelling
+### search_assets
 
-`cancel_job` reports one of: `removed_from_queue` (it never ran),
-`cancellation_requested` (it is running; the lane stops it at its next
-step, and a Remote GPU job's own polling loop tells the worker), `canceled`,
-`settled_otherwise` (it finished first) or `already_settled`. Only a settled
-job is canceled; until then `settled` is false. `wait_seconds` waits up to 60
-seconds for it to settle. Outputs saved before the cancel are kept.
+```json
+{"q": "lighthouse", "min_rating": 3, "limit": 20}
+```
 
-### Masks and bytes
+`semantic: true` ranks by meaning. At most 50 a page; pass `next_cursor` as
+`cursor`. `trashed: true` lists the trash.
 
-`import_mask` stores a `data:image/...;base64` mask (white = change, at most
-16 MB). With `source_asset_id` its size must match that image, or it is
-`invalid_mask` and nothing is stored. Region masks and mattes come from the
-`region_mask` and `matte` kinds.
+### fetch_asset
 
-`fetch_asset` returns an image's full-resolution bytes inline, for clients
-that cannot send the API token to `file_url`. Images over 16 MB and videos are
-refused with the `file_url` to use; credentials never go into a URL.
+```json
+{"asset_id": 907}
+```
+
+For clients that cannot send the API token to `file_url`. Images over 16 MB
+and videos are refused with the `file_url` to use; credentials never go into
+a URL.
+
+### import_asset
+
+```json
+{"data_url": "data:image/png;base64,iVBOR...", "tags": ["ref"], "collection": "Courier"}
+```
+
+Only `data:image/...;base64` URLs: an `http` URL is refused, so a call cannot
+make the server fetch a remote file or read a local one. `role: "mask"`
+stores a mask (white = change); with `source_asset_id` its size must match
+that image or it is `invalid_mask` and nothing is stored. A collection given
+by a new name is created.
+
+### annotate_assets
+
+```json
+{"asset_ids": [907, 908], "rating": 4, "add_tags": ["keeper"], "collection_add": ["Courier"]}
+```
+
+`tags` replaces the tags, `add_tags` adds to them. `trash: true` moves to the
+trash (deletes are soft) and `trash: false` restores. Editing a trashed asset
+is `conflict` until it is restored.
+
+### evaluate
+
+```json
+{"asset_id": 907, "action": "corrections"}
+```
+
+`read` (the default) summarises each check (faces, sharpness, exposure,
+near duplicates, identity) and lists what is not assessed. `run` runs the
+checks again (`checks` limits them). `corrections` lists proposed fixes and
+why other findings have none. `correct {finding}` queues one fix as a job;
+each finding gets at most two attempts.
+
+### references
+
+```json
+{"action": "save", "body": {"name": "Courier", "kind": "character",
+ "definition": {"roles": [{"role": "identity", "entries": [{"asset_id": 31}]}]}}}
+```
+
+Without `reference_set`, `save` creates; with it, `save` takes
+`{definition, base_revision}` and a stale revision is `revision_conflict`.
+`get` takes an optional `revision`. `identity` summarises how a character's
+reference faces agree; `score {asset_ids}` compares each asset with the
+character. Neither returns a face vector.
+
+### presets
+
+```json
+{"action": "update", "preset": "custom/storybook", "body": {"definition": {}, "base_revision": 2, "on_conflict": "copy"}}
+```
+
+A preset an agent saves is `custom` with `client: "mcp"`; `curated` is
+reserved for presets that ship with the app. A stale `base_revision` is
+`revision_conflict`, or a new copy with `on_conflict: "copy"`. See
+[studio contracts](studio-contracts.md).
+
+### recipes
+
+```json
+{"action": "save", "body": {"name": "Cup", "kind": "image_local",
+ "params": {"prompt": "a cup", "seed": 11}, "expose": ["prompt"]}}
+```
+
+A recipe is one kind's settings frozen with a few exposed fields. Its
+`input_schema` is what `run`'s `inputs` must match; an unknown input is
+`unknown_setting` with the exposed fields as `valid_options`. `save` with
+`recipe` replaces that recipe.
+
+### variant_set
+
+```json
+{"action": "create", "body": {"name": "Animals", "request_id": "animals-2026-12-12",
+ "recipe": {"stages": [{"preset": {"id": "custom/storybook"}, "prompt": "a {{animal}}",
+ "axes": [{"name": "animal", "values": ["fox", "owl"]}]}]}}}
+```
+
+`preview` shows every variant and its readiness without side effects.
+`status` waits up to `timeout` seconds (at most 60); `items: true` lists
+them. `cancel`, `retry {include_canceled}` and `rerun_item {reseed, cascade}`
+with `item`. See [Variant Sets](api.md#variant-sets).
+
+### export
+
+```json
+{"action": "sprites", "variant_set": 5, "profile": {"mode": "grid", "columns": 4}}
+```
+
+`sprites_preview` gives the pages and frame rectangles without writing
+anything; `sprites` builds, validates and publishes an artifact. `artifact`
+reads one, `fetch` returns its bytes up to 16 MB.
+
+### canvas
+
+```json
+{"action": "add_layer", "canvas": 2, "body": {"base_revision": 3, "asset_id": 907}}
+```
+
+`create {name, document}`, `save {document, base_revision}` (a stale one is
+`revision_conflict`), `flatten {allow_missing}` writes a new gallery image,
+and `add_layer {base_revision, asset_id | job_id, from_layer}`.
+
+### Images and the resource
+
+Results carry resource links (`brush://assets/{id}`) and `file_url`. The
+bytes stay on this machine until the client fetches them.
+`brush://assets/{id}` is a JSON resource (the asset record and `file_url`),
+not the image. `inline_images: true` attaches one PNG preview per image,
+at most 512 px on the long side.
 
 ### Errors
 
-A refused tool call has `isError: true`. The message text contains one JSON
-object, the same object `POST /api/jobs` returns:
+A refused call has `isError: true`; its structured content, and its text, is
+one JSON problem object, the same one `POST /api/jobs` returns:
 
 ```json
 {
@@ -233,13 +329,47 @@ object, the same object `POST /api/jobs` returns:
 ```
 
 `detail` is always a string. `field`, `valid_options` and `suggestions` are
-present when the server knows them. `suggestions` holds at most three short
-lines. Codes include `unknown_setting`, `out_of_range`, `invalid_option`,
-`invalid_type`, `kind_unavailable`, `remote_offline`, `unavailable`,
-`not_found`, `conflict` and `invalid_request`.
+present when the server knows them. An argument of the wrong type is
+`invalid_request` naming the field, and an unknown tool is `not_found` with
+the real names. Other codes include `missing_input`, `out_of_range`,
+`invalid_option`, `kind_unavailable`, `remote_offline`, `revision_conflict`,
+`request_conflict`, `conflict` and `too_large`.
 
-A malformed HTTP body (an unknown top-level field) is still a 422 whose
-`detail` is a list. That is request-shape validation, not a setting error.
+## Removed tool names
+
+The surface went from 53 tools to 16. The old names were removed without
+aliases.
+
+| Old tool | Use instead |
+| --- | --- |
+| `list_kinds` | `capabilities` |
+| `describe_kind` | `capabilities` with `kind` |
+| `list_targets` | `capabilities` (`operations`, `remote_gpu`) |
+| `list_processors` | `capabilities` (`finishing`) |
+| `generate` | `turn`, or `run` with a kind request |
+| `edit` | `turn` with an edit intent, or `run`; import images first with `import_asset` |
+| `get_job` | `job` |
+| `wait_job` | `job` `wait` |
+| `cancel_job` | `job` `cancel` |
+| `replay_job` | `job` `replay` |
+| `get_plan` | `job` with `full: true` |
+| `search_library` | `search_assets` |
+| `import_mask` | `import_asset` with `role: "mask"` |
+| `list_recipes`, `get_recipe`, `save_recipe` | `recipes` |
+| `run_recipe` | `run` with `{recipe, inputs}` |
+| `list_presets`, `get_preset`, `preset_revisions`, `save_preset`, `update_preset`, `clone_preset`, `archive_preset` | `presets` |
+| `resolve_preset` | `run` with a preset request and `dry_run: true` |
+| `run_preset` | `run` with a preset request |
+| `list_reference_sets`, `get_reference_set`, `save_reference_set`, `update_reference_set`, `archive_reference_set` | `references` |
+| `preview_variant_set`, `create_variant_set`, `wait_variant_set`, `cancel_variant_set`, `retry_variant_set`, `rerun_variant_item` | `variant_set` |
+| `preview_sprite_export`, `create_sprite_export`, `get_artifact`, `fetch_artifact` | `export` |
+| `list_canvases`, `get_canvas`, `create_canvas`, `save_canvas`, `flatten_canvas`, `add_canvas_layer` | `canvas` |
+| `list_resources`, `get_resource`, `rescan_resources` | HTTP only: `/api/resources` |
+| `prepare_resource_on_remote`, `resource_preparation_status` | HTTP only: copying to a Remote GPU worker stays a person's action |
+
+The resources `brush://kinds`, `brush://kinds/{kind}`, `brush://jobs/{id}`,
+`brush://recipes` and `brush://recipes/{key}` were removed too; their content
+comes from `capabilities`, `job` and `recipes`. `brush://assets/{id}` stays.
 
 ## Who submitted the job
 

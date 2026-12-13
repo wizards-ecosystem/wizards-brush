@@ -121,13 +121,15 @@ def test_mcp_previews_exports_and_fetches_the_same_artifact(client, enqueued, so
 
     set_id = _finished_set(client, source)
     profile = {"mode": "atlas", "trim": True}
-    preview = call("preview_sprite_export", {"variant_set": set_id, "profile": profile})
+    preview = call("export", {"action": "sprites_preview", "variant_set": set_id,
+                              "profile": profile})
     http = client.post(f"/api/variant-sets/{set_id}/sprites/preview", json=profile).json()
     assert preview.structured_content == http
-    made = call("create_sprite_export", {"variant_set": set_id, "profile": profile})
+    made = call("export", {"action": "sprites", "variant_set": set_id, "profile": profile})
     artifact = made.structured_content
-    fetched = call("fetch_artifact", {"artifact": artifact["id"]})
+    fetched = call("export", {"action": "fetch", "artifact": artifact["id"]})
     blob = base64.b64decode(fetched.content[1].resource.blob)
     assert hashlib.sha256(blob).hexdigest() == artifact["sha256"]
-    bad = call("create_sprite_export", {"variant_set": set_id, "profile": {"mode": "hexagon"}})
-    assert bad.is_error
+    bad = call("export", {"action": "sprites", "variant_set": set_id,
+                          "profile": {"mode": "hexagon"}})
+    assert bad.is_error and bad.structured_content["field"].startswith("profile")
