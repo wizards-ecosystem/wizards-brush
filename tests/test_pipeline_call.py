@@ -119,6 +119,8 @@ def family_pipe(monkeypatch):
 
     from backend.app.engine import identify
     from backend.app.engine.families import by_id
+    from backend.app.engine.residency import Placement
+    from backend.app.generators import components
 
     calls: list[dict] = []
 
@@ -153,7 +155,7 @@ def family_pipe(monkeypatch):
         Generator=Generator, cuda=SimpleNamespace(is_available=lambda: False)))
 
     @contextlib.contextmanager
-    def locked(model, rep):
+    def locked(model, rep, **kwargs):
         yield {}, (Pipe, Pipe, Pipe)
 
     monkeypatch.setattr(local_image, "_model_locked", locked)
@@ -166,15 +168,16 @@ def family_pipe(monkeypatch):
         model = f"test/{family}"
         monkeypatch.setattr(local_image, "for_model", lambda m: identify.Identification(
             m, family, identify.Evidence.CLASS_NAME, by_id(family), "Pipe"))
-        local_image._STATE.clear()
-        local_image._STATE[model] = {"components": {}, "classes": (), "init_config": {}}
+        store = components.Store()
+        store.assemblies[model] = components.Assembly(
+            model=model, keys={}, aux={}, classes=(), init_config={}, placement=Placement.GPU)
+        monkeypatch.setattr(local_image, "_STORE", store)
         warnings: list[str] = []
         values = {"mode": "txt2img", "prompt": "a lighthouse", "seed": 1, "steps": 8,
                   "guidance": 1.0, "width": 64, "height": 64, "model": model,
                   "loras": [], "warnings": warnings}
         values.update(overrides)
         local_image.generate(**values)
-        local_image._STATE.clear()
         return calls[-1], warnings
 
     return SimpleNamespace(run=run, pipe=Pipe)
