@@ -1,6 +1,7 @@
 *
 !backend/
 !uv.lock
+!pyproject.toml
 !scripts/image_requirements.py
 !scripts/check_dependencies.py
 !docker/remote-gpu/Dockerfile

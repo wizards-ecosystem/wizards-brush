@@ -6,6 +6,21 @@ contributors know which user-facing changes need release notes.
 
 ## Unreleased
 
+## [0.4.1] - 2026-12-13
+
+### Fixed
+
+- A session host started from the container image reported its version as
+  `0.0.0+unknown`, which was also written into `ran_on.host_version` of every
+  image it made. The image now holds `pyproject.toml`. Its build id, which is
+  what a client compares, was right.
+
+### Changed
+
+- `docs/runpod.md` records a run of the 0.4.0 image on a rented A100: 2 min
+  29 s from Start to connected, Qwen-Image-2512 and Qwen-Image-Edit-2511 end
+  to end, and a job sent from a local kind.
+
 ## [0.4.0] - 2026-12-13
 
 Any model or tool now runs on this machine or on a connected remote session,
@@ -917,6 +932,7 @@ shipped in 0.2.0.
 - Published the supported-version policy, trust boundaries, security
   invariants, reportability criteria, accepted risks, and known limitations.
 
+[0.4.1]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.4.1
 [0.4.0]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.4.0
 [0.3.1]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.3.1
 [0.3.0]: https://github.com/wizards-ecosystem/wizards-brush/blob/v0.3.0/CHANGELOG.md
