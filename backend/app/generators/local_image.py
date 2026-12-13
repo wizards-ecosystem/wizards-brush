@@ -26,7 +26,7 @@ from PIL import Image
 
 from .. import log
 from ..config import settings
-from ..engine.families import Guidance, Operation, by_class
+from ..engine.families import FamilySpec, Guidance, Operation, by_class
 from ..engine.identify import family_key, for_model, refusal
 from ..errors import is_oom, raise_non_oom
 from ..model_sources import revision_for
@@ -640,6 +640,10 @@ def _cfg_call_kwargs(pipe: Any, guidance: float, negative_prompt: str,
     """
     values: dict[str, Any] = {"guidance_scale": guidance}
     if not negative_prompt:
+        # A true-CFG pipeline runs its unconditional branch only when it is given
+        # a negative prompt; the family's reference recipe sends a single space.
+        if mode is Guidance.TRUE_CFG and guidance > 1:
+            values.update(true_cfg_scale=guidance, negative_prompt=" ")
         return values
     if mode is not None:
         if mode in (Guidance.EMBEDDED_WITH_TRUE_CFG, Guidance.TRUE_CFG):
@@ -652,6 +656,30 @@ def _cfg_call_kwargs(pipe: Any, guidance: float, negative_prompt: str,
     if "true_cfg_scale" in parameters:
         values["true_cfg_scale"] = guidance
     return values
+
+
+def _apply_negative(kwargs: dict[str, Any], negative_prompt: str, guidance: float,
+                    spec: FamilySpec | None, warnings: list[str] | None) -> None:
+    """Pass the negative prompt where the family reads it, and say when it cannot act."""
+    if not negative_prompt:
+        return
+    mode = spec.guidance if spec else None
+    if mode is Guidance.CFG_EMPTY_NEGATIVE:
+        if warnings is not None:
+            warnings.append("This model takes no negative prompt; it was ignored.")
+        return
+    kwargs["negative_prompt"] = negative_prompt
+    if spec is None:
+        scale, floor = float(kwargs.get("true_cfg_scale", 2.0)), 1.0
+    elif mode is Guidance.CFG:
+        scale, floor = guidance, spec.cfg_above
+    else:
+        scale, floor = float(kwargs.get("true_cfg_scale", 1.0)), 1.0
+    if scale <= floor and warnings is not None:
+        warnings.append(
+            f"This model needs Guidance above {floor:g} for a negative prompt to take effect; "
+            "the negative prompt was ignored at the selected value."
+        )
 
 
 class LoraResult(NamedTuple):
@@ -1405,7 +1433,6 @@ def generate(
                 and getattr(getattr(pipe, "config", None), "is_distilled", False)):
             warnings.append("This checkpoint is step-distilled and ignores Guidance; "
                             f"{guidance:g} had no effect.")
-        _warn_prompt_truncation(pipe, prompt, negative_prompt, warnings)
         # Scheduler is per-call: _pipeline builds a fresh pipeline object each
         # time, so this cannot leak into the next generation the way an adapter
         # would. Raises on an unusable choice rather than silently ignoring it.
@@ -1431,16 +1458,9 @@ def generate(
         if ((variant := variants.by_repo(model))
                 and variant.cfg_truncation < 1.0 and guidance > 0):
             kwargs["cfg_truncation"] = variant.cfg_truncation
-        if negative_prompt and guidance_mode is Guidance.CFG_EMPTY_NEGATIVE:
-            if warnings is not None:
-                warnings.append("This model takes no negative prompt; it was ignored.")
-        elif negative_prompt:
-            kwargs["negative_prompt"] = negative_prompt
-            if kwargs.get("true_cfg_scale", 2.0) <= 1.0 and warnings is not None:
-                warnings.append(
-                    "This model needs Guidance above 1 for a negative prompt to take effect; "
-                    "the negative prompt was ignored at the selected value."
-                )
+        _apply_negative(kwargs, negative_prompt, guidance, identified.spec, warnings)
+        _warn_prompt_truncation(pipe, prompt, str(kwargs.get("negative_prompt") or ""),
+                                warnings)
         if mode == "txt2img":
             kwargs.update(width=width, height=height)
         elif mode == "reference_edit":
