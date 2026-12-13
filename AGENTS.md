@@ -151,6 +151,17 @@
   YuNet landmarks; a face with no landmarks is never scored. `identity_eval` is the
   pure statistics (reference agreement, outliers, near-copies, a threshold only
   from supplied impostors) behind `scripts/identity_report.py`
+- `backend/app/sessions.py` + `routers/sessions.py` - sessions (migration `0020`, tables
+  `worksession` and `turn`): a conversation as a **tree of turns**; going back is a new
+  turn whose parent is an earlier one, and only a turn's `selected_json` changes after its
+  jobs are submitted. A turn's jobs are `POST /api/jobs` kind-form bodies judged by
+  `job_api.prepare_job`, **all before any is created**, then created by `submit_group`
+  under the turn's `turn-<uuid>` group id with request ids scoped by it; `jobs_json`
+  keeps the built params so a retried `request_id` completes an interrupted submission
+  instead of duplicating it. Jobs and outputs are found through the group id (no columns
+  on `job`/`asset`; `prune_job_history` keeps turn jobs). State is carried per role and
+  per settings key: absent inherits, a value replaces, `null` clears, and a role in
+  `intent.keep` may not also be replaced. `intent` is recorded, never interpreted here
 - `backend/app/exports.py` - the single ZIP writer for gallery and Variant Set exports; the
   `embed_metadata` privacy setting governs manifests, and server paths never enter one
 - `backend/app/routers/job_api.py` - **the API is a first-class client surface** (guide:

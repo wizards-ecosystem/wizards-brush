@@ -32,6 +32,7 @@ The test suite runs it against the real app, so it stays correct.
 - [Reference sets](#reference-sets)
 - [Sprite sheets and atlases](#sprite-sheets-and-atlases)
 - [Canvas](#canvas)
+- [Sessions](#sessions)
 - [Finishing and validation reference](#finishing-and-validation-reference)
 - [Endpoint index](#endpoint-index)
 
@@ -845,6 +846,78 @@ To edit part of a document, `POST /api/canvas/{id}/edit-inputs` with a
 `POST /api/canvas/{id}/layers` with `{base_revision, job_id, from_layer}` puts
 its output on top in that layer's place and records the lineage.
 
+## Sessions
+
+A session records a conversation over images as a tree of turns. A turn holds
+the person's words (`text`), a structured `intent`, the `state` carried after
+it, the jobs it ran and the outputs the person kept. Going back is a new turn
+whose `parent_id` is an earlier turn; nothing in a turn changes after its jobs
+are submitted except its selection. The server records `intent` as sent and
+does not act on it: the jobs are what runs.
+
+```http
+POST /api/sessions
+{"title": "Knight character"}
+→ {"id": 7, "head_turn_id": null, "turns": [], ...}
+
+POST /api/sessions/7/turns
+{"parent_id": null, "text": "A knight in silver armour",
+ "intent": {"operation": "generate", "references": {"identity": [41]}},
+ "state": {"settings": {"aspect": "3:4"}},
+ "jobs": [{"kind": "image_edit", "params": {"prompt": "a knight in silver armour"},
+           "inputs": {"images": [41]}}],
+ "request_id": "knight-turn-000000000001"}
+→ {"id": 12, "group_id": "turn-5f0c...", "status": "queued", "jobs": [{"id": 98, ...}],
+   "state": {"references": {"identity": [41]}, "settings": {"aspect": "3:4"}}, ...}
+
+POST /api/sessions/7/turns
+{"parent_id": 12, "text": "Same character and outfit, six more",
+ "intent": {"operation": "variations", "target": 57, "count": 6, "keep": ["identity"]},
+ "jobs": [{"kind": "image_colab", "params": {"prompt": "a knight, new pose", "batch": 6}}]}
+```
+
+Each entry of `jobs` is a `POST /api/jobs` body in its kind form (`kind`,
+`params`, `inputs`, optionally `composition`) and is validated the same way.
+Every job is checked before any is created; a refusal names its index, as in
+`jobs[1].params.promt`. A turn with no jobs records a note or a decision point.
+The jobs are ordinary jobs under the turn's `group_id`, and the turn becomes the
+session's head. Resending a `request_id` returns the turn it made
+(`duplicate: true`) and creates nothing.
+
+**State.** A turn's state is its parent's, with the turn's changes laid over
+it. `references` and `settings` are handled per role and per key:
+
+- a role or key the turn does not mention is inherited;
+- a value replaces it, from `intent.references` or `state.references` and
+  `state.settings`;
+- `null` in `state.references` or `state.settings` clears it.
+
+Reference roles are `identity`, `outfit`, `pose`, `scene`, `style`, `lighting`,
+`composition` and `base`. A role is a list of live image asset ids or
+`{"reference_set": id, "revision": n}`; a set without a revision is pinned to its
+current head in the state. A role listed in `intent.keep` cannot also be
+replaced or cleared by the same turn, and an empty list is refused, so every
+request has one meaning. "Keep the character" is answerable from the parent's
+stored state.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/sessions?limit=50&offset=0` | Newest activity first, each with a `cover` asset and `turn_count`; `next_offset` pages |
+| `GET /api/sessions/{id}` | The session and a summary of every turn, with `children` and `status` |
+| `PATCH /api/sessions/{id}` | `title`, `archived`, or `head_turn_id` to move to another turn |
+| `DELETE /api/sessions/{id}` | Archive it; turns, jobs and assets are kept |
+| `GET /api/sessions/{id}/turns/{turn_id}` | The whole turn: `jobs`, `outputs`, `selected`, `children`, `missing` |
+| `PUT /api/sessions/{id}/turns/{turn_id}/selection` | `{"asset_ids": [...]}`, outputs of this turn, in order |
+
+A turn's `status` is `empty`, `queued`, `running`, `done`, `failed`, `partial`
+or `canceled`, derived from its jobs. A `target` or reference asset must be
+live when the turn is made. If it is trashed later, or an output is, the turn
+lists it under `missing` and keeps working.
+
+To follow a turn live, use the job ids it returned with the job WebSocket or
+`GET /api/jobs/{id}/wait`. Progress events carry the job id, `asset` events
+carry `job_id`, and terminal job events also carry the turn's `group_id`.
+
 ## Resources
 
 Models and adapters are resources: an identity that never changes, plus the
@@ -1114,6 +1187,7 @@ tag:
 | `references` | Reference sets |
 | `artifacts` | Export outputs (sprite sheets, atlases) |
 | `canvas` | Canvas projects |
+| `sessions` | Sessions and their turns |
 | `resources`, `targets` | Models and adapters, imports, routing policy |
 | `system`, `settings`, `library`, `collections`, `loras`, `wildcards`, `grid` | Supporting routes |
 
