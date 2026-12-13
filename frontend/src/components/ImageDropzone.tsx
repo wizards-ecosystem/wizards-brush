@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Asset } from "../api/types";
+import { rememberAsset } from "../lib/jobApi";
 import { GalleryPicker } from "./GalleryPicker";
 import { Icon } from "./icons";
 
@@ -28,11 +29,11 @@ export function ImageDropzone({
     [preview],
   );
 
-  // Pull a gallery asset's bytes into a File so it flows through the same upload path.
+  // The bytes are fetched for the preview and the mask editor; the submission names the asset itself.
   const pickFromGallery = async (a: Asset) => {
     setPicking(false);
     const blob = await fetch(a.url).then((r) => r.blob());
-    onFile(new File([blob], a.filename, { type: blob.type || "image/png" }));
+    onFile(rememberAsset(new File([blob], a.filename, { type: blob.type || "image/png" }), a.id));
   };
 
   return (

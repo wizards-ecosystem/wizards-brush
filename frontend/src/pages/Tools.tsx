@@ -47,20 +47,20 @@ export function Tools() {
   }, []);
 
   const run = async (
-    kind: "upscale" | "face-restore" | "interpolate" | "detail" | "matte" | "region-mask",
+    kind: "upscale" | "face_restore" | "interpolate" | "detail" | "matte" | "region_mask",
     extra: Record<string, unknown> = {},
   ) => {
     if (!sel) return;
     setAfter(null);
-    const body: any = { asset_id: sel.id, ...extra };
-    if (kind === "upscale") body.scale = scale;
-    if (kind === "interpolate") body.factor = factor;
+    const params: Record<string, unknown> = { ...extra };
+    if (kind === "upscale") params.scale = scale;
+    if (kind === "interpolate") params.factor = factor;
     try {
-      const { job_id } = await api.tool(kind, body);
+      const { job_id } = await api.tool(kind, sel.id, params);
       setLastJob(job_id);
-      toast(`${kind} queued`, "success");
+      toast(`${kind.replace(/_/g, " ")} queued`, "success");
     } catch (e) {
-      toast(`${kind} failed: ${e}`, "error");
+      toast(`${kind.replace(/_/g, " ")} failed: ${e}`, "error");
     }
   };
 
@@ -204,7 +204,7 @@ export function Tools() {
             <Button variant="primary" className="w-full" icon="image" onClick={() => run("upscale")}>
               Upscale · Real-ESRGAN
             </Button>
-            <Button className="w-full" onClick={() => run("face-restore")}>
+            <Button className="w-full" onClick={() => run("face_restore")}>
               Restore faces · GFPGAN
             </Button>
             <Button className="w-full" onClick={() => run("detail")}>
@@ -259,7 +259,7 @@ export function Tools() {
               <Button
                 className="w-full"
                 disabled={!!regionBlocked}
-                onClick={() => run("region-mask", { region })}
+                onClick={() => run("region_mask", { region })}
               >
                 Save SCHP mask
               </Button>

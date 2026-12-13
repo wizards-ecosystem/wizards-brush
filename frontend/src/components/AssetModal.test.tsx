@@ -124,10 +124,7 @@ describe("AssetModal refine and wand", () => {
     renderModal();
     await user.selectOptions(screen.getByLabelText("Region"), "upper-clothes");
     await user.click(screen.getByRole("button", { name: "Save mask" }));
-    expect(mocks.tool).toHaveBeenCalledWith("region-mask", {
-      asset_id: 7,
-      region: "upper-clothes",
-    });
+    expect(mocks.tool).toHaveBeenCalledWith("region_mask", 7, { region: "upper-clothes" });
     expect(mocks.toast).toHaveBeenCalledWith("Region mask queued (#41)", "success");
   });
 

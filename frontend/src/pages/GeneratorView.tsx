@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
-import { api, authHeaders, isAbort } from "../api/client";
+import { ApiError, api, authHeaders, isAbort } from "../api/client";
 import type { Asset, GridConfig, ImageSlot, Job, PromptHistoryItem, WildcardInfo } from "../api/types";
 import { AssetCard } from "../components/AssetCard";
 import { AssetModal } from "../components/AssetModal";
-import { DynamicControls, overriddenHidden, styleMap } from "../components/DynamicControls";
+import { DynamicControls, isBasic, overriddenHidden, styleMap } from "../components/DynamicControls";
 import { Icon } from "../components/icons";
 import { MaskEditor } from "../components/MaskEditor";
 import { MultiImageDropzone } from "../components/MultiImageDropzone";
@@ -18,7 +18,17 @@ import {
   effectiveControlDefault,
   prefillableParams,
 } from "../lib/generators";
-import { apiRequestText, jobRequestFor, mcpCallText, openaiCallText, openaiMapped } from "../lib/jobApi";
+import {
+  apiRequestText,
+  formInputs,
+  formJobRequest,
+  jobRequestFor,
+  mcpCallText,
+  openaiCallText,
+  openaiMapped,
+  refusedControl,
+  rememberAsset,
+} from "../lib/jobApi";
 import { COMBO_CAP, estimateCombinations } from "../lib/wildcards";
 import { useShallow } from "zustand/react/shallow";
 import { isActive, useJobsById } from "../store/selectors";
@@ -86,6 +96,8 @@ export function GeneratorView() {
   const [adjustedState, setAdjustedState] = useState<string[]>([]);
   const [reuseNote, setReuseNote] = useState("");
   const [metadataNote, setMetadataNote] = useState("");
+  // The last refusal: beside the control it names, or above Generate when it names none.
+  const [refusal, setRefusal] = useState<{ control: string | null; message: string } | null>(null);
   const metadataRef = useRef<HTMLInputElement>(null);
   // The compose panel. Ctrl/Cmd+Enter submits only while focus is inside it, so
   // a dialog, the asset viewer or a picker can never fire a hidden generation.
@@ -175,6 +187,7 @@ export function GeneratorView() {
       setGrid(null);
       setSubmitted([]);
       setMetadataNote("");
+      setRefusal(null);
     } else if (prefill || fromAsset) {
       // Same generator but an explicit "send to" / "edit job" navigation: the
       // inputs belong to the previous source — a stale mask drawn for image A
@@ -198,9 +211,10 @@ export function GeneratorView() {
       .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`${r.status}`))))
       .then((b) => {
         if (controller.signal.aborted) return;
+        const file = new File([b], fromAsset.filename || "input.png", { type: b.type || "image/png" });
         setImageFile(
           "image",
-          new File([b], fromAsset.filename || "input.png", { type: b.type || "image/png" }),
+          Number.isInteger(fromAsset.asset_id) ? rememberAsset(file, fromAsset.asset_id) : file,
         );
       })
       .catch((error) => {
@@ -255,7 +269,8 @@ export function GeneratorView() {
   const sessionJobs = useJobsById(submitted);
   const activeJobs = useMemo(() => sessionJobs.filter((j): j is Job => isActive(j)), [sessionJobs]);
 
-  const set = (name: string, value: any) =>
+  const set = (name: string, value: any) => {
+    if (refusal?.control === name) setRefusal(null);
     setValues((v) => ({
       ...v,
       [name]: value,
@@ -268,6 +283,7 @@ export function GeneratorView() {
       // running a CFG model at CFG 1.0.
       ...applyDependentDefaults(spec?.controls ?? [], name, v[name], value, v),
     }));
+  };
 
   // The selected style chips as frozen fragments, in selection order. Generate
   // composes them onto the prompt; Save as recipe stores them beside the raw
@@ -322,6 +338,7 @@ export function GeneratorView() {
     }
     submittingRef.current = true;
     setBusy(true);
+    setRefusal(null);
     try {
       const requestId =
         typeof crypto.randomUUID === "function"
@@ -343,8 +360,12 @@ export function GeneratorView() {
         return;
       }
 
-      const uploads: Record<string, File | null | undefined> = { ...files, mask: mask || undefined };
-      const r = await api.generate(spec.endpoint, payload, uploads);
+      const inputs = await formInputs(
+        slots.map((slot) => slot.name),
+        files,
+        spec.needs_mask ? mask : null,
+      );
+      const r = await api.createJob(formJobRequest(spec, values, selectedStyles(), inputs, requestId));
       const ids = r.job_ids?.length ? r.job_ids : [r.job_id];
       setSubmitted((s) => [...s, ...ids]);
       setMobileView("session");
@@ -369,7 +390,12 @@ export function GeneratorView() {
         .then(setHistory)
         .catch(() => {});
     } catch (e) {
-      toast(`Failed: ${e}`, "error");
+      const control = e instanceof ApiError ? refusedControl(spec, e.field) : null;
+      const hint = e instanceof ApiError && e.suggestions?.length ? ` ${e.suggestions.join(" ")}` : "";
+      setRefusal({ control, message: `${e instanceof Error ? e.message : String(e)}${hint}` });
+      const refused = control && spec.controls.find((c) => c.name === control);
+      if (refused && simple && !isBasic(refused)) changeDepth("full");
+      if (!control) toast(`Failed: ${e}`, "error");
     } finally {
       submittingRef.current = false;
       setBusy(false);
@@ -745,6 +771,7 @@ export function GeneratorView() {
                 onChange={set}
                 presets={presets}
                 simple={simple}
+                errors={refusal?.control ? { [refusal.control]: refusal.message } : undefined}
               />
 
               {hiddenOverrides.length > 0 && (
@@ -778,6 +805,12 @@ export function GeneratorView() {
           </div>
 
           <div className="shrink-0 border-t border-edge bg-panel px-4 py-3 sm:px-5">
+            {refusal && !refusal.control && (
+              <div role="alert" className="mb-3 flex items-start gap-2 text-xs leading-relaxed text-danger">
+                <Icon name="alert" size={15} className="mt-0.5 shrink-0" />
+                {refusal.message}
+              </div>
+            )}
             {blockedReason && (
               <div className="mb-3 flex items-start gap-2 text-xs leading-relaxed text-warn">
                 <Icon name="alert" size={15} className="mt-0.5 shrink-0" />

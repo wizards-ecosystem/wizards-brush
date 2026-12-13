@@ -65,6 +65,7 @@ export function DynamicControls({
   onChange,
   presets,
   simple = false,
+  errors,
 }: {
   controls: Control[];
   values: Vals;
@@ -72,6 +73,8 @@ export function DynamicControls({
   presets: Presets | null;
   /** Show only the basic tier, and drop the Advanced disclosure entirely. */
   simple?: boolean;
+  /** A message to show under a control, by control name: why the server refused it. */
+  errors?: Record<string, string>;
 }) {
   const [showAdv, setShowAdv] = useState(false);
   // A generator whose controls declare no tier at all has nothing to simplify —
@@ -83,6 +86,7 @@ export function DynamicControls({
   const main = shown.filter((c) => c.section !== "Advanced" && visible(c, values, controls));
   const adv = shown.filter((c) => c.section === "Advanced");
   const advVisible = adv.filter((c) => visible(c, values, controls));
+  const advOpen = showAdv || advVisible.some((c) => errors?.[c.name]);
   const controlNames = new Set(controls.map((c) => c.name));
   const settings = (presets?.settings || []).filter((p) =>
     (p.requires || []).every((name) => controlNames.has(name)),
@@ -125,15 +129,22 @@ export function DynamicControls({
       )}
 
       {main.map((c) => (
-        <Field key={c.name} c={c} values={values} onChange={onChange} presets={presets} />
+        <Field
+          key={c.name}
+          c={c}
+          values={values}
+          onChange={onChange}
+          presets={presets}
+          error={errors?.[c.name]}
+        />
       ))}
 
       {advVisible.length > 0 && (
         <div className="border-t border-edge pt-4">
           <button
             className="flex w-full items-center justify-between text-xs font-medium text-muted hover:text-ink"
-            onClick={() => setShowAdv((s) => !s)}
-            aria-expanded={showAdv}
+            onClick={() => setShowAdv(!advOpen)}
+            aria-expanded={advOpen}
           >
             <span>Advanced controls</span>
             <span className="flex items-center gap-2">
@@ -141,15 +152,22 @@ export function DynamicControls({
               <Icon
                 name="chevron-right"
                 size={14}
-                className={`transition-transform ${showAdv ? "rotate-90" : ""}`}
+                className={`transition-transform ${advOpen ? "rotate-90" : ""}`}
               />
             </span>
           </button>
-          {showAdv && (
+          {advOpen && (
             <div className="mt-4 border-l-2 border-edge pl-4">
               <div className="space-y-5">
                 {advVisible.map((c) => (
-                  <Field key={c.name} c={c} values={values} onChange={onChange} presets={presets} />
+                  <Field
+                    key={c.name}
+                    c={c}
+                    values={values}
+                    onChange={onChange}
+                    presets={presets}
+                    error={errors?.[c.name]}
+                  />
                 ))}
               </div>
             </div>
@@ -160,7 +178,16 @@ export function DynamicControls({
   );
 }
 
-function Field(props: { c: Control; values: Vals; onChange: OnChange; presets: Presets | null }) {
+function Field({
+  error,
+  ...props
+}: {
+  c: Control;
+  values: Vals;
+  onChange: OnChange;
+  presets: Presets | null;
+  error?: string;
+}) {
   const { c, values } = props;
   const constraint = c.constrained_by;
   const got = constraint && values[constraint.field];
@@ -176,6 +203,11 @@ function Field(props: { c: Control; values: Vals; onChange: OnChange; presets: P
     >
       <FieldInner {...props} c={descriptor} values={shownValues} />
       {constrained && <div className="mt-1 text-[10px] text-warn">{constraint?.reason}</div>}
+      {error && (
+        <div role="alert" className="mt-1 text-[11px] leading-relaxed text-danger">
+          {error}
+        </div>
+      )}
     </fieldset>
   );
 }
