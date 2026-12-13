@@ -426,6 +426,12 @@ def _local_handler(mode: str):
                 {**params, "aspect": "Match input"}, edit_plan.input_image, model)
         elif image is not None:
             w, h = _match_input_dimensions(params, image, model)
+        if edit_plan is not None and image is not None and mask is not None and w and h:
+            # Scaled, not cover-cropped: composite() maps the result back by
+            # the inverse scale, so a crop here would shift the new pixels
+            # against the source they are blended into.
+            image = image.resize((w, h), Image.Resampling.LANCZOS)
+            mask = mask.resize((w, h), Image.Resampling.NEAREST)
         # Legacy queued jobs and replayed params may still have `steps=None` or
         # `guidance=None` from older saved rows. Coerce them before casting so a
         # restart can resume the queue instead of immediately cratering every job.
@@ -712,6 +718,10 @@ def _outpaint_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
         device="local", tier=str(params.get("quality") or "Standard"),
         width=p.canvas_w, height=p.canvas_h, family=family_key(model),
     )
+    # Scaled to the working size rather than cover-cropped by the pipeline,
+    # so resizing the result back lines its border up with the source.
+    canvas = canvas.resize((work_w, work_h), Image.Resampling.LANCZOS)
+    mask = mask.resize((work_w, work_h), Image.Resampling.NEAREST)
     asset_ids = []
     batch = max(1, int(params.get("batch", 1)))
 

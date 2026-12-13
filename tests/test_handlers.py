@@ -8,6 +8,7 @@ from PIL import Image
 from backend.app import db
 from backend.app.routers.common import derivative_meta, item_seed_prompts
 from backend.app.routers.images import _local_handler
+from backend.app.utils.io import fit_image
 
 
 def test_item_seed_prompts_expands_both_fields_with_the_same_semantics():
@@ -356,6 +357,83 @@ def test_a_remote_images_detail_pass_names_the_local_model_it_used(monkeypatch):
     assert seen["model"] == "local/default"
     assert seen["loras"] == []
     assert applied[0]["model"] == "local/default"
+
+
+def _stripes(width: int, height: int) -> Image.Image:
+    """Soft diagonal stripes: a shift along either axis shows, resampling does not."""
+    from PIL import ImageFilter
+
+    row = bytes(255 if (x // 8) % 2 else 0 for x in range(width + 2 * height))
+    data = b"".join(row[y:y + width] for y in range(height))
+    return (Image.frombytes("L", (width, height), data)
+            .filter(ImageFilter.GaussianBlur(2)).convert("RGB"))
+
+
+def _masked_drift(out: Image.Image, source: Image.Image, box: tuple[int, int, int, int]) -> float:
+    from PIL import ImageChops, ImageStat
+
+    diff = ImageChops.difference(out.crop(box), source.crop(box)).convert("L")
+    return ImageStat.Stat(diff).mean[0]
+
+
+def test_an_inpaint_that_changes_nothing_returns_the_source(client, no_queue, monkeypatch,
+                                                           tmp_path):
+    """A model that returns its input must give back the source: the working
+    canvas is mapped back exactly, not cover-cropped a few pixels off and then
+    composited over the original."""
+    from backend.app.generators import local_image
+
+    monkeypatch.setattr(local_image, "resolve_model", lambda v: "m")
+    monkeypatch.setattr(local_image, "generate",
+                        lambda **kw: fit_image(kw["image"], kw["width"], kw["height"]))
+    source = _stripes(300, 200)
+    src_path, mask_path = tmp_path / "src.png", tmp_path / "mask.png"
+    source.save(src_path)
+    mask = Image.new("L", source.size, 0)
+    mask.paste(255, (60, 40, 240, 160))
+    mask.save(mask_path)
+    job = db.create_job("inpaint", {})
+    result = _local_handler("inpaint")(job.id, {
+        "prompt": "x", "seed": 1, "batch": 1, "steps": 8, "guidance": 1.0,
+        "image_path": str(src_path), "mask_path": str(mask_path), "aspect": "Match input",
+        "quality": "Standard", "inpaint_area": "whole image", "mask_grow": 0,
+        "mask_padding": 0, "mask_blur": 0,
+    }, lambda *a, **k: None)
+    with Image.open(db.get_asset(result["asset_ids"][0]).path) as out:
+        assert _masked_drift(out.convert("RGB"), source, (60, 40, 240, 160)) < 2
+
+
+def test_an_outpaint_keeps_its_invented_border_aligned(client, no_queue, monkeypatch, tmp_path):
+    from backend.app.generators import local_image
+    from backend.app.outpaint import plan
+    from backend.app.routers.images import _outpaint_handler
+
+    seen: dict = {}
+
+    def generate(**kw):
+        seen["canvas"] = kw["image"]
+        return fit_image(kw["image"], kw["width"], kw["height"])
+
+    from backend.app import outpaint
+
+    monkeypatch.setattr(local_image, "resolve_model", lambda v: "m")
+    monkeypatch.setattr(local_image, "generate", generate)
+    monkeypatch.setattr(outpaint, "refine_priming",
+                        lambda canvas, p: _stripes(canvas.width, canvas.height))
+    source = _stripes(1500, 1000)
+    src_path = tmp_path / "src.png"
+    source.save(src_path)
+    job = db.create_job("outpaint", {})
+    result = _outpaint_handler(job.id, {
+        "prompt": "x", "seed": 1, "batch": 1, "steps": 8, "guidance": 1.0,
+        "image_path": str(src_path), "direction": "right", "expand_pct": 25,
+        "quality": "Standard",
+    }, lambda *a, **k: None)
+    p = plan(1500, 1000, "right", 25)
+    canvas = seen["canvas"].resize((p.canvas_w, p.canvas_h), Image.Resampling.LANCZOS)
+    with Image.open(db.get_asset(result["asset_ids"][0]).path) as out:
+        band = (p.paste_x + 1500 + 30, 100, p.canvas_w - 30, 900)
+        assert _masked_drift(out.convert("RGB"), canvas, band) < 2
 
 
 def test_the_detail_tool_records_the_model_it_ran(client, no_queue, monkeypatch, tmp_path):
