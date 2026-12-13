@@ -528,9 +528,12 @@ async def fetch_asset(asset_id: int) -> CallToolResult:
 
 @_tool("Import an asset", "additive")
 async def import_asset(
-    data_url: Annotated[str, Field(description="data:image/...;base64,... at most 40 MB, "
-                                               "a mask 16 MB. "
-                                               "http URLs are refused.")],
+    paths: Annotated[list[str] | None, Field(description=(
+        "1-50 image files on this machine; ~ and Windows paths under WSL work. Each is "
+        "imported or listed in failed."))] = None,
+    data_url: Annotated[str | None, Field(description="Instead of paths: data:image/...;"
+                                                      "base64,... http URLs are refused.")]
+    = None,
     role: Literal["source", "mask"] = "source",
     source_asset_id: Annotated[int | None, Field(description="mask: the image it is for; "
                                                              "sizes must match.")] = None,
@@ -539,8 +542,16 @@ async def import_asset(
                                                               "new name is created.")] = None,
     filename: str = "",
 ) -> CallToolResult:
-    """Add an image or a mask (white = change) to the gallery and get its asset id for
-    intents, jobs and reference sets."""
+    """Add images from files, or one image or mask (white = change) from a data URL, to the
+    gallery and get asset ids for intents, jobs and reference sets. Up to 40 MB a file."""
+    if (paths is None) == (data_url is None):
+        raise RequestError(400, "send paths or data_url, exactly one", code="invalid_request",
+                           field="paths")
+    if paths is not None:
+        found = await core.import_paths(paths, role=role, source_asset_id=source_asset_id,
+                                        tags=list(tags or []), collection=collection)
+        return _result(found, assets=found["assets"])
+    assert data_url is not None
     stored = await core.import_asset(data_url, role=role, source_asset_id=source_asset_id,
                                      tags=list(tags or []), collection=collection,
                                      filename=filename)

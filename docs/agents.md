@@ -126,7 +126,7 @@ then any Host that presents the token is accepted. See
 | `job` | A job by id: get, wait, cancel, retry or replay. |
 | `search_assets` | Find gallery assets by text, rating, favourite, collection or meaning; list the trash. |
 | `fetch_asset` | An image's full-resolution bytes, up to 16 MB. |
-| `import_asset` | Add an image or a mask from a data URL and get its asset id. |
+| `import_asset` | Add images from file paths (or one from a data URL), or a mask, and get their asset ids. |
 | `annotate_assets` | Rate, favourite, tag, file into collections, trash or restore. |
 | `evaluate` | What the checks found on an image; run them again; list and run proposed fixes. |
 | `references` | Saved characters, outfits, styles and scenes: list, get, save, archive, identity summary, score. |
@@ -277,14 +277,28 @@ a URL.
 ### import_asset
 
 ```json
-{"data_url": "data:image/png;base64,iVBOR...", "tags": ["ref"], "collection": "Courier"}
+{"paths": ["~/project/refs/face.png", "C:\\Users\\me\\Pictures\\coat.jpg"], "tags": ["ref"]}
 ```
 
-Only `data:image/...;base64` URLs: an `http` URL is refused, so a call cannot
-make the server fetch a remote file or read a local one. `role: "mask"`
-stores a mask (white = change); with `source_asset_id` its size must match
-that image or it is `invalid_mask` and nothing is stored. A collection given
-by a new name is created.
+`paths` takes 1 to 50 image files on the machine Brush runs on. `~` is
+expanded, and under WSL a Windows path (`C:\...` or `C:/...`) is read from
+`/mnt/c/...`. Each file takes the upload's checks: a regular file, at most
+40 MB, that decodes as an image. The answer lists `assets` in the order sent,
+each with its `path`, and `failed` with the index, path, code and reason of any
+file that was not imported; the others are kept. Only when every file fails is
+the call refused, with the list in `state.failed`. A file's contents are never
+echoed.
+
+```json
+{"data_url": "data:image/png;base64,iVBOR...", "collection": "Courier"}
+```
+
+`data_url` is the other form, exactly one of the two. Only
+`data:image/...;base64` URLs: an `http` URL is refused, so a call cannot make
+the server fetch a remote file. `role: "mask"` stores a mask (white = change)
+from one file or data URL; with `source_asset_id` its size must match that
+image or it is `invalid_mask` and nothing is stored. A collection given by a
+new name is created.
 
 ### annotate_assets
 

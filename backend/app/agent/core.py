@@ -10,20 +10,22 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from typing import Any, Literal
+from pathlib import Path
+from typing import Any, Literal, NamedTuple
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..models import AssetRead, JobRead
-from ..problems import RequestError, close_suggestions
+from ..problems import RequestError, as_request_error, close_suggestions
 from ..redaction import redact
 from ..routers import assets, job_api
 from ..routers.job_api import DryRunResult, JobCreate, JobSubmission, JobWait
 
 _DATA_PREFIX = "data:image/"
 _TERMINAL = frozenset({"done", "error", "canceled"})
+IMPORT_MAX_PATHS = 50
 FETCH_MAX_BYTES = 16 * 1024 * 1024
 MASK_MAX_BYTES = 16 * 1024 * 1024
 ARTIFACT_MAX_BYTES = 16 * 1024 * 1024
@@ -432,6 +434,83 @@ def _made(collection: int | str) -> int:
     return int(db.create_collection(collection).id or 0)
 
 
+async def _check_mask(data: bytes, source_asset_id: int | None, field: str) -> None:
+    from .. import db
+
+    if len(data) > MASK_MAX_BYTES:
+        raise RequestError(400, f"a mask is at most {MASK_MAX_BYTES >> 20} MB",
+                           code="invalid_mask", field=field)
+    try:
+        image = await asyncio.to_thread(assets.validate_image_bytes, data, "mask")
+    except HTTPException as exc:
+        raise RequestError(400, str(exc.detail), code="invalid_mask", field=field) from None
+    if source_asset_id is not None:
+        source = db.get_asset(source_asset_id)
+        if source is None or source.kind != "image":
+            raise RequestError(404, f"source asset {source_asset_id} is not a gallery image",
+                               code="not_found", field="source_asset_id")
+        if (image.width, image.height) != (source.width, source.height):
+            raise RequestError(
+                400, f"the mask is {image.width}x{image.height} but the source is "
+                     f"{source.width}x{source.height}; a mask must match its image",
+                code="invalid_mask", field=field,
+                suggestions=["Make the mask at the source image's size."])
+
+
+def _read_local(text: str, field: str) -> tuple[Path, bytes]:
+    from ..routers.common import MAX_UPLOAD_BYTES
+    from .files import local_path, regular_file
+
+    path = local_path(text, field)
+    regular_file(path, field, MAX_UPLOAD_BYTES)
+    try:
+        return path, path.read_bytes()
+    except OSError as error:
+        raise RequestError(400, f"{path} cannot be read ({error.strerror or 'refused'})",
+                           code="invalid_request", field=field) from None
+
+
+async def import_paths(paths: list[str], *, role: Literal["source", "mask"],
+                       source_asset_id: int | None, tags: list[str],
+                       collection: int | str | None) -> dict[str, Any]:
+    """Import image files from this machine, in order. Each takes the upload's
+    checks; a file that fails is listed with its reason and the rest are kept."""
+    from .. import db
+
+    if not 1 <= len(paths) <= IMPORT_MAX_PATHS:
+        raise RequestError(400, f"paths takes 1 to {IMPORT_MAX_PATHS} files",
+                           code="out_of_range", field="paths")
+    if role == "mask" and len(paths) != 1:
+        raise RequestError(400, "a mask is imported one file at a time", code="invalid_request",
+                           field="paths")
+    target = None if collection is None else _collection(collection, "collection")
+    imported: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    for index, text in enumerate(paths):
+        field = f"paths[{index}]"
+        try:
+            path, data = await asyncio.to_thread(_read_local, str(text), field)
+            if role == "mask":
+                await _check_mask(data, source_asset_id, field)
+            stored = await import_image(data, role=role, filename=path.name, tags=tags,
+                                        collection_id=target if isinstance(target, int)
+                                        else None)
+        except HTTPException as exc:
+            problem = as_request_error(exc)
+            failed.append({"index": index, "path": str(text), "code": problem.code,
+                           "detail": str(problem.detail)})
+            continue
+        imported.append({**asset_view(stored), "path": str(path)})
+    if not imported:
+        first = failed[0]
+        raise RequestError(400, f"no file was imported; paths[{first['index']}]: "
+                                f"{first['detail']}", code=first["code"],
+                           field=f"paths[{first['index']}]", state={"failed": failed})
+    if isinstance(target, str):
+        db.add_to_collection(_made(target), [int(a["id"]) for a in imported])
+    return _json({"assets": imported, "failed": failed})
+
+
 async def import_asset(data_url: str, *, role: Literal["source", "mask"],
                        source_asset_id: int | None, tags: list[str],
                        collection: int | str | None, filename: str) -> AssetRead:
@@ -441,25 +520,7 @@ async def import_asset(data_url: str, *, role: Literal["source", "mask"],
 
     data = decode_data_url(data_url, field="data_url")
     if role == "mask":
-        if len(data) > MASK_MAX_BYTES:
-            raise RequestError(400, f"a mask is at most {MASK_MAX_BYTES >> 20} MB",
-                               code="invalid_mask", field="data_url")
-        try:
-            image = await asyncio.to_thread(assets.validate_image_bytes, data, "mask")
-        except HTTPException as exc:
-            raise RequestError(400, str(exc.detail), code="invalid_mask",
-                               field="data_url") from None
-        if source_asset_id is not None:
-            source = db.get_asset(source_asset_id)
-            if source is None or source.kind != "image":
-                raise RequestError(404, f"source asset {source_asset_id} is not a gallery image",
-                                   code="not_found", field="source_asset_id")
-            if (image.width, image.height) != (source.width, source.height):
-                raise RequestError(
-                    400, f"the mask is {image.width}x{image.height} but the source is "
-                         f"{source.width}x{source.height}; a mask must match its image",
-                    code="invalid_mask", field="data_url",
-                    suggestions=["Make the mask at the source image's size."])
+        await _check_mask(data, source_asset_id, "data_url")
     target = None if collection is None else _collection(collection, "collection")
     stored = await import_image(data, role=role, filename=filename or f"{role}.png",
                                 tags=tags,
