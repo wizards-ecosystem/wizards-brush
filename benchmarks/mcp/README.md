@@ -83,6 +83,14 @@ objects; score them only to check that a change generalises
 The stand-in draws a black backdrop for any prompt that mentions night, so
 the exposure check flags the t05 output and t06 has something to find.
 
+## Baseline
+
+A reference run on 2026-12-12, driven through `scripts/mcp_cli.py` by an
+agent that already knew the code, passed 10 of 10 with 26 calls, 5 error
+answers and 39,481 characters returned. Four of the errors were guesses at
+the reference set `definition` shape in t02; the fifth was the inpaint
+refusal t09 expects. Compare later runs with these counts.
+
 ## Fixtures
 
 `fixtures/mara-{1,2,3}.png` are three drawings of one cartoon courier and
