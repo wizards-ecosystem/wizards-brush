@@ -50,6 +50,48 @@ Stdio, for clients that cannot. `scripts/brush-mcp.sh` (or `make mcp-stdio`)
 relays each JSON-RPC line to that URL. It does not start a second server.
 Point it elsewhere with `--url` or `BRUSH_URL`. The token is `BRUSH_API_TOKEN`.
 
+## Connect a client
+
+Start the app first. Replace `/path/to/wizards-brush` with this checkout; the
+stdio script needs the checkout's `.venv` (`make setup`). Leave out the token
+lines when `API_TOKEN` is unset.
+
+Claude Code, HTTP:
+
+```
+claude mcp add --transport http brush http://127.0.0.1:8000/api/mcp
+claude mcp add --transport http brush http://127.0.0.1:8000/api/mcp \
+  --header "Authorization: Bearer $BRUSH_API_TOKEN"
+```
+
+Claude Code, stdio:
+
+```
+claude mcp add brush -- /path/to/wizards-brush/scripts/brush-mcp.sh
+claude mcp add brush -e BRUSH_API_TOKEN=... -- /path/to/wizards-brush/scripts/brush-mcp.sh
+```
+
+`--scope project` writes the same entry to `.mcp.json`:
+
+```json
+{"mcpServers": {"brush": {"type": "http", "url": "http://127.0.0.1:8000/api/mcp"}}}
+```
+
+Codex CLI:
+
+```
+codex mcp add brush --url http://127.0.0.1:8000/api/mcp
+codex mcp add brush --url http://127.0.0.1:8000/api/mcp --bearer-token-env-var BRUSH_API_TOKEN
+codex mcp add brush -- /path/to/wizards-brush/scripts/brush-mcp.sh
+```
+
+Claude Desktop speaks stdio only; see [Claude Desktop](#claude-desktop). A
+generic client takes the URL above with an `Authorization: Bearer` header, or
+the script as a command with `BRUSH_API_TOKEN` in its environment.
+
+The Python SDK's client is checked against both transports by
+`tests/test_stdio_bridge.py`: it lists the tools and sends a dry-run `turn`.
+
 ## Authentication
 
 With `API_TOKEN` unset, only a loopback `Host` is accepted and no credential
