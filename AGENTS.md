@@ -263,7 +263,7 @@
   one adapter: arguments are checked by the routes' own pydantic models and passed to the
   services the routes call (`sessions`, `reruns`, `gallery`, `evaluations`, `corrections`,
   `recipes`, `variant_sets/requests`, ...), never to router functions - when only a route
-  holds the logic, extract a service first. `mcp_server.py` registers **17 tools** and one
+  holds the logic, extract a service first. `mcp_server.py` registers **19 tools** and one
   resource (`brush://assets/{id}`); a test holds the `tools/list` payload under a ceiling
   and the `docs/agents.md` table to the registered names, so a new tool is a deliberate
   cost - prefer an `action` on an existing one when the arguments are shared. `_tool(title,

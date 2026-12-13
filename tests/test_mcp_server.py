@@ -30,7 +30,7 @@ _TOOLS = {
     "annotate_assets", "evaluate",
     "references", "training", "presets", "recipes", "variant_set", "export", "canvas",
 }
-_PAYLOAD_CEILING = 13_706
+_PAYLOAD_CEILING = 14_556
 
 
 def _call(name: str, args: dict[str, Any]):

@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -278,8 +278,8 @@ async def run_shaped(request: dict[str, Any]) -> tuple[dict[str, Any], dict[str,
     """A run request whose inputs.mask is a shape, drawn on inputs.images[0].
 
     Returns the request with the stored mask's id in its place and the account
-    of the shape. A dry run draws the shape to check it, stores nothing and
-    answers through the job API's unsaved dry run.
+    of the shape. A dry run draws the shape to check it and stores nothing: the
+    job is judged with the target standing in for the mask, which has its size.
     """
     from .. import mask_shapes
 
@@ -305,14 +305,10 @@ async def run_shaped(request: dict[str, Any]) -> tuple[dict[str, Any], dict[str,
     if not dry:
         inputs["mask"] = resolved.asset_id
         return {**request, "inputs": inputs}, account, None
-    mask = await asyncio.to_thread(mask_shapes.rasterise, shape,
-                                   (int(account["width"]), int(account["height"])))
-    body = parse(JobCreate, {**request, "inputs": {**inputs, "mask": None}}, field="request")
-    sources = [job_api.MemoryImage(int(i), 0, 0) for i in body.inputs.images]
-    memory = job_api.MemoryImage(None, mask.width, mask.height, mask)
-    assert body.kind
-    checked = await job_api.dry_run_unsaved(body.kind, body.params, sources, memory,
-                                            request_id=body.request_id)
+    body = parse(JobCreate, {**request, "inputs": {**inputs, "mask": target}}, field="request")
+    checked = await job_api.create_job(body)
+    assert isinstance(checked, DryRunResult)
+    checked.params.pop("mask_path", None)
     return request, account, checked
 
 
