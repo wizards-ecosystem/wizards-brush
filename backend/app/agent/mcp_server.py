@@ -509,16 +509,18 @@ async def search_assets(
     min_rating: int = 0,
     collection: int | None = None,
     semantic: bool = False,
+    has_findings: bool = False,
     limit: int = 20,
     cursor: str | None = None,
     trashed: bool = False,
     full: bool = False,
 ) -> CallToolResult:
-    """Search the gallery by text, rating, favourite or collection; semantic ranks by
-    meaning. At most 50 a page; pass next_cursor for the next one."""
+    """Search assets by text, rating, favourite, collection or has_findings (a
+    check flagged it); semantic ranks by meaning. 50 a page at most, then next_cursor."""
     found = await core.search(q=q, kind=kind, favorite=favorite, min_rating=min_rating,
                               collection=collection, semantic=semantic, limit=limit,
-                              cursor=cursor, trashed=trashed, full=full)
+                              cursor=cursor, trashed=trashed, full=full,
+                              has_findings=has_findings)
     return _result(found)
 
 

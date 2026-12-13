@@ -192,6 +192,27 @@ def test_import_then_annotate_and_trash(client):
     assert restored["assets"][0]["rating"] == 5 and "trashed" not in restored["assets"][0]
 
 
+def test_search_filters_by_findings_and_a_check_that_could_not_run_is_not_a_flag(client):
+    from backend.app import evaluations
+    from backend.app.validators import Result
+
+    collection = db.create_collection(f"findings {uuid.uuid4().hex[:6]}")
+    flagged, clean = _image((1, 2, 3)), _image((4, 5, 6))
+    db.add_to_collection(collection.id, [flagged, clean])
+    evaluations.record(flagged, None, [Result("exposure", "warn", "clipped")], source="request")
+    evaluations.record(clean, None, [Result("exposure", "pass", "ok"),
+                                     Result("faces", "warn", "no detector", available=False)],
+                       source="request")
+    found = _ok("search_assets", {"collection": collection.id, "has_findings": True})["items"]
+    assert [a["id"] for a in found] == [flagged]
+    every = {a["id"]: a for a in _ok("search_assets", {"collection": collection.id})["items"]}
+    assert every[clean]["evaluation"]["worst"] == "pass"
+    assert every[clean]["evaluation"]["counts"] == {"pass": 1, "unavailable": 1}
+    assert every[flagged]["evaluation"]["worst"] == "warn"
+    read = _ok("evaluate", {"asset_id": clean})
+    assert read["summary"]["worst"] == "pass"
+
+
 def test_a_mask_is_stored_only_when_it_fits_its_source(client):
     source = _image(size=(32, 24))
     wrong = _call("import_asset", {"data_url": _png(size=(10, 10)), "role": "mask",

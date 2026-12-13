@@ -118,6 +118,14 @@ def public_asset(asset: AssetRead) -> dict[str, Any]:
     return data
 
 
+def evaluation_brief(summary: dict[str, Any]) -> dict[str, Any]:
+    """The summary with `worst` over checks that ran: one that could not run is
+    counted, never a flag."""
+    counts = summary.get("counts") or {}
+    worst = next((s for s in ("fail", "warn") if counts.get(s)), "pass")
+    return {**summary, "worst": worst}
+
+
 def asset_view(asset: AssetRead, *, full: bool = False) -> dict[str, Any]:
     if full:
         return public_asset(asset)
@@ -132,7 +140,7 @@ def asset_view(asset: AssetRead, *, full: bool = False) -> dict[str, Any]:
     if asset.tags:
         out["tags"] = list(asset.tags)
     if asset.evaluation:
-        out["evaluation"] = asset.evaluation
+        out["evaluation"] = evaluation_brief(asset.evaluation)
     if asset.deleted_at is not None:
         out["trashed"] = True
     warnings = (asset.meta or {}).get("warnings")
@@ -594,7 +602,7 @@ async def import_asset(data_url: str, *, role: Literal["source", "mask"],
 # ---- the gallery ---------------------------------------------------------------------------
 async def search(*, q: str | None, kind: str | None, favorite: bool | None, min_rating: int,
                  collection: int | None, semantic: bool, limit: int, cursor: str | None,
-                 trashed: bool, full: bool) -> dict[str, Any]:
+                 trashed: bool, full: bool, has_findings: bool = False) -> dict[str, Any]:
     from .. import db, gallery
     from ..asset_paging import InvalidCursor
 
@@ -610,7 +618,8 @@ async def search(*, q: str | None, kind: str | None, favorite: bool | None, min_
     else:
         result = await asyncio.to_thread(
             gallery.search, limit=limit, kind=kind, favorite=favorite, min_rating=min_rating,
-            q=q, collection_id=collection, semantic=semantic, cursor=cursor)
+            q=q, collection_id=collection, semantic=semantic, cursor=cursor,
+            has_findings=has_findings)
         items = result["items"]
         page = {k: result.get(k) for k in ("total", "next_cursor", "ranked_by") if k in result}
     return _json({**page, "items": [asset_view(item, full=full) for item in items]})
@@ -707,7 +716,8 @@ def _evaluation_view(found: dict[str, Any]) -> dict[str, Any]:
         checks.append({"check": check["check"], "tier": check["tier"],
                        "status": check["status"], "message": latest.get("message", "")})
     return {"asset_id": found["asset_id"], "evaluated": found["evaluated"],
-            "summary": found["summary"], "checks": checks,
+            "summary": evaluation_brief(found["summary"]) if found["summary"] else None,
+            "checks": checks,
             "not_assessed": [row["aspect"] for row in found["not_assessed"]]}
 
 

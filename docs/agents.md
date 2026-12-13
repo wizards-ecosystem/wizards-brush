@@ -129,7 +129,7 @@ then any Host that presents the token is accepted. See
 | `session` | Start, list, read or rename conversations; read a turn; select a turn's best outputs. |
 | `run` | One job a turn cannot express: a kind with exact settings, a preset, or a saved recipe. |
 | `job` | A job by id: get, wait, cancel, retry or replay. |
-| `search_assets` | Find gallery assets by text, rating, favourite, collection or meaning; list the trash. |
+| `search_assets` | Find gallery assets by text, rating, favourite, collection, findings or meaning; list the trash. |
 | `view_assets` | Look at one image downsized, or several as one contact sheet labelled by asset id. |
 | `fetch_asset` | An image's full-resolution bytes, up to 16 MB, for clients that need them inline. |
 | `import_asset` | Add images from file paths (or one from a data URL), or a mask, and get their asset ids. |
@@ -303,7 +303,10 @@ settles, `settled` is false. `timeout` waits for that. Saved outputs are kept.
 ```
 
 `semantic: true` ranks by meaning. At most 50 a page; pass `next_cursor` as
-`cursor`. `trashed: true` lists the trash.
+`cursor`. `trashed: true` lists the trash. `has_findings: true` keeps assets
+whose latest result of some check is a warning or a failure. In each
+`evaluation`, `worst` counts only checks that ran: one that could not run is
+in `counts` as `unavailable`, never the worst result.
 
 ### view_assets
 
