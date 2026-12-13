@@ -60,8 +60,10 @@ _INSTRUCTIONS = (
     "previous turn's id as parent_id to carry its references and settings forward. "
     "3) session read_turn or job wait until settled, then fetch_asset, annotate_assets or "
     "evaluate. Use run for a job a turn cannot express. dry_run checks a request and queues "
-    "nothing. A refusal is a JSON problem object with detail, code, field and suggestions. "
-    "Do not invent settings; nothing here rents hardware."
+    "nothing; a request_id makes a retry return the original instead of a second job. A list "
+    "answers next_offset (search_assets: next_cursor); send it back as body.offset (cursor) "
+    "for the next page. A refusal is a JSON problem object with detail, code, field and "
+    "suggestions. Do not invent settings; nothing here rents hardware."
 )
 
 Body = Annotated[dict[str, Any] | None, Field(description="The HTTP API's JSON body for the action.")]

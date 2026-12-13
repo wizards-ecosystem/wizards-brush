@@ -29,6 +29,8 @@ FETCH_MAX_BYTES = 16 * 1024 * 1024
 MASK_MAX_BYTES = 16 * 1024 * 1024
 ARTIFACT_MAX_BYTES = 16 * 1024 * 1024
 SEARCH_MAX = 50
+LIST_PAGE = 50
+LIST_MAX = 200
 WAIT_MAX_SECONDS = 60.0
 
 def _json(value: Any) -> Any:
@@ -657,6 +659,21 @@ async def evaluate(asset_id: int, action: str, *, checks: list[str] | None,
     return _json(found if full else _evaluation_view(found))
 
 
+# ---- pages ---------------------------------------------------------------------------------
+class ListPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    limit: int = Field(default=LIST_PAGE, ge=1, le=LIST_MAX)
+    offset: int = Field(default=0, ge=0)
+
+
+def paged(key: str, rows: list[Any], body: dict[str, Any] | None) -> dict[str, Any]:
+    """One page of `rows` as `{key: [...], next_offset}`; `next_offset` is None on the last."""
+    page = parse(ListPage, body)
+    end = page.offset + page.limit
+    return {key: rows[page.offset:end], "next_offset": end if len(rows) > end else None}
+
+
 # ---- sessions ------------------------------------------------------------------------------
 class SessionListOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -799,7 +816,8 @@ async def references(action: str, reference_set: int | None, revision: int | Non
                                code="invalid_option", field="kind", valid_options=list(sets.KINDS))
         rows = await asyncio.to_thread(reference_summaries.listing,
                                        include_archived=include_archived, kind=kind)
-        return _json({"reference_sets": rows if full else [_reference_row(r) for r in rows]})
+        return _json(paged("reference_sets", rows if full else [_reference_row(r) for r in rows],
+                           body))
     if action == "save" and reference_set is None:
         made = parse(ReferenceSetCreate, body)
         return _json(await asyncio.to_thread(sets.create, made.name, made.definition,
@@ -831,9 +849,10 @@ async def presets(action: str, preset: str | None, revision: int | None,
 
     if action == "list":
         rows = catalogue.listing(include_archived=include_archived, query=q)
-        return _json({"presets": [{k: r[k] for k in ("id", "name", "description", "origin",
-                                                     "operation", "revision", "tags", "archived")}
-                                  for r in rows]})
+        return _json(paged("presets", [{k: r[k] for k in ("id", "name", "description", "origin",
+                                                          "operation", "revision", "tags",
+                                                          "archived")}
+                                       for r in rows], body))
     if action == "save":
         if not isinstance(body, dict):
             raise RequestError(400, "save needs body: a preset definition",
@@ -858,15 +877,17 @@ async def presets(action: str, preset: str | None, revision: int | None,
 
 async def recipes(action: str, recipe: str | None, body: dict[str, Any] | None,
                   *, full: bool) -> dict[str, Any]:
-    from .. import client_tag
+    from .. import client_tag, db
     from .. import recipes as saved
 
     if action == "list":
-        rows = [saved.public_recipe(r, summary=True) for r in _recipes()]
+        page = parse(ListPage, body)
+        found = db.list_recipes(page.offset + page.limit + 1)
+        rows = [saved.public_recipe(r, summary=True) for r in found]
         if not full:
             rows = [{k: r[k] for k in ("id", "slug", "name", "kind", "description",
                                        "input_schema")} for r in rows]
-        return _json({"recipes": rows})
+        return _json(paged("recipes", rows, body))
     if action == "get":
         return _json(saved.public_recipe(saved.find(need(recipe, "recipe", action))))
     write = parse(saved.RecipeWrite, body)
@@ -899,17 +920,23 @@ async def variant_set(action: str, set_id: int | None, item: int | None,
             return _json(await requests.create(parse(requests.CreateSetBody, body)))
         sid = need(set_id, "variant_set", action)
         if action == "status":
-            return _json(await requests.wait(
-                sid, max(0.0, min(timeout, WAIT_MAX_SECONDS)), items=items))
+            parse(ListPage, body)
+            found = await requests.wait(sid, max(0.0, min(timeout, WAIT_MAX_SECONDS)),
+                                        items=items)
+            if not items:
+                return _json(found)
+            page = paged("items", found["set"]["items"], body)
+            return _json({**found, "set": {**found["set"], "items": page["items"]},
+                          "next_offset": page["next_offset"]})
         if action == "cancel":
             return _json(await service.cancel(sid))
         if action == "retry":
             again = parse(RetryBody, body)
             return _json(await service.retry(sid, include_canceled=again.include_canceled))
         options = parse(RerunBody, body)
-        found = await service.rerun_item(sid, need(item, "item", action),
+        rerun = await service.rerun_item(sid, need(item, "item", action),
                                          reseed=options.reseed, cascade=options.cascade)
-        return _json(service.item_views([found])[0])
+        return _json(service.item_views([rerun])[0])
     except service.VariantSetError as error:
         raise _variant_error(error) from None
 
@@ -958,8 +985,8 @@ async def canvas(action: str, project_id: int | None, revision: int | None,
     from ..routers.canvas import CanvasCreate, CanvasSave, FlattenBody, LayerAdd
 
     if action == "list":
-        return _json({"canvases": await asyncio.to_thread(
-            documents.listing, include_archived=include_archived)})
+        return _json(paged("canvases", await asyncio.to_thread(
+            documents.listing, include_archived=include_archived), body))
     if action == "create":
         made = parse(CanvasCreate, body)
         return _json(await asyncio.to_thread(documents.create, made.name, made.document,

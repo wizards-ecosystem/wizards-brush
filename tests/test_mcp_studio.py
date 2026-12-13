@@ -570,7 +570,8 @@ def _database() -> dict[str, list[tuple]]:
             f'SELECT * FROM "{table}" ORDER BY rowid'))] for table in tables}
 
 
-def test_a_read_action_writes_nothing(client, enqueued, local_ready, monkeypatch):
+def _library(monkeypatch) -> dict[str, Any]:
+    """One of everything the tools read, made through the tools."""
     from backend.app.routers import images
 
     monkeypatch.setattr(images, "require_local_gpu", lambda: None)
@@ -582,23 +583,34 @@ def test_a_read_action_writes_nothing(client, enqueued, local_ready, monkeypatch
         "name": f"Reader {uuid.uuid4().hex[:6]}", "kind": "character",
         "definition": {"roles": [{"role": "identity",
                                   "entries": [{"asset_id": i} for i in portraits]}]}}})
-    asset = _soft_face_asset()
-    turn = _ok("turn", {"wait": False, "body": {"text": "a quiet harbour",
-                                                "intent": {"operation": "generate"}}})
-    job_id = turn["jobs"][0]["id"]
     preset = _ok("presets", {"action": "save", "body": _definition()})
-    recipe = _ok("recipes", {"action": "save", "body": {
-        "name": f"Read cup {uuid.uuid4().hex[:6]}", "kind": "image_local",
-        "params": {"prompt": "a cup"}, "expose": ["prompt"]}})
     batch = {"recipe": {"stages": [{"preset": {"id": preset["id"]}, "prompt": "a {{animal}}",
                                     "axes": [{"name": "animal", "values": ["fox"]}]}]}}
-    made = _ok("variant_set", {"action": "create", "body": {
-        **batch, "name": "read set", "request_id": f"read-{uuid.uuid4().hex}"}})
+    asset = _soft_face_asset()
     document = {"schema_version": 1, "width": 8, "height": 8, "color_space": "srgb",
                 "background": "transparent",
                 "layers": [{"id": "a", "name": "a", "asset_id": asset}]}
-    poster = _ok("canvas", {"action": "create", "body": {"name": "read poster",
-                                                         "document": document}})
+    turn = _ok("turn", {"wait": False, "body": {"text": "a quiet harbour",
+                                                "intent": {"operation": "generate"}}})
+    return {
+        "portraits": portraits, "character": character, "asset": asset, "turn": turn,
+        "job_id": turn["jobs"][0]["id"], "preset": preset, "batch": batch,
+        "recipe": _ok("recipes", {"action": "save", "body": {
+            "name": f"Read cup {uuid.uuid4().hex[:6]}", "kind": "image_local",
+            "params": {"prompt": "a cup"}, "expose": ["prompt"]}}),
+        "variant_set": _ok("variant_set", {"action": "create", "body": {
+            **batch, "name": "read set", "request_id": f"read-{uuid.uuid4().hex}"}}),
+        "canvas": _ok("canvas", {"action": "create", "body": {"name": "read poster",
+                                                              "document": document}}),
+    }
+
+
+def test_a_read_action_writes_nothing(client, enqueued, local_ready, monkeypatch):
+    seeded = _library(monkeypatch)
+    portraits, character, asset = seeded["portraits"], seeded["character"], seeded["asset"]
+    turn, job_id, preset, batch = (seeded["turn"], seeded["job_id"], seeded["preset"],
+                                   seeded["batch"])
+    recipe, made, poster = seeded["recipe"], seeded["variant_set"], seeded["canvas"]
     reads: dict[str, dict[str | None, dict[str, Any]]] = {
         "capabilities": {None: {}},
         "session": {"list": {}, "get": {"session_id": turn["session_id"]},
@@ -630,3 +642,56 @@ def test_a_read_action_writes_nothing(client, enqueued, local_ready, monkeypatch
             before = _database()
             result = _call(name, {**args, **({"action": action} if action else {})})
             assert _database() == before, (name, action, result.structured_content)
+
+
+# ---- pages ---------------------------------------------------------------------------------
+def test_every_list_is_bounded_and_names_its_next_page(client, enqueued, local_ready,
+                                                       monkeypatch):
+    from backend.app.routers import images
+
+    monkeypatch.setattr(images, "require_local_gpu", lambda: None)
+    monkeypatch.setattr(images, "require_model_access", lambda params: None)
+    for _ in range(2):
+        _ok("session", {"action": "start", "body": {"title": "paged"}})
+        _ok("references", {"action": "save", "body": {
+            "name": f"Paged {uuid.uuid4().hex[:6]}",
+            "definition": {"roles": [{"role": "product", "entries": [{"asset_id": _image()}]}]}}})
+        _ok("presets", {"action": "save", "body": _definition()})
+        _ok("recipes", {"action": "save", "body": {
+            "name": f"Paged {uuid.uuid4().hex[:6]}", "kind": "image_local",
+            "params": {"prompt": "a cup"}, "expose": ["prompt"]}})
+        _ok("canvas", {"action": "create", "body": {"name": "paged", "document": {
+            "schema_version": 1, "width": 8, "height": 8, "color_space": "srgb",
+            "background": "transparent", "layers": []}}})
+    preset = _ok("presets", {"action": "save", "body": _definition()})
+    made = _ok("variant_set", {"action": "create", "body": {
+        "name": "paged", "request_id": f"paged-{uuid.uuid4().hex}",
+        "recipe": {"stages": [{"preset": {"id": preset["id"]}, "prompt": "a {{animal}}",
+                               "axes": [{"name": "animal", "values": ["fox", "owl"]}]}]}}})
+
+    def rows(answer: dict[str, Any], key: str) -> list[Any]:
+        return answer["set"]["items"] if key == "items" else answer[key]
+
+    lists = [
+        ("session", {"action": "list"}, "sessions"),
+        ("references", {"action": "list"}, "reference_sets"),
+        ("presets", {"action": "list"}, "presets"),
+        ("recipes", {"action": "list"}, "recipes"),
+        ("canvas", {"action": "list"}, "canvases"),
+        ("variant_set", {"action": "status", "variant_set": made["id"], "items": True}, "items"),
+    ]
+    for name, args, key in lists:
+        first = _ok(name, {**args, "body": {"limit": 1}})
+        assert len(rows(first, key)) == 1 and first["next_offset"] == 1, name
+        second = _ok(name, {**args, "body": {"limit": 1, "offset": 1}})
+        assert rows(second, key) != rows(first, key), name
+        whole = _ok(name, args)
+        assert len(rows(whole, key)) <= 200, name
+        last = _ok(name, {**args, "body": {"offset": len(rows(whole, key))}})
+        assert rows(last, key) == [] and last["next_offset"] is None, name
+        assert _problem(_call(name, {**args, "body": {"limit": 201}}))["field"] == "body.limit"
+    page = _ok("search_assets", {"limit": 1})
+    assert len(page["items"]) == 1 and page["next_cursor"]
+    nxt = _ok("search_assets", {"limit": 1, "cursor": page["next_cursor"]})
+    assert nxt["items"][0]["id"] != page["items"][0]["id"]
+    assert len(_ok("search_assets", {"limit": 500})["items"]) <= 50

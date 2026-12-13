@@ -109,6 +109,12 @@ can be undone. `annotate_assets` is idempotent. No tool is open-world: none
 fetches a URL or calls a third-party service. Reading a character's identity
 may fill the face-embedding cache; no other read writes to the database.
 
+Every list is one page. `session`, `references`, `presets`, `recipes` and
+`canvas` `list`, and `variant_set` `status` with `items: true`, take
+`body: {limit, offset}` (default 50, at most 200; sessions default to 20) and
+answer `next_offset`, which is null on the last page. `search_assets` pages
+with `cursor` and `next_cursor` instead, at most 50 a page.
+
 Results are compact: ids, status, sizes, `file_url` and evaluation summaries.
 `full: true` returns whole records (params, metadata, plans). Image bytes come
 only from `fetch_asset`, or as 512 px previews with `inline_images: true`.
