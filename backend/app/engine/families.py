@@ -138,6 +138,9 @@ FAMILIES: tuple[FamilySpec, ...] = (
         large_text_encoder="text_encoder",
         scheduler_kind=SchedulerKind.FLOW, guidance=Guidance.CFG_EMPTY_NEGATIVE,
         adapter_family="flux2",
+        # Flux2KleinPipeline sets no count; Black Forest Labs documents "up to 4"
+        # for [klein] (docs.bfl.ai/flux_2/flux2_overview, model comparison table).
+        max_reference_images=4,
     ),
     FamilySpec(
         id="flux", label="FLUX.1",

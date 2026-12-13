@@ -89,7 +89,7 @@ def test_klein_has_no_image_to_image_and_can_edit_from_references():
     assert not klein.can(Operation.IMAGE_TO_IMAGE)
     assert klein.class_for(Operation.INPAINT) == "Flux2KleinInpaintPipeline"
     assert klein.class_for(Operation.REFERENCE_EDIT) == "Flux2KleinPipeline"
-    assert klein.max_reference_images is None
+    assert klein.max_reference_images == 4
 
 
 @pytest.mark.parametrize(("class_name", "components"), [
