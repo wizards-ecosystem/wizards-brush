@@ -37,7 +37,7 @@ logger = log.get("resources")
 
 CHUNK = 4 << 20
 # Directories under a managed root that are the app's own working space.
-PRIVATE_DIRS = frozenset({".incoming"})
+PRIVATE_DIRS = frozenset({".incoming", ".training"})
 
 
 def _roots() -> dict[str, Path]:
