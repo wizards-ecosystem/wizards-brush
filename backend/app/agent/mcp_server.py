@@ -30,6 +30,7 @@ from mcp.types import (
     EmbeddedResource,
     ResourceLink,
     TextContent,
+    ToolAnnotations,
 )
 from pydantic import Field, ValidationError
 from starlette.responses import JSONResponse
@@ -145,45 +146,70 @@ def _result(data: Any, *, assets: Iterable[dict[str, Any]] = (),
 
 
 Tool = Callable[..., Awaitable[CallToolResult]]
+Effect = Literal["read", "additive", "destructive"]
 
 
-def _tool(fn: Tool) -> Tool:
-    """Register `fn` as a tool that runs as client `mcp` and answers refusals
-    with problem objects."""
+def hints(title: str, effect: Effect, *, idempotent: bool = False) -> ToolAnnotations:
+    """MCP annotations for a tool whose worst action has `effect`.
 
-    @functools.wraps(fn)
-    async def guarded(*args: Any, **kwargs: Any) -> CallToolResult:
-        try:
-            with client_tag.use("mcp"):
-                return await fn(*args, **kwargs)
-        except HTTPException as exc:
-            return _problem(exc)
-        except ValidationError as exc:
-            return _problem(core.invalid(exc))
+    `destructive` means an action cancels work, moves assets to the trash or
+    overwrites stored content with no revision kept. Hints equal to the
+    protocol's defaults are left out of the published list.
+    """
+    read_only = effect == "read"
+    return ToolAnnotations(
+        title=title,
+        read_only_hint=True if read_only else None,
+        destructive_hint=False if effect == "additive" else None,
+        idempotent_hint=True if idempotent and not read_only else None,
+        open_world_hint=False,
+    )
 
-    mcp.tool()(guarded)
-    registered = mcp._tool_manager.get_tool(fn.__name__)
-    assert registered is not None
-    registered.parameters = _plain_schema(registered.parameters)
-    registered.description = " ".join((fn.__doc__ or "").split())
-    return guarded
+
+def _tool(title: str, effect: Effect, *, idempotent: bool = False) -> Callable[[Tool], Tool]:
+    """Register a tool that runs as client `mcp` and answers refusals with
+    problem objects. `effect` is what its most consequential action does."""
+
+    def register(fn: Tool) -> Tool:
+        @functools.wraps(fn)
+        async def guarded(*args: Any, **kwargs: Any) -> CallToolResult:
+            try:
+                with client_tag.use("mcp"):
+                    return await fn(*args, **kwargs)
+            except HTTPException as exc:
+                return _problem(exc)
+            except ValidationError as exc:
+                return _problem(core.invalid(exc))
+
+        mcp.tool(annotations=hints(title, effect, idempotent=idempotent))(guarded)
+        registered = mcp._tool_manager.get_tool(fn.__name__)
+        assert registered is not None
+        registered.parameters = _plain_schema(registered.parameters)
+        registered.description = " ".join((fn.__doc__ or "").split())
+        return guarded
+
+    return register
 
 
 def _plain_schema(node: Any) -> Any:
-    """The published input schema without generated titles, and with an optional
-    value written as its type plus a null default. Arguments are still checked
-    against the full signature."""
+    """The published input schema without generated titles, null defaults or
+    open-object markers. An optional value is written as its type alone and is
+    simply not in `required`. Arguments are still checked against the full
+    signature, which accepts null for them."""
     if isinstance(node, list):
         return [_plain_schema(item) for item in node]
     if not isinstance(node, dict):
         return node
     out = {key: _plain_schema(value) for key, value in node.items()
-           if not (key == "title" and isinstance(value, str))}
+           if not (key == "title" and isinstance(value, str))
+           and not (key == "additionalProperties" and value is True)}
     options = out.get("anyOf")
     if isinstance(options, list) and {"type": "null"} in options and len(options) == 2:
         other = next(option for option in options if option != {"type": "null"})
         out.pop("anyOf")
         out = {**other, **out}
+    if "default" in out and out["default"] is None:
+        out.pop("default")
     return out
 
 
@@ -336,7 +362,7 @@ async def _turn_answer(view: dict[str, Any], *, full: bool, inline: bool) -> Cal
 
 
 # ---- discover ------------------------------------------------------------------------------
-@_tool
+@_tool("Capabilities", "read")
 async def capabilities(
     kind: Annotated[str | None, Field(description="A kind: return its inputs and settings "
                                                   "JSON Schema.")] = None,
@@ -349,7 +375,7 @@ async def capabilities(
 
 
 # ---- converse ------------------------------------------------------------------------------
-@_tool
+@_tool("Turn", "additive")
 async def turn(
     body: Annotated[dict[str, Any], Field(description=(
         "POST /api/sessions/{id}/turns body: {parent_id, text, intent: {operation, target, "
@@ -375,7 +401,7 @@ async def turn(
     return await _turn_answer(view, full=full, inline=inline_images)
 
 
-@_tool
+@_tool("Sessions", "additive")
 async def session(
     action: Literal["start", "list", "get", "update", "read_turn", "select"],
     ctx: Context,
@@ -402,7 +428,7 @@ async def session(
 
 
 # ---- direct jobs ---------------------------------------------------------------------------
-@_tool
+@_tool("Run a job", "additive")
 async def run(
     request: Annotated[dict[str, Any], Field(description=(
         "A POST /api/jobs body: kind form {kind, params, inputs, request_id} or preset form "
@@ -429,7 +455,7 @@ async def run(
                             inline=inline_images, ctx=ctx)
 
 
-@_tool
+@_tool("Job", "destructive")
 async def job(
     job_id: int,
     ctx: Context,
@@ -464,7 +490,7 @@ async def job(
 
 
 # ---- assets --------------------------------------------------------------------------------
-@_tool
+@_tool("Search assets", "read")
 async def search_assets(
     q: str | None = None,
     kind: Literal["image", "video"] | None = None,
@@ -485,7 +511,7 @@ async def search_assets(
     return _result(found)
 
 
-@_tool
+@_tool("Fetch an asset", "read")
 async def fetch_asset(asset_id: int) -> CallToolResult:
     """An image's full-resolution bytes and its record, for clients that cannot fetch
     file_url with the API token. Up to 16 MB; videos only through file_url."""
@@ -498,7 +524,7 @@ async def fetch_asset(asset_id: int) -> CallToolResult:
     )
 
 
-@_tool
+@_tool("Import an asset", "additive")
 async def import_asset(
     data_url: Annotated[str, Field(description="data:image/...;base64,... at most 40 MB, "
                                                "a mask 16 MB. "
@@ -520,7 +546,7 @@ async def import_asset(
     return _result(view, assets=[view])
 
 
-@_tool
+@_tool("Annotate assets", "destructive", idempotent=True)
 async def annotate_assets(
     asset_ids: list[int],
     rating: int | None = None,
@@ -540,7 +566,7 @@ async def annotate_assets(
         trash=trash))
 
 
-@_tool
+@_tool("Evaluate", "additive")
 async def evaluate(
     asset_id: int,
     action: Literal["read", "run", "corrections", "correct"] = "read",
@@ -556,7 +582,7 @@ async def evaluate(
 
 
 # ---- characters and references -------------------------------------------------------------
-@_tool
+@_tool("References", "additive")
 async def references(
     action: Literal["list", "get", "save", "archive", "unarchive", "identity", "score"] = "list",
     reference_set: int | None = None,
@@ -575,7 +601,7 @@ async def references(
 
 
 # ---- batch and documents -------------------------------------------------------------------
-@_tool
+@_tool("Presets", "additive")
 async def presets(
     action: Literal["list", "get", "revisions", "save", "update", "clone", "archive",
                     "unarchive"] = "list",
@@ -591,7 +617,7 @@ async def presets(
                                       include_archived=include_archived))
 
 
-@_tool
+@_tool("Recipes", "destructive")
 async def recipes(
     action: Literal["list", "get", "save"] = "list",
     recipe: Annotated[str | None, Field(description="An id, slug or name. save with it "
@@ -604,7 +630,7 @@ async def recipes(
     return _result(await core.recipes(action, recipe, body, full=full))
 
 
-@_tool
+@_tool("Variant sets", "destructive")
 async def variant_set(
     action: Literal["preview", "create", "status", "cancel", "retry", "rerun_item"],
     variant_set: int | None = None,
@@ -620,7 +646,7 @@ async def variant_set(
                                           items=items))
 
 
-@_tool
+@_tool("Export", "additive")
 async def export(
     action: Literal["sprites_preview", "sprites", "artifact", "fetch"],
     variant_set: int | None = None,
@@ -644,7 +670,7 @@ async def export(
     )
 
 
-@_tool
+@_tool("Canvas", "additive")
 async def canvas(
     action: Literal["list", "get", "create", "save", "flatten", "add_layer"] = "list",
     canvas: int | None = None,

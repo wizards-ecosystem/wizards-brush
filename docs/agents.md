@@ -100,6 +100,15 @@ JSON body of the matching HTTP route, checked by the same model, so the
 hardware, changes the routing policy (whether Auto may use a remote worker is
 the person's choice in Settings), or changes a secret or the network exposure.
 
+Each tool carries MCP annotations for its most consequential action.
+`capabilities`, `search_assets` and `fetch_asset` are read-only. `job`
+(cancel), `annotate_assets` (trash, replaced tags), `recipes` (save replaces a
+recipe in place) and `variant_set` (cancel) are destructive. The rest only
+add: a new job, asset, revision or artifact, a rename, or an archive flag that
+can be undone. `annotate_assets` is idempotent. No tool is open-world: none
+fetches a URL or calls a third-party service. Reading a character's identity
+may fill the face-embedding cache; no other read writes to the database.
+
 Results are compact: ids, status, sizes, `file_url` and evaluation summaries.
 `full: true` returns whole records (params, metadata, plans). Image bytes come
 only from `fetch_asset`, or as 512 px previews with `inline_images: true`.

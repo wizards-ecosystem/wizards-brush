@@ -242,7 +242,11 @@
   holds the logic, extract a service first. `mcp_server.py` registers **16 tools** and one
   resource (`brush://assets/{id}`); a test holds the `tools/list` payload under a ceiling
   and the `docs/agents.md` table to the registered names, so a new tool is a deliberate
-  cost - prefer an `action` on an existing one when the arguments are shared. Every refusal,
+  cost - prefer an `action` on an existing one when the arguments are shared. `_tool(title,
+  effect)` sets the MCP annotations from the tool's most consequential action, and
+  `tests/test_mcp_studio.py` `_EFFECTS` classifies every action: a new action must be
+  classified, and every `read` one is called against the database to prove it writes
+  nothing. Every refusal,
   including the SDK's own argument errors, is the API's problem object as structured
   content. No tool rents hardware, changes routing, secrets or exposure, or returns an
   embedding or an absolute path. The OpenAI image routes reuse `core` for image inputs
