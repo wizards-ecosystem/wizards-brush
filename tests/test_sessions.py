@@ -355,3 +355,12 @@ def test_the_migration_builds_both_tables(tmp_path):
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute("INSERT INTO turn (session_id, group_id, request_id) "
                          "VALUES (1, 'turn-b', 'rid-aaaaaaaaaaaaaaaa')")
+
+
+def test_session_roles_cover_the_reference_vocabulary():
+    from typing import get_args
+
+    from backend.app import references, sessions
+
+    assert set(references.ROLES) <= set(get_args(sessions.KeepRole))
+    assert set(get_args(sessions.ReferenceRole)) == set(get_args(sessions.KeepRole)) | {"base"}
