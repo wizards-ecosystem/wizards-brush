@@ -562,6 +562,7 @@ def _post_failed(warnings: list[str] | None, step: str, error: Exception) -> Non
 def apply_image_post(
     img: Image.Image, params: dict, cb: ProgressCb, *, start: float = 0.85, end: float = 1.0,
     metrics: dict[str, float] | None = None, warnings: list[str] | None = None,
+    seed: int | None = None, model: str | None = None,
 ) -> tuple[Image.Image, list[Any]]:
     """Run optional detailer / upscale / face-restore on a freshly generated image.
 
@@ -577,7 +578,12 @@ def apply_image_post(
 
     `finish_steps` (see app/finishing.py) run after the preset's steps, in the
     order given. A step that fails is reported in `warnings`, when the caller
-    passes a list, and never appears in `applied`."""
+    passes a list, and never appears in `applied`.
+
+    `seed` is the batch item's own seed and `model` the local model that made
+    the image. A job from another lane passes no model: its variant name means
+    a different model here, so the detail pass runs the local default without
+    the job's adapters, and its record names the model that ran."""
     applied: list[Any] = []
     steps = params.get("finish_steps") or []
     if not (params.get("post_detail") or params.get("post_face") or params.get("post_upscale")
@@ -609,21 +615,24 @@ def apply_image_post(
         try:
             from ..generators import detailer, local_image, variants
 
-            # Match the job's model variant — refining with the other variant
-            # forces a full (minutes-long) pipeline swap per batch item.
-            model = local_image.resolve_model(params.get("model_variant"))
-            recipe = variants.by_repo(model)
-            img, _n = detailer.refine(img, prompt=params.get("detail_prompt", ""),
-                                      negative=params.get("negative_prompt", ""),
-                                      steps=recipe.refine_steps if recipe else None,
-                                      guidance=recipe.guidance if recipe else None,
-                                      seed=int(params.get("seed", 0) or 0),
-                                      model=model,
-                                      metrics=metrics,
-                                      progress_cb=lambda f, m, preview=None: emit(
-                                          lo + (hi - lo) * f, m, preview),
-                                      )
-            applied.append("detailed")
+            detail_model = model or local_image.resolve_model(None)
+            recipe = variants.by_repo(detail_model)
+            detail_seed = int(seed if seed is not None else params.get("seed", 0) or 0)
+            detail_steps = recipe.refine_steps if recipe else None
+            detail_guidance = recipe.guidance if recipe else None
+            img, regions = detailer.refine(
+                img, prompt=params.get("detail_prompt", ""),
+                negative=params.get("negative_prompt", ""),
+                steps=detail_steps, guidance=detail_guidance, seed=detail_seed,
+                model=detail_model,
+                loras=list(params.get("loras") or []) if model else [],
+                sampler=str(params.get("sampler") or "default") if model else "default",
+                warnings=warnings, metrics=metrics,
+                progress_cb=lambda f, m, preview=None: emit(lo + (hi - lo) * f, m, preview),
+            )
+            applied.append({"operation": "detail", "model": detail_model, "regions": regions,
+                            "seed": detail_seed, "steps": detail_steps,
+                            "guidance": detail_guidance})
         except (CancelledJob, SkipItem):
             raise
         except Exception as e:  # noqa: BLE001

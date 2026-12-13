@@ -308,3 +308,70 @@ def test_an_upscale_held_under_the_size_ceiling_says_so(monkeypatch):
                      {"post_upscale": True, "post_scale": 4},
                      lambda *a, **k: None, warnings=warnings)
     assert warnings == ["Upscale ×4 was limited to 4096×2048 by the 4096 px size ceiling."]
+
+
+def test_the_detail_pass_uses_the_items_seed_model_and_adapters(monkeypatch):
+    """A batch item must be reproducible alone from its recorded seed, and the
+    detail pass must re-render faces with the adapters the image was made with."""
+    from backend.app.generators import detailer
+    from backend.app.routers.common import apply_image_post
+
+    seen: dict = {}
+
+    def refine(img, **kw):
+        seen.update(kw)
+        return img, 2
+
+    monkeypatch.setattr(detailer, "refine", refine)
+    loras = [{"path": "character.safetensors", "weight": 0.8}]
+    warnings: list[str] = []
+    _img, applied = apply_image_post(
+        Image.new("RGB", (64, 64)),
+        {"post_detail": True, "seed": 100, "loras": loras, "sampler": "euler",
+         "model_variant": "quality"},
+        lambda *a, **k: None, warnings=warnings, seed=103, model="local/model")
+    assert seen["seed"] == 103
+    assert seen["model"] == "local/model"
+    assert seen["loras"] == loras
+    assert seen["sampler"] == "euler"
+    assert seen["warnings"] is warnings
+    assert applied == [{"operation": "detail", "model": "local/model", "regions": 2,
+                        "seed": 103, "steps": seen["steps"], "guidance": seen["guidance"]}]
+
+
+def test_a_remote_images_detail_pass_names_the_local_model_it_used(monkeypatch):
+    """A Remote GPU variant name means nothing on the local lane: "quality" there
+    is a different model. The pass runs the local default and says so."""
+    from backend.app.generators import detailer, local_image
+    from backend.app.routers.common import apply_image_post
+
+    seen: dict = {}
+    monkeypatch.setattr(detailer, "refine", lambda img, **kw: (seen.update(kw), (img, 1))[1])
+    monkeypatch.setattr(local_image, "resolve_model",
+                        lambda v: "local/default" if v is None else f"local/{v}")
+    _img, applied = apply_image_post(
+        Image.new("RGB", (64, 64)),
+        {"post_detail": True, "seed": 5, "model_variant": "quality", "loras": []},
+        lambda *a, **k: None, warnings=[])
+    assert seen["model"] == "local/default"
+    assert seen["loras"] == []
+    assert applied[0]["model"] == "local/default"
+
+
+def test_the_detail_tool_records_the_model_it_ran(client, no_queue, monkeypatch, tmp_path):
+    from backend.app.generators import detailer
+    from backend.app.routers.tools import _detail_handler
+
+    seen: dict = {}
+    monkeypatch.setattr(detailer, "refine", lambda img, **kw: (seen.update(kw), (img, 1))[1])
+    source = tmp_path / "remote.png"
+    Image.new("RGB", (64, 64)).save(source)
+    job = db.create_job("detail", {})
+    result = _detail_handler(job.id, {
+        "src_path": str(source),
+        "src_meta": {"model": "Qwen/Qwen-Image-2512", "seed": 9,
+                     "loras": [{"path": "x.safetensors", "weight": 1.0}]},
+    }, lambda *a, **k: None)
+    meta = db.get_asset(result["asset_ids"][0]).meta
+    assert seen["model"] == meta["post"][-1]["model"] != "Qwen/Qwen-Image-2512"
+    assert seen["loras"] == []

@@ -471,7 +471,7 @@ def _local_handler(mode: str):
                 img = edit_plan.composite(img, blur=int(params.get("mask_blur", 4)))
             img, post = apply_image_post(
                 img, params, cb, start=denoise_end, end=item_end, metrics=metrics,
-                warnings=warnings)
+                warnings=warnings, seed=seed, model=model)
             effective_steps = local_image.effective_step_count(
                 mode, int(safe_steps), float(params.get("strength", 0.6)), model)
             edit_meta = ({
@@ -616,7 +616,7 @@ def _local_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
         gen_w, gen_h = img.size
         img, post = apply_image_post(
             img, params, cb, start=denoise_end, end=item_end, metrics=metrics,
-            warnings=warnings)
+            warnings=warnings, seed=seed, model=model)
         identity = _identity_check(img, params, plan, paths, warnings)
         meta = image_meta(params, img, prompt=prompt, seed=seed, negative_prompt=negative,
                           width=gen_w, height=gen_h, post=post,
@@ -756,7 +756,7 @@ def _outpaint_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
         gen_w, gen_h = img.size
         img, post = apply_image_post(
             img, params, cb, start=denoise_end, end=item_end, metrics=metrics,
-            warnings=warnings)
+            warnings=warnings, seed=seed, model=model)
         effective_steps = local_image.effective_step_count(
             "inpaint", steps, strength, model)
         meta = image_meta(params, img, prompt=prompt, seed=seed, aspect="Custom",
@@ -848,7 +848,8 @@ def _remote_image_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
         post_end = 0.85 + 0.15 * ((i + 1) / max(1, len(images_b64)))
         warnings: list[str] = []
         img, post = apply_image_post(raw, params, cb, start=post_start, end=post_end,
-                                     warnings=warnings)
+                                     warnings=warnings,
+                                     seed=seeds[i] if i < len(seeds) else seeds[0])
         meta = image_meta(params, img, width=gen_w, height=gen_h, post=post, warnings=warnings,
                           prompt=prompts[i] if i < len(prompts) else prompts[0],
                           seed=seeds[i] if i < len(seeds) else seeds[0],
@@ -943,7 +944,8 @@ def _remote_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
     raw = decode_remote_image(resp["image_b64"])
     gen_w, gen_h = raw.size
     warnings = _reference_warnings(params)
-    img, post = apply_image_post(raw, params, cb, start=0.9, end=1.0, warnings=warnings)
+    img, post = apply_image_post(raw, params, cb, start=0.9, end=1.0, warnings=warnings,
+                                 seed=seed)
     identity = _identity_check(img, params, plan, paths, warnings)
     meta = image_meta(params, img, prompt=prompt, seed=seed, inputs=len(paths),
                       negative_prompt=negative,
@@ -1138,7 +1140,7 @@ def _control_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
         warnings: list[str] = []
         img, post = apply_image_post(
             img, params, cb, start=denoise_end, end=item_end, metrics=metrics,
-            warnings=warnings)
+            warnings=warnings, seed=seed, model=settings.local_image_model)
         meta = image_meta(params, img, prompt=prompt, seed=seed,
                           negative_prompt=negative,
                           width=gen_w, height=gen_h, post=post, warnings=warnings,
