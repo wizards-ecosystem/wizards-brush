@@ -188,14 +188,15 @@ def test_public_defaults_are_local_only_and_license_conservative():
     assert Settings.model_fields["host"].default == "127.0.0.1"
     assert Settings.model_fields["hunyuan_video_model"].default == ""
     assert Settings.model_fields["local_image_model_hq"].default == ""
-    assert Settings.model_fields["local_image_model_klein"].default == ""
+    assert Settings.model_fields["local_image_model_klein"].default == (
+        "black-forest-labs/FLUX.2-klein-4B")
 
     env = (ROOT / ".env.example").read_text(encoding="utf-8")
     for line in (
         "HF_TOKEN=",
         "HOST=127.0.0.1",
         "LOCAL_IMAGE_MODEL_HQ=",
-        "LOCAL_IMAGE_MODEL_KLEIN=",
+        "LOCAL_IMAGE_MODEL_KLEIN=black-forest-labs/FLUX.2-klein-4B",
         "HUNYUAN_VIDEO_MODEL=",
     ):
         assert re.search(rf"^{re.escape(line)}$", env, flags=re.MULTILINE)

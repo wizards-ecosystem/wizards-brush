@@ -13,16 +13,14 @@ from typing import Any, NamedTuple
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from .. import db
-from ..models import AssetRead, JobKind
+from .. import db, operations
+from ..models import AssetRead
 from ..utils.seeds import resolve_seed
-from .common import get_handler, submit_fanout
+from .common import submit_fanout
 from .images import common_params
 
 router = APIRouter(tags=["grid"])
 
-# txt2img kinds only in v1 — img2img/inpaint cells would need a shared upload.
-_GRID_KINDS = {JobKind.image_local.value, JobKind.image_colab.value}
 MAX_CELLS = 36
 _NUMERIC_AXES = frozenset({"seed", "steps", "guidance", "strength"})
 _NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)"
@@ -200,17 +198,19 @@ def _enqueue_order(x: Axis, y: Axis | None, y_values: list[Any]) -> _EnqueueOrde
 
 @router.post("/generate/grid")
 async def generate_grid(req: GridReq) -> dict:
-    if req.kind not in _GRID_KINDS:
-        raise HTTPException(status_code=400, detail=f"grids support {sorted(_GRID_KINDS)} only")
+    row = operations.find(req.kind)
+    if row is None or not row.gridable:
+        gridable = sorted(operations.kinds(lambda e: e.gridable))
+        raise HTTPException(status_code=400, detail=f"grids support {gridable} only")
     if not req.x.values:
         raise HTTPException(status_code=400, detail="x axis needs at least one value")
     if req.y and req.y.param == req.x.param:
         raise HTTPException(status_code=400, detail="x and y axes must use different parameters")
-    handler = get_handler(req.kind)
+    handler = operations.handler(req.kind)
     if handler is None:
         raise HTTPException(status_code=500, detail=f"no handler for {req.kind}")
 
-    lane = "local" if req.kind == JobKind.image_local.value else "colab"
+    lane = row.variant_lane
     base_payload = dict(req.payload)
     x_axis = _materialize_axis(req.x, base_payload, lane=lane)
     y_axis = _materialize_axis(req.y, base_payload, lane=lane) if req.y else None

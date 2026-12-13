@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import type { BackendInfo, BackendModel, BackendReport } from "../api/types";
 import { Icon } from "../components/icons";
 import { Button, EmptyState, PageHeader, Spinner, StatusIndicator } from "../components/ui";
+import { paths } from "../routes/paths";
 
 type ModelState = NonNullable<BackendModel["status"]>;
 
@@ -331,7 +332,7 @@ export function Diagnosis() {
                   </p>
                 </div>
               </div>
-              <Link to="/settings" className="btn text-xs">
+              <Link to={paths.connection} className="btn text-xs">
                 Connection settings <Icon name="arrow-right" size={14} />
               </Link>
             </div>

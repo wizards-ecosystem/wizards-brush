@@ -7,6 +7,7 @@ export const GEN_TO_SPEC: Record<string, string> = {
   "local_image:inpaint": "inpaint",
   "local_image:outpaint": "outpaint",
   "local_image:control": "control_local",
+  "local_image:reference_edit": "image_edit_local",
   "local_flux:txt2img": "image_local", // pre-rename rows
   "local_flux:img2img": "img2img",
   "local_flux:inpaint": "inpaint",
@@ -48,6 +49,12 @@ export const HIDE_KEYS = new Set([
   "parent_asset_id",
   // The persisted parameter-vocabulary version; bookkeeping, not a setting.
   "_v",
+  // References by role: what an edit was given and how it was told, not settings.
+  "reference_plan",
+  "reference_prompts",
+  "reference_skipped",
+  "identity_ref",
+  "model_prompt",
 ]);
 
 /** Which lane a job runs on. The remote lane is named for what it is, not for a
@@ -150,7 +157,15 @@ export function unrecordedInMetadata(meta: Record<string, any>, generator: strin
   const spec = GEN_TO_SPEC[generator];
   if (
     spec &&
-    ["img2img", "inpaint", "inpaint_remote", "outpaint", "image_edit", "control_local"].includes(spec)
+    [
+      "img2img",
+      "inpaint",
+      "inpaint_remote",
+      "outpaint",
+      "image_edit",
+      "image_edit_local",
+      "control_local",
+    ].includes(spec)
   ) {
     missing.push("source images");
   }

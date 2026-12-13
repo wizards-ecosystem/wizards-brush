@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
   onClose: vi.fn(),
   markUsed: vi.fn(),
+  evaluations: vi.fn(() => new Promise(() => {})),
 }));
 
 vi.mock("../api/client", () => ({
@@ -36,6 +37,7 @@ vi.mock("../api/client", () => ({
     job: mocks.job,
     createJob: mocks.createJob,
     tool: mocks.tool,
+    evaluations: mocks.evaluations,
   },
   markUsed: mocks.markUsed,
 }));
@@ -74,7 +76,7 @@ function renderModal() {
     <MemoryRouter>
       <Routes>
         <Route path="/" element={<AssetModal asset={asset} onClose={mocks.onClose} />} />
-        <Route path="/g/:id" element={<Path />} />
+        <Route path="/create/process/:id" element={<Path />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -129,11 +131,11 @@ describe("AssetModal refine and wand", () => {
     expect(mocks.toast).toHaveBeenCalledWith("Region mask queued (#41)", "success");
   });
 
-  it("sends the picture to A100 inpaint", async () => {
+  it("sends the picture to Remote GPU inpaint", async () => {
     const user = userEvent.setup();
     renderModal();
-    await user.click(screen.getByRole("button", { name: "A100 inpaint" }));
-    expect(screen.getByTestId("path")).toHaveTextContent("/g/inpaint_remote");
+    await user.click(screen.getByRole("button", { name: "Remote GPU inpaint" }));
+    expect(screen.getByTestId("path")).toHaveTextContent("/create/process/inpaint_remote");
   });
 });
 
@@ -147,7 +149,7 @@ function renderReuse(subject: Asset) {
     <MemoryRouter>
       <Routes>
         <Route path="/" element={<AssetModal asset={subject} onClose={mocks.onClose} />} />
-        <Route path="/g/:id" element={<Landed />} />
+        <Route path="/create/process/:id" element={<Landed />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -179,7 +181,7 @@ describe("AssetModal reuse", () => {
     await user.click(screen.getByRole("button", { name: "All settings" }));
     const landed = JSON.parse((await screen.findByTestId("landed")).textContent || "{}");
     expect(mocks.job).toHaveBeenCalledWith(3);
-    expect(landed.path).toBe("/g/image_local");
+    expect(landed.path).toBe("/create/process/image_local");
     expect(landed.state.prefillValues).toMatchObject({ prompt: "a fox", seed: 12, finish_steps: finish });
     expect(landed.state.reuseNote).toBe("");
   });

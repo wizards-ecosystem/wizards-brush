@@ -211,7 +211,8 @@ def test_file_always_runs_first_and_a_buggy_check_cannot_crash(tmp_path, monkeyp
     def boom(ctx):
         raise RuntimeError("bug")
 
-    monkeypatch.setattr(validators, "_REGISTRY", {"boom": boom, **validators._REGISTRY})
+    monkeypatch.setattr(validators, "_REGISTRY",
+                        {"boom": validators.Check("boom", boom), **validators._REGISTRY})
     verdict, results = validators.run(_opaque(tmp_path))
     assert results[0].validator == "file"
     assert verdict == "failed" and "could not run" in _by_name(results)["boom"].message

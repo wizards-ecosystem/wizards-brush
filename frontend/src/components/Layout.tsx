@@ -1,451 +1,244 @@
-import { useState, type ReactNode } from "react";
-import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
-import type { GeneratorSpec } from "../api/types";
+import { Suspense, useCallback, useRef, useState } from "react";
+import { Link, Outlet, useLocation } from "react-router-dom";
+import { paths } from "../routes/paths";
+import { useActivityCounts } from "../store/selectors";
 import { useStore } from "../store/useStore";
-import { BrushMark, Icon, type IconName } from "./icons";
-import { IconButton, Modal, StatusIndicator } from "./ui";
+import { BrushMark, Icon } from "./icons";
+import { ActivityButton, ActivityPopover } from "./shell/Activity";
+import { NAVIGATION, isCurrent, type Destination } from "./shell/navigation";
+import { RouteFallback } from "./shell/SectionLayout";
 import { Toaster } from "./Toaster";
 
-const workspaceLinks: Array<{ to: string; label: string; icon: IconName }> = [
-  { to: "/", label: "Studio", icon: "studio" },
-  { to: "/processes", label: "Processes", icon: "make" },
-  { to: "/gallery", label: "Gallery", icon: "gallery" },
-  { to: "/queue", label: "Queue", icon: "queue" },
-  { to: "/variants", label: "Variants", icon: "layers" },
-  { to: "/recipes", label: "Recipes", icon: "bookmark" },
-  { to: "/tools", label: "Tools", icon: "tools" },
-  { to: "/references", label: "References", icon: "image" },
-  { to: "/canvas", label: "Canvas", icon: "edit" },
-  { to: "/resources", label: "Resources", icon: "download" },
-  { to: "/trash", label: "Trash", icon: "trash" },
-  { to: "/settings", label: "Settings", icon: "settings" },
-];
+type RemoteState = "connected" | "offline" | "unconfigured";
 
-function RailLink({ to, label, icon, badge }: { to: string; label: string; icon: IconName; badge?: number }) {
-  return (
-    <NavLink
-      to={to}
-      end={to === "/"}
-      aria-label={label}
-      className={({ isActive }) =>
-        `group relative flex h-[54px] w-full flex-col items-center justify-center gap-0.5 text-[9px] font-medium tracking-wide transition-colors ${
-          isActive ? "text-ink" : "text-muted hover:bg-panel2 hover:text-ink"
-        }`
-      }
-    >
-      {({ isActive }) => (
-        <>
-          {isActive && <span className="absolute left-0 top-3 h-7 w-[3px] bg-accent" aria-hidden="true" />}
-          <Icon name={icon} size={18} />
-          <span>{label}</span>
-          {!!badge && (
-            <span
-              className="technical absolute right-2 top-1.5 min-w-4 rounded-full bg-accent px-1 text-center text-[9px] font-semibold text-[#17100d]"
-              aria-label={`${badge} active job${badge === 1 ? "" : "s"}`}
-            >
-              {badge > 99 ? "99+" : badge}
-            </span>
-          )}
-        </>
-      )}
-    </NavLink>
+/** Hardware status for the Models and hardware entry, from the polled system
+ *  report and the job counts the store already keeps. */
+function useHardwareStatus() {
+  const localReady = useStore((s) => !!s.system?.local_gpu?.available);
+  const remote = useStore<RemoteState>((s) =>
+    s.system?.remote_gpu?.connected ? "connected" : s.system?.remote_gpu?.url ? "offline" : "unconfigured",
   );
+  const { running } = useActivityCounts();
+  const description = [
+    localReady ? "local GPU ready" : "local GPU unavailable",
+    remote === "connected"
+      ? "Remote GPU connected"
+      : remote === "offline"
+        ? "Remote GPU not connected"
+        : "no Remote GPU configured",
+    running ? `${running} running` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return { localReady, remote, running, description };
 }
 
-function MobileLink({
-  to,
-  label,
-  icon,
-  badge,
-}: {
-  to: string;
-  label: string;
-  icon: IconName;
-  badge?: number;
-}) {
+function StatusDots({ localReady, remote }: { localReady: boolean; remote: RemoteState }) {
   return (
-    <NavLink
-      to={to}
-      end={to === "/"}
-      className={({ isActive }) =>
-        `relative flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
-          isActive ? "text-ink" : "text-muted"
-        }`
-      }
-    >
-      {({ isActive }) => (
-        <>
-          {isActive && <span className="absolute top-0 h-[3px] w-7 -skew-x-12 bg-accent" />}
-          <Icon name={icon} size={19} />
-          <span>{label}</span>
-          {!!badge && (
-            <span
-              className="technical absolute left-1/2 top-1 ml-2 min-w-4 rounded-full bg-accent px-1 text-center text-[9px] text-[#17100d]"
-              aria-label={`${badge} active job${badge === 1 ? "" : "s"}`}
-            >
-              {badge > 99 ? "99+" : badge}
-            </span>
-          )}
-        </>
-      )}
-    </NavLink>
-  );
-}
-
-function LauncherList({
-  specs,
-  remoteConnected,
-  onNavigate,
-}: {
-  specs: GeneratorSpec[];
-  remoteConnected: boolean;
-  onNavigate: () => void;
-}) {
-  const group = (output: "image" | "video") => specs.filter((spec) => spec.output === output);
-  return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-5">
-      {(["image", "video"] as const).map((output) => (
-        <section key={output} className="mt-4 first:mt-1">
-          <div className="mb-1 flex items-center gap-2 px-2">
-            <Icon name={output} size={14} className="text-muted" />
-            <h3 className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
-              {output === "image" ? "Image making" : "Motion"}
-            </h3>
-          </div>
-          <div className="divide-y divide-edge/70">
-            {group(output).map((spec) => {
-              const unavailable = !!spec.unavailable_reason || (spec.needs_remote && !remoteConnected);
-              return (
-                <Link
-                  key={spec.id}
-                  to={`/g/${spec.id}`}
-                  onClick={onNavigate}
-                  className="group relative flex items-start gap-3 px-2 py-3 transition-colors hover:bg-panel2 focus-visible:bg-panel2"
-                >
-                  <span className="technical mt-0.5 w-6 shrink-0 text-[10px] text-white/28">
-                    {String(group(output).indexOf(spec) + 1).padStart(2, "0")}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium text-ink group-hover:text-white">
-                      {spec.title}
-                    </span>
-                    <span className="mt-0.5 block line-clamp-2 text-xs leading-relaxed text-muted">
-                      {spec.subtitle}
-                    </span>
-                  </span>
-                  <span
-                    className={`technical mt-0.5 shrink-0 text-[9px] uppercase ${
-                      unavailable ? "text-warn" : spec.needs_remote ? "text-accent2" : "text-ok"
-                    }`}
-                  >
-                    {unavailable ? "offline" : spec.needs_remote ? "remote" : "local"}
-                  </span>
-                </Link>
-              );
-            })}
-          </div>
-        </section>
-      ))}
-    </div>
-  );
-}
-
-function SheetFrame({
-  children,
-  onClose,
-  label,
-  side = "left",
-}: {
-  children: ReactNode;
-  onClose: () => void;
-  label: string;
-  side?: "left" | "bottom";
-}) {
-  if (side === "bottom") {
-    return (
-      <Modal
-        size="fullscreen"
-        onClose={onClose}
-        label={label}
-        className="flex-col bg-transparent shadow-none"
-      >
-        <div className="order-2 max-h-[78dvh] overflow-y-auto rounded-t-[14px] border-t border-edge bg-panel pb-[env(safe-area-inset-bottom)] pop-in">
-          {children}
-        </div>
-        <button
-          className="order-1 min-h-0 flex-1 cursor-default bg-black/55"
-          aria-label={`Close ${label}`}
-          onClick={onClose}
+    <span className="flex items-center gap-1" aria-hidden="true">
+      <span className={`size-1.5 rounded-full ${localReady ? "bg-ok" : "border border-danger"}`} />
+      {remote !== "unconfigured" && (
+        <span
+          className={`size-1.5 rounded-full ${remote === "connected" ? "bg-accent2" : "border border-danger"}`}
         />
-      </Modal>
-    );
-  }
-  return (
-    <Modal size="fullscreen" onClose={onClose} label={label} className="flex-row bg-transparent shadow-none">
-      <div className="hidden w-[72px] shrink-0 lg:block" aria-hidden="true" />
-      <aside className="flex h-full w-[min(320px,92vw)] flex-col border-r border-edge bg-panel shadow-float sheet-in">
-        {children}
-      </aside>
-      <button
-        className="min-w-0 flex-1 cursor-default bg-black/55"
-        aria-label={`Close ${label}`}
-        onClick={onClose}
-      />
-    </Modal>
+      )}
+    </span>
   );
 }
+
+type Hardware = ReturnType<typeof useHardwareStatus>;
+
+function NavItem({
+  destination,
+  variant,
+  pathname,
+  hardware,
+}: {
+  destination: Destination;
+  variant: "rail" | "bar";
+  pathname: string;
+  hardware?: Hardware;
+}) {
+  const current = isCurrent(destination, pathname);
+  const isStatus = !!hardware;
+  const label = hardware ? `${destination.label}: ${hardware.description}` : destination.label;
+  const base =
+    variant === "rail"
+      ? "relative flex min-h-16 w-full flex-col items-center justify-center gap-1 px-1 py-2 text-center text-3xs font-medium leading-tight transition-colors"
+      : "relative flex min-h-16 min-w-0 flex-1 flex-col items-center justify-start gap-1 px-0.5 pt-2.5 pb-1.5 text-center text-3xs font-medium leading-tight";
+  const tone = current
+    ? "text-fg"
+    : "text-fg-muted hover:text-fg" + (variant === "rail" ? " hover:bg-panel2" : "");
+  const marker =
+    variant === "rail"
+      ? "absolute inset-y-3 left-0 w-[3px] bg-accent"
+      : "absolute top-0 h-[3px] w-8 -skew-x-12 bg-accent";
+  return (
+    <Link
+      to={destination.to}
+      data-nav-key={destination.key}
+      aria-current={current ? "page" : undefined}
+      aria-label={label}
+      title={isStatus ? label : undefined}
+      className={`${base} ${tone}`}
+    >
+      {current && <span className={marker} aria-hidden="true" />}
+      <span className="relative inline-flex">
+        <Icon name={destination.icon} size={variant === "rail" ? 19 : 20} />
+        {hardware && (
+          <span className="absolute -right-2.5 -top-1">
+            <StatusDots localReady={hardware.localReady} remote={hardware.remote} />
+          </span>
+        )}
+      </span>
+      <span className={isStatus ? "max-w-[8ch]" : ""}>{destination.label}</span>
+    </Link>
+  );
+}
+
+/** The status entry: the same link, carrying live hardware status. */
+function StatusNavItem(props: { destination: Destination; variant: "rail" | "bar"; pathname: string }) {
+  const hardware = useHardwareStatus();
+  return <NavItem {...props} hardware={hardware} />;
+}
+
+function NavEntry(props: { destination: Destination; variant: "rail" | "bar"; pathname: string }) {
+  return props.destination.placement === "status" ? <StatusNavItem {...props} /> : <NavItem {...props} />;
+}
+
+function SettingsGear({ destination, pathname }: { destination: Destination; pathname: string }) {
+  const current = isCurrent(destination, pathname);
+  return (
+    <Link
+      to={destination.to}
+      data-nav-key={destination.key}
+      aria-current={current ? "page" : undefined}
+      aria-label={destination.label}
+      title={destination.label}
+      className={`flex size-11 items-center justify-center rounded-control transition-colors ${
+        current ? "bg-panel2 text-fg" : "text-fg-muted hover:bg-panel2 hover:text-fg"
+      }`}
+    >
+      <Icon name={destination.icon} size={19} />
+    </Link>
+  );
+}
+
+const MAIN = NAVIGATION.filter((d) => d.placement === "main");
+const STATUS = NAVIGATION.filter((d) => d.placement === "status");
+const GEAR = NAVIGATION.filter((d) => d.placement === "gear");
 
 export function Layout() {
-  const specs = useStore((state) => state.specs);
-  const system = useStore((state) => state.system);
-  const active = useStore(
-    (state) =>
-      Object.values(state.jobs).filter((job) => job.status === "running" || job.status === "queued").length,
-  );
-  const [launcherOpen, setLauncherOpen] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
-  const [systemOpen, setSystemOpen] = useState(false);
   const { pathname } = useLocation();
+  const [activityOpen, setActivityOpen] = useState(false);
+  const railTrigger = useRef<HTMLButtonElement>(null);
+  const barTrigger = useRef<HTMLButtonElement>(null);
+  const [trigger, setTrigger] = useState<"rail" | "bar">("rail");
   const [previousPath, setPreviousPath] = useState(pathname);
   if (previousPath !== pathname) {
     setPreviousPath(pathname);
-    if (launcherOpen) setLauncherOpen(false);
-    if (moreOpen) setMoreOpen(false);
-    if (systemOpen) setSystemOpen(false);
+    if (activityOpen) setActivityOpen(false);
   }
-
-  const gpu = system?.local_gpu;
-  const remote = system?.remote_gpu;
-  const vram = gpu?.available
-    ? `${Math.round((gpu.memory_used_mb || 0) / 1024)}/${Math.round((gpu.memory_total_mb || 0) / 1024)} GB`
-    : "offline";
-
-  const systemDetails = (
-    <div className="space-y-4">
-      <div>
-        <div className="page-kicker">Compute</div>
-        <h2 className="text-lg font-semibold">Workshop status</h2>
-      </div>
-      <div className="space-y-3 border-t border-edge pt-4">
-        <div>
-          <StatusIndicator ok={!!gpu?.available} tone="local" label="Local GPU" detail={vram} />
-          <div className="mt-1 pl-4 text-[11px] text-muted">
-            {gpu?.name || "No local GPU reported"}
-            {gpu?.available &&
-              ` · ${gpu.utilization_pct || 0}% load${gpu.temperature_c ? ` · ${gpu.temperature_c}°C` : ""}`}
-          </div>
-        </div>
-        <div>
-          <StatusIndicator
-            ok={!!remote?.connected}
-            tone="remote"
-            label="Remote GPU"
-            detail={remote?.connected ? remote.gpu || "ready" : "disconnected"}
-          />
-          <div className="mt-1 pl-4 text-[11px] text-muted">
-            {remote?.connected
-              ? `${remote.queue_depth || 0} remote jobs waiting`
-              : remote?.reason || "Connect from Settings"}
-          </div>
-        </div>
-      </div>
-      <div className="grid gap-2">
-        <Link
-          to="/diagnosis"
-          className="btn-primary w-full"
-          onClick={() => {
-            setSystemOpen(false);
-            setMoreOpen(false);
-          }}
-        >
-          <Icon name="info" size={15} /> Open full diagnosis
-        </Link>
-        <Link
-          to="/settings"
-          className="btn w-full"
-          onClick={() => {
-            setSystemOpen(false);
-            setMoreOpen(false);
-          }}
-        >
-          <Icon name="settings" size={15} /> Configure connections
-        </Link>
-      </div>
-    </div>
+  const toggleFrom = useCallback(
+    (from: "rail" | "bar") => () => {
+      setTrigger(from);
+      setActivityOpen((open) => !open);
+    },
+    [],
   );
+  const closeActivity = useCallback(() => setActivityOpen(false), []);
 
   return (
-    <div className="relative flex h-dvh overflow-hidden bg-bg text-ink">
-      <aside className="relative z-20 hidden w-[72px] shrink-0 flex-col border-r border-edge bg-panel lg:flex">
+    <div className="relative flex h-dvh overflow-hidden bg-bg text-fg">
+      <a href="#main" className="skip-link">
+        Skip to content
+      </a>
+
+      <aside
+        data-shell="rail"
+        className="relative z-20 hidden w-rail shrink-0 flex-col border-r border-edge bg-panel lg:flex"
+      >
         <Link
-          to="/"
-          className="flex h-[68px] items-center justify-center border-b border-edge text-accent"
-          aria-label="The Wizard's Brush home"
+          to={paths.create}
+          className="flex h-[68px] shrink-0 items-center justify-center border-b border-edge text-accent"
+          aria-label="The Wizard's Brush, Create"
         >
           <BrushMark className="size-9" />
         </Link>
-        <nav className="flex min-h-0 flex-1 flex-col py-2" aria-label="Primary navigation">
-          <RailLink to="/" label="Studio" icon="studio" />
-          <button
-            className={`relative flex h-[58px] w-full flex-col items-center justify-center gap-0.5 text-[9px] font-medium tracking-wide transition-colors ${
-              launcherOpen || pathname.startsWith("/g/")
-                ? "text-ink"
-                : "text-muted hover:bg-panel2 hover:text-ink"
-            }`}
-            onClick={() => setLauncherOpen(true)}
-            aria-label="Open generator launcher"
-            aria-expanded={launcherOpen}
-          >
-            {(launcherOpen || pathname.startsWith("/g/")) && (
-              <span className="absolute left-0 top-3 h-8 w-[3px] bg-accent" />
-            )}
-            <span className="mb-0.5 flex size-7 items-center justify-center rounded-[6px] bg-accent text-[#17100d]">
-              <Icon name="make" size={17} />
-            </span>
-            <span>Make</span>
-          </button>
-          <RailLink to="/gallery" label="Gallery" icon="gallery" />
-          <RailLink to="/queue" label="Queue" icon="queue" badge={active} />
-          <RailLink to="/variants" label="Variants" icon="layers" />
-          <RailLink to="/recipes" label="Recipes" icon="bookmark" />
-          <RailLink to="/tools" label="Tools" icon="tools" />
-          <div className="mt-auto border-t border-edge pt-2">
-            <RailLink to="/references" label="References" icon="image" />
-            <RailLink to="/canvas" label="Canvas" icon="edit" />
-            <RailLink to="/resources" label="Resources" icon="download" />
-            <RailLink to="/trash" label="Trash" icon="trash" />
-            <RailLink to="/settings" label="Settings" icon="settings" />
+        <nav className="flex min-h-0 flex-1 flex-col py-2" aria-label="Primary">
+          {MAIN.map((d) => (
+            <NavEntry key={d.key} destination={d} variant="rail" pathname={pathname} />
+          ))}
+          <div className="mt-auto border-t border-edge pt-1">
+            <ActivityButton
+              variant="rail"
+              open={activityOpen && trigger === "rail"}
+              onToggle={toggleFrom("rail")}
+              buttonRef={railTrigger}
+            />
+            {STATUS.map((d) => (
+              <NavEntry key={d.key} destination={d} variant="rail" pathname={pathname} />
+            ))}
+            <div className="flex justify-center border-t border-edge py-2">
+              {GEAR.map((d) => (
+                <SettingsGear key={d.key} destination={d} pathname={pathname} />
+              ))}
+            </div>
           </div>
         </nav>
-        <button
-          className="flex h-[54px] flex-col items-center justify-center gap-1 border-t border-edge text-[9px] text-muted hover:bg-panel2 hover:text-ink"
-          aria-label="Open workshop status"
-          aria-expanded={systemOpen}
-          onClick={() => setSystemOpen((open) => !open)}
-        >
-          <span className="flex items-center gap-2">
-            <span className={`size-1.5 rounded-full ${gpu?.available ? "bg-ok" : "bg-danger"}`} />
-            <span className={`size-1.5 rounded-full ${remote?.connected ? "bg-accent2" : "bg-danger"}`} />
-          </span>
-          Compute
-        </button>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-edge bg-panel px-4 lg:hidden">
-          <Link to="/" className="flex items-center gap-2" aria-label="The Wizard's Brush home">
+        <header
+          data-shell="mobile"
+          className="flex h-bar shrink-0 items-center justify-between gap-2 border-b border-edge bg-panel pl-4 pr-2 lg:hidden"
+        >
+          <Link to={paths.create} className="min-w-0" aria-label="The Wizard's Brush, Create">
             <img
               src="/brand/brush-header-dark.svg"
               alt=""
-              width="216"
-              className="h-auto w-[216px] max-w-full"
+              width="184"
+              className="h-auto w-[184px] max-w-full"
             />
           </Link>
-          <button
-            className="flex min-h-11 items-center gap-2 text-xs text-muted"
-            onClick={() => setMoreOpen(true)}
-            aria-label="Open navigation"
-            aria-expanded={moreOpen}
-          >
-            <span className="flex items-center gap-1.5">
-              <span className={`size-1.5 rounded-full ${gpu?.available ? "bg-ok" : "bg-danger"}`} />
-              <span className={`size-1.5 rounded-full ${remote?.connected ? "bg-accent2" : "bg-danger"}`} />
-            </span>
-            <Icon name="more" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <ActivityButton
+              variant="bar"
+              open={activityOpen && trigger === "bar"}
+              onToggle={toggleFrom("bar")}
+              buttonRef={barTrigger}
+            />
+            {GEAR.map((d) => (
+              <SettingsGear key={d.key} destination={d} pathname={pathname} />
+            ))}
+          </div>
         </header>
-        <main className="min-h-0 flex-1 overflow-y-auto pb-[calc(64px+env(safe-area-inset-bottom))] lg:pb-0">
-          <Outlet />
+        <main
+          id="main"
+          tabIndex={-1}
+          className="min-h-0 flex-1 overflow-y-auto pb-[calc(64px+env(safe-area-inset-bottom))] outline-none lg:pb-0"
+        >
+          <Suspense fallback={<RouteFallback />}>
+            <Outlet />
+          </Suspense>
         </main>
       </div>
 
       <nav
+        data-shell="mobile"
         className="fixed inset-x-0 bottom-0 z-30 flex border-t border-edge bg-panel/98 pb-[env(safe-area-inset-bottom)] lg:hidden"
-        aria-label="Mobile navigation"
+        aria-label="Primary"
       >
-        <MobileLink to="/" label="Studio" icon="studio" />
-        <button
-          className={`relative flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
-            pathname.startsWith("/g/") ? "text-ink" : "text-muted"
-          }`}
-          onClick={() => setLauncherOpen(true)}
-          aria-label="Open generator launcher"
-          aria-expanded={launcherOpen}
-        >
-          {pathname.startsWith("/g/") && <span className="absolute top-0 h-[3px] w-7 -skew-x-12 bg-accent" />}
-          <span className="flex size-7 items-center justify-center rounded-[6px] bg-accent text-[#17100d]">
-            <Icon name="make" size={17} />
-          </span>
-          <span>Make</span>
-        </button>
-        <MobileLink to="/gallery" label="Gallery" icon="gallery" />
-        <MobileLink to="/queue" label="Queue" icon="queue" badge={active} />
-        <button
-          className="flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-muted"
-          onClick={() => setMoreOpen(true)}
-        >
-          <Icon name="more" size={19} />
-          <span>More</span>
-        </button>
+        {[...MAIN, ...STATUS].map((d) => (
+          <NavEntry key={d.key} destination={d} variant="bar" pathname={pathname} />
+        ))}
       </nav>
 
-      {launcherOpen && (
-        <SheetFrame onClose={() => setLauncherOpen(false)} label="Generator launcher">
-          <div className="flex h-[68px] shrink-0 items-center justify-between border-b border-edge px-4">
-            <div>
-              <div className="page-kicker mb-0">Make</div>
-              <h2 className="text-lg font-semibold">Choose a process</h2>
-            </div>
-            <IconButton
-              icon="close"
-              label="Close generator launcher"
-              onClick={() => setLauncherOpen(false)}
-            />
-          </div>
-          <LauncherList
-            specs={specs}
-            remoteConnected={!!remote?.connected}
-            onNavigate={() => setLauncherOpen(false)}
-          />
-        </SheetFrame>
-      )}
-
-      {moreOpen && (
-        <SheetFrame side="bottom" onClose={() => setMoreOpen(false)} label="More navigation">
-          <div className="flex items-center justify-between border-b border-edge px-4 py-3">
-            <div>
-              <div className="page-kicker mb-0">Workspace</div>
-              <h2 className="text-lg font-semibold">More tools</h2>
-            </div>
-            <IconButton icon="close" label="Close navigation" onClick={() => setMoreOpen(false)} />
-          </div>
-          <nav className="grid grid-cols-3 gap-px bg-edge" aria-label="More destinations">
-            {workspaceLinks.slice(3).map((item) => (
-              <Link
-                key={item.to}
-                to={item.to}
-                className="flex min-h-24 flex-col items-center justify-center gap-2 bg-panel text-sm text-muted hover:bg-panel2 hover:text-ink"
-              >
-                <Icon name={item.icon} size={22} />
-                {item.label}
-              </Link>
-            ))}
-          </nav>
-          <div className="p-5">{systemDetails}</div>
-        </SheetFrame>
-      )}
-
-      {systemOpen && (
-        <>
-          <button
-            className="fixed inset-0 z-30 bg-black/20"
-            aria-label="Close workshop status"
-            onClick={() => setSystemOpen(false)}
-          />
-          <div className="fixed bottom-3 left-[84px] z-40 w-[340px] border border-edge bg-panel3 p-5 shadow-float pop-in">
-            {systemDetails}
-          </div>
-        </>
+      {activityOpen && (
+        <ActivityPopover
+          onClose={closeActivity}
+          returnFocusTo={trigger === "rail" ? railTrigger : barTrigger}
+        />
       )}
       <Toaster />
     </div>

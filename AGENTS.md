@@ -34,7 +34,7 @@
   **resume_queued** → warm/sweep thread). `reconcile_orphans` cancels only *running* jobs  -
   their handler died with the old process. Jobs still **queued** never started, so they
   survive the restart and `resume_queued()` puts them back on their lanes by
-  `get_handler(kind)`; a kind with no registered handler is canceled with a reason rather
+  `operations.handler(kind)`; a kind with no executor is canceled with a reason rather
   than left pending forever. Cancelling the whole queue on restart used to throw away work
   the user had deliberately lined up, opt-in API_TOKEN middleware, per-subdir static mounts (never the output root - gen.db/runtime_settings.json must stay unreachable)
 - `backend/app/config.py` - pydantic-settings from root `.env`; mutable paths are
@@ -43,9 +43,20 @@
 - `backend/app/db.py` - SQLite via SQLModel; schema changes go in `backend/app/migrations/`
   as a new **append-only** module registered in `MIGRATIONS` (SQLModel never ALTERs an
   existing table). Never reorder or edit one that has shipped; an id the build does not
-  know is fatal, and a backup is taken before the first unapplied one
+  know is fatal, and a backup is taken before the first unapplied one. Asset, job and
+  collection ids are **never reused** (AUTOINCREMENT, `0025`): session state, intents and
+  corrections hold them by value. A table whose ids are stored elsewhere and whose rows are
+  deleted needs `sqlite_autoincrement`; an existing one gets `ops.make_autoincrement`
+- `backend/app/operations.py` - **one executor row per persisted job kind**: `operation`
+  (what it does) x `backend` (`local` | `remote`, which is the queue lane), plus its input
+  contract, output, category (image / video / tool), sizing profile, handler (a dotted path
+  imported on first use) and the flags the rest of the app asks about (`model_keyed`,
+  `model_access`, `fans_out`, `gridable`, `composite`, `set_note`). Lanes, model keys,
+  `/api/jobs/kinds`, the resolver's `executor_for(operation, backend)`, error hints, IPTC
+  labels, grids and Variant Set operations are all queries on it, never their own tables.
+  Torch-free. `tests/test_operations.py` holds every surface to it
 - `backend/app/queue.py` - two lanes: `local` (DB-priority-ordered, serialized) and `remote` (Remote GPU, network-bound); `GPU_LOCK` in `generators/base.py` serializes ALL local GPU ops; cooperative cancel + skip via sets checked in `progress_cb`; `progress_cb(frac, msg, preview=...)` takes raw JPEG **bytes** and fans them out as a binary WebSocket frame only (never the DB, never base64 - see `app/wsframe.py`, which must stay in step with `frontend/src/lib/wsframe.ts`)
-- `backend/app/generators/registry.py` - **single source of truth for UI controls**; the frontend renders `GET /api/models` dynamically - never hardcode generator controls in React. New generator = registry entry + `JobKind` + handler + route + `register_handler()` (that's what makes rerun work) + `_LOCAL_KINDS` if it runs locally. Controls carry `tier`: `"basic"` ones make up the **Simple form** (the default), everything else appears only under "Full controls". Hiding a control never changes the request - its default still ships - so every non-basic control must have a sane `default`, and a test asserts every generator's Simple form at least has a prompt
+- `backend/app/generators/registry.py` - **single source of truth for UI controls**; the frontend renders `GET /api/models` dynamically - never hardcode generator controls in React. New generator = registry entry + `JobKind` + an executor row in `operations.py` naming its module-level handler (that's what makes rerun and restart work) + route. Another backend for an existing operation is the same list with the same `operation`; `studio/contracts.Operation` grows only for a new operation. Controls carry `tier`: `"basic"` ones make up the **Simple form** (the default), everything else appears only under "Full controls". Hiding a control never changes the request - its default still ships - so every non-basic control must have a sane `default`, and a test asserts every generator's Simple form at least has a prompt
 - `backend/app/generators/variants.py` - **the model catalogue for BOTH lanes**, keyed by
   `lane` ("local" | the legacy internal key `"colab"`): which models each `model_variant` picker offers and each one's
   step tier + CFG. Local = Z-Image Turbo/base, an SDXL slot, Chroma, FLUX.1-dev; Remote GPU =
@@ -57,8 +68,18 @@
   `_common_params` all read it, so adding a model is one row rather than four edits that
   drift. A variant is offered only when its `.env` setting names a repo. **Variant names are
   persisted in job params and replayed on rerun - they are API, never rename one.**
-- `backend/app/generators/local_image.py` - model-agnostic local pipeline (resolves classes
-  from model_index.json), keyed by model id. Only ONE model is resident: `_get()` clears
+- `backend/app/engine/` - torch-free model **families** as data (`families.py` `FamilySpec`):
+  pipeline classes, the diffusers class per operation (absent = cannot; FLUX.2 klein has no
+  image-to-image but has reference editing), denoiser, text encoders, quantised components,
+  scheduler kind, guidance semantics, adapter key. `identify.for_model()` identifies a model
+  by the `_class_name` in its **cached** `model_index.json` and falls back to the repo name
+  only when none is readable, reporting which (`Evidence`); it never downloads. Ask it, not
+  the repo name, about a model: `modelprobe` matches names only for an adapter's declared
+  base-model string. Family ids are the persisted keys (`zimage`, `flux2`, `sdxl`, ...) -
+  never rename one. The registry offers a model only for operations its family has, and
+  `common_params` / `local_image.generate` refuse the rest by name
+- `backend/app/generators/local_image.py` - model-agnostic local pipeline (task classes from
+  the model's family; derived from the class name only for an unknown family), keyed by model id. Only ONE model is resident: `_get()` clears
   `_STATE` and reports a "swapping" stage before loading a different one. Quantization comes
   from `generators/quant.py`; LoRA adapters are applied per generation and **always reset
   first**, since `_pipe_for` hands out pipelines backed by shared components
@@ -113,6 +134,21 @@
   image and goes to `warnings`, never to `post`), and Pillow-only output checks. A Variant
   Set stage has its own `finishing` list, so `finish_steps` is in `SET_CONTROLLED`. Background removal is BiRefNet-lite ONNX (MIT, pinned + SHA-256, in NOTICE);
   BRIA RMBG weights are non-commercial and must not be used
+- `backend/app/evaluations.py` + `backend/app/corrections.py` + `validators/technical.py` -
+  one table of evaluation rows (`evaluation`, migration `0022`), appended per check run and
+  read as the latest per `measured_by`, so a changed method never mixes with old numbers.
+  **There is one check framework**: a check registers with `tier` (`objective` |
+  `estimate`), `measures` and a versioned `method`; `default=True` checks (faces,
+  sharpness, exposure, near_duplicate, identity) run in the post-save pass on the
+  **enrichment worker** (`EVALUATE_OUTPUTS`, CPU, never under `GPU_LOCK`) and in a spec run
+  only when the spec names them, so a Variant Set verdict never shifts when one is added.
+  Variant Set `_judge` records its results too. Corrections are proposals run on request
+  (`FIXES` maps objective findings to an existing tool), at most `MAX_ATTEMPTS` per finding
+  counted from the root asset, confirmed by the same check on the output. Hands, anatomy,
+  skin texture and text are `NOT_ASSESSED` and say so; never add a learned score as
+  pass/fail. `summaries()` is the one per-page summary on asset views (counts, worst, and
+  `findings` by check, issue and tier); `has_findings` filters the list by the same latest
+  rows. conftest turns the pass off; tests inject `identity.detect`
 - `backend/app/spritesheet.py` + `variant_sets/sprites.py` + `backend/app/artifacts.py` -
   grid sheets and shelf-packed atlases from a set's final stage (Pillow only, never under
   `GPU_LOCK`), validated by cutting every frame back out of the **written** PNG, then
@@ -127,6 +163,55 @@
   `render()` is the one Pillow renderer (transform: scale, then top-left at x/y, then
   rotate clockwise about the box centre, as CSS); flatten writes a new `canvas` asset
   with lineage. Editing a layer goes through the ordinary job API - no canvas job kind
+- `backend/app/generators/identity.py` + `backend/app/identity_eval.py` - face identity.
+  SFace only means anything on a face warped onto its five-point template and fed
+  as 0-255 RGB, so every embedding goes through `FaceRecognizerSF.alignCrop` on
+  YuNet landmarks; a face with no landmarks is never scored. `identity_eval` is the
+  pure statistics (reference agreement, outliers, near-copies, a threshold only
+  from supplied impostors) behind `scripts/identity_report.py`
+- `backend/app/sessions.py` + `routers/sessions.py` - sessions (migration `0020`, tables
+  `worksession` and `turn`): a conversation as a **tree of turns**; going back is a new
+  turn whose parent is an earlier one, and only a turn's `selected_json` changes after its
+  jobs are submitted. A turn's jobs are `POST /api/jobs` kind-form bodies judged by
+  `job_api.prepare_job`, **all before any is created**, then created by `submit_group`
+  under the turn's `turn-<uuid>` group id with request ids scoped by it; `jobs_json`
+  keeps the built params so a retried `request_id` completes an interrupted submission
+  instead of duplicating it. Jobs and outputs are found through the group id (no columns
+  on `job`/`asset`; `prune_job_history` keeps turn jobs). State is carried per role and
+  per settings key: absent inherits, a value replaces, `null` clears, and a role in
+  `intent.keep` may not also be replaced. A turn sent with `compile: true` has its jobs
+  derived by `backend/app/intents.py`: one pure `compile(intent, state, context)` over the
+  turn's **resulting** state, with what it asks the app (availability, controls, the
+  target's prompt) passed in as `Context` so every rule is testable without a database.
+  No language model and no reading of free text; the kind comes from
+  `operations.executor_for`, never a hardcoded name per backend. Its account (`jobs`,
+  `backend_reason`, `decisions`, `unused`, `reference_plan`) is stored once in
+  `turn.compiled_json` (migration `0024`) and never recomputed, so a retried `request_id`
+  or a read months later returns the same answer. Anything the chosen kind cannot take is
+  listed in `unused`; what cannot be honoured is refused naming the intent or state field.
+  Without `compile`, `intent` is recorded and not interpreted
+- `backend/app/references.py` kinds + `backend/app/profiles.py` - character profiles are
+  reference sets with a `kind` (migration `0021`), never a parallel store. `generic` keeps
+  free-form roles and stores and digests exactly what it did before kinds; profile kinds take
+  only `references.ROLES`, and a character holds `identity` but never `outfit`.
+  `definition.profile` adapters are **resource ids**, never paths, and a missing one is a
+  view status, not an error. `profiles` scans faces through `generators.identity`, caches one
+  embedding per (asset, `MODEL_ID`) in `faceembedding` (purge deletes rows, trash keeps them)
+  and reports statistics from `identity_eval`. **Embeddings never leave the database**: no
+  route, export, manifest or image metadata carries one, and tests assert no numeric vector
+  appears in identity responses. Routes run it via `asyncio.to_thread`; tests inject
+  `profiles._scan`
+- `backend/app/edit_references.py` + `backend/app/edit_prompt.py` - references by role for
+  the two edit kinds (`image_edit`, `image_edit_local`), from `inputs.references` on the job
+  API and the preset resolver alike. `allocate()` is the one rule: the base image takes a
+  slot, each role present one, spare slots go to `identity`, and a request that does not
+  fit is `400 over_capacity`, never trimmed. Capacity is the family spec's
+  `max_reference_images` locally and the executor row remotely. `compose()` is pure data
+  per family ("image N" for FLUX.2, "Picture N" for Qwen) plus profile prompts verbatim.
+  The job stores `reference_plan`, `model_prompt` and `identity_ref`, and handlers must
+  read all three (`_honest_meta` drops unread params) so rerun replays the same plan.
+  Every output with an `identity` reference is scored by `profiles.judge` in the queue
+  thread after `GPU_LOCK` is released; a failed score is a warning, never an error
 - `backend/app/exports.py` - the single ZIP writer for gallery and Variant Set exports; the
   `embed_metadata` privacy setting governs manifests, and server paths never enter one
 - `backend/app/routers/job_api.py` - **the API is a first-class client surface** (guide:
@@ -136,8 +221,8 @@
   through the routes' own builders and the one `submit` path, so an API job is identical to a
   form job. `GET /api/jobs/kinds` publishes inputs + a JSON Schema derived from the same
   controls. Its router is included **before** `jobs.router` (`/jobs/kinds` vs
-  `/jobs/{job_id}`). `GENERATOR_INPUTS` must agree with `variant_sets/operations.py` and every
-  kind must appear in `docs/api.md` - both are tests. `scripts/api_example.py` is run by the
+  `/jobs/{job_id}`). Inputs come from the kind's executor row, and every kind must appear
+  in `docs/api.md` - a test. `scripts/api_example.py` is run by the
   suite through the real queue, so a breaking API change fails it. Remote kinds are gated
   on the live worker via `remote_gpu_client.remote_gpu_status()` (re-checks `/health` when
   its answer is older than 15 s): unavailable in `/kinds`, 503 on submit, a preview
@@ -150,6 +235,17 @@
   and agents require), with `/docs` and `/redoc` over it. FastAPI's own routes are disabled
   (`openapi_url=None`); the router is included **before** the SPA catch-all. Never serve
   library data or anything from `output/` here - it answers without the token
+- `backend/app/agent/` - the agent surface (guide: `docs/agents.md`). `core.py` is the
+  one adapter: arguments are checked by the routes' own pydantic models and passed to the
+  services the routes call (`sessions`, `reruns`, `gallery`, `evaluations`, `corrections`,
+  `recipes`, `variant_sets/requests`, ...), never to router functions - when only a route
+  holds the logic, extract a service first. `mcp_server.py` registers **16 tools** and one
+  resource (`brush://assets/{id}`); a test holds the `tools/list` payload under a ceiling
+  and the `docs/agents.md` table to the registered names, so a new tool is a deliberate
+  cost - prefer an `action` on an existing one when the arguments are shared. Every refusal,
+  including the SDK's own argument errors, is the API's problem object as structured
+  content. No tool rents hardware, changes routing, secrets or exposure, or returns an
+  embedding or an absolute path. The OpenAI image routes reuse `core` for image inputs
 - `backend/app/recipes.py` + `routers/recipes.py` - a saved generation recipe
   (table `recipe`, migration `0010_recipes`, `defaulted_json` in `0011`): frozen
   kind settings plus the exposed fields as one JSON Schema. Values left at the
@@ -159,15 +255,85 @@
   setting values against the live kind — the published schema stays a
   save-time snapshot — and calls `create_job`. Not a Variant Set recipe
   (`variantrecipe`)
+- `backend/app/studio/` - revisioned **presets** and the resolver. A preset is a creative
+  setup that points at resources: a generator `Operation`, a model by resource id, settings,
+  styles and reference roles, resolved per request into a stored execution plan. The
+  resolver's `MANAGED` values (prompt, negative prompt, seed, LoRAs, `model_variant`,
+  `engine`, `finish_steps`) come from the request and are refused as preset settings.
+  **A recipe is a different thing and the two do not merge as they stand**: a recipe
+  freezes a whole job of any kind, tools included, with stored input assets, a seed and a
+  model named by slot, and runs only the fields it exposed. Folding recipes into presets
+  would need tool operations with no model, install-local asset ids and a seed inside a
+  hashed preset definition (examined 2026-12-12 and declined)
 - `backend/app/controls.py` - registry controls as a validation contract and JSON Schema,
   shared by the job API and Variant Set recipes. A new control `type` must be handled here
   and rendered by `DynamicControls` (`tests/test_registry.py` `VALID_TYPES`)
-- `backend/app/routers/tools.py` `TOOLS` - one catalogue for tools (asset kind, controls,
-  params builder, handler) read by the per-tool routes and the job API. A new tool = a
-  `TOOLS` entry + `JobKind` + `_LOCAL_KINDS`/`errors._LOCAL_GPU_KINDS` if local +
-  `metadata._COMPOSITE_KINDS` if it keeps source pixels + frontend `LOCAL_TOOL_KINDS`.
+- `backend/app/routers/tools.py` `TOOLS` - one catalogue of tool forms (title, controls,
+  params builder, availability) read by the per-tool routes and the job API. A new tool = a
+  `TOOLS` entry + `JobKind` + an executor row (`category="tool"`, its input asset kind,
+  output, backend, handler, `composite` if it keeps source pixels) + frontend
+  `LOCAL_TOOL_KINDS` if local.
   `matte` (BiRefNet-lite) writes `matte:cutout` or a `mask` asset
+- `backend/app/asset_paging.py` - the gallery sort orders and their keyset cursor.
+  Every order ends in `id DESC`; a cursor is the opaque (sort, raw stored sort value,
+  id) of the last row, so it survives inserts and trashing where OFFSET repeats or
+  skips. The value is compared as SQLite stores it, never re-serialised from Python.
+  The page query spells "not trashed" as `+asset.deleted_at IS NULL` so the planner
+  walks the sort column's index instead of sorting the library per page.
+  `db.page_assets` is the query; `total` is counted only on a first page
+- `frontend/src/lib/assetFeed.ts` + `components/AssetBrowser.tsx` - **the one asset
+  grid**. `useAssetFeed(query)` pages by cursor, drops responses for a stale query or
+  cursor, and on `assetRevision` rereads the head into `pending` (shown at once when
+  the reader is at the top, else offered as "Show N new") instead of resetting; loaded
+  assets the reread returned are replaced in place (how a tile learns its checks landed).
+  `AssetBrowser` windows square tiles (only rows near the viewport are mounted), loads
+  the next page near the end, keeps one roving tab stop, and has none/single/multiple
+  selection. The Gallery, Trash, Tools and every `GalleryPicker` use it; pickers search
+  the whole library server-side (`masks` maps to `generator`/`exclude_generator`).
+  The store's 300-newest `assets` snapshot is only for the dashboard, the queue,
+  session results and id lookups - never a picker
+- `frontend/src/lib/evaluations.ts` + `components/AssetChecks.tsx` + `AssetCorrections.tsx` -
+  checks and fixes in the Library. **Every sentence about a check comes from
+  `lib/evaluations.ts`**; components never word raw statuses, a pass is never worded as a
+  judgement of the image, and Measured, Estimated and Not assessed stay separate groups
+  (Not assessed always shown when open). Tiles mark findings only from the list's
+  `evaluation.findings` (never a request per tile): nothing when clean, one mark for
+  measured findings, a separate one for estimates. `useAssetChecks` rereads on
+  `assetRevision` only while a just-saved image waits for its pass. A fix's progress is a
+  `useJob` child, so the viewer never re-renders on job progress; estimates never get a
+  fix button, and a 409 `correction_limit` is shown verbatim
 - `frontend/src/lib/generators.ts` - GEN_TO_SPEC / laneOf / HIDE_KEYS shared maps; `lib/jobEvents.ts` - pure WS reducer (previews kept OUT of the jobs map)
+- **The shell.** `components/shell/navigation.ts` `NAVIGATION` is the one list of
+  destinations (Create, Library, Characters, Collections, Models and hardware, Settings);
+  the desktop rail and the mobile bar both render it, and each section's tabs live beside
+  it. URLs are built only through `routes/paths.ts` `paths`. A moved page adds a
+  `LEGACY_REDIRECTS` row (query, hash and navigation state ride through; a classic form's
+  prefill is state) and `App.test.tsx` lists every old URL by hand. Pages load through
+  `routes/lazyPage`
+- `frontend/src/pages/Characters.tsx` + `components/characters/` + `lib/characters.ts` -
+  characters, outfits, styles and scenes over the reference-set API (profile kinds), with
+  detail views in the query (`?id=7&outfit=11`). Saves are the API's compare-and-set on
+  `revision`; a 409 never overwrites. Reference health is worded from the identity report
+  with numbers behind a disclosure. `lib/characterHandoff.ts` is the one shape passed to
+  Create in router state. Generic sets keep the older page at `/characters/sets`
+- `frontend/src/pages/Create.tsx` + `components/create/` - the conversation workspace at
+  `/` (the Studio moved to `/create/studio`; a Studio hand-over sent to `/` is passed on by
+  `App.tsx` `CreateHome`). `lib/intent.ts` `assembleTurn` is **the one place** a turn's
+  `{text, intent, state}` is built from composer state and the inherited state: only real
+  changes are sent, clears as `null`, a replaced role leaves `keep`, and a variations turn's
+  model text is `intent.prompt` (its `text` is never sent to the model). A planner fills the
+  same `Composer`. Turns are created with `compile: true`; the dry run is debounced and
+  aborted when stale, and `refusalSlot(field)` puts a refusal beside its control. The
+  thread mounts the newest `THREAD_PAGE` turns, each reading its whole turn once through
+  `useTurnView` (statuses as one string, so progress never re-renders a turn; tiles are
+  reserved at the final shape so arrivals do not move the page). URLs: `?session=&turn=`
+- **Subscribe narrowly.** A component that draws one job or one preview uses
+  `store/selectors.ts` (`useJob`, `usePreview`, `useActiveJobIds`, `useJobsById`), never
+  the whole `jobs` or `previews` map: both are replaced on every event and preview frame.
+  `store/selectors.test.tsx` counts row renders while another job progresses
+- Theme tokens are in `index.css` `@theme`: `fg`/`fg-muted`/`fg-subtle`/`fg-faint`,
+  `on-accent`, `text-2xs`/`text-3xs`, `rounded-control`/`panel`/`sheet`, `rail`/`bar`/`tabs`
+  spacing. New code uses them instead of arbitrary sizes and `white/NN` colours
 
 ## Licence boundary
 

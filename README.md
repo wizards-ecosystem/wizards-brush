@@ -113,7 +113,7 @@ make models      # the enabled starter model + curated adapters
 make start
 ```
 
-Open <http://127.0.0.1:8000>, then visit **Diagnosis** before the first large
+Open <http://127.0.0.1:8000>, then visit **Models and hardware -> Diagnosis** before the first large
 render. A first load can take several minutes even after the model is cached.
 
 > [!TIP]

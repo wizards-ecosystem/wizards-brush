@@ -8,9 +8,9 @@ from backend.app import db
 from backend.app.models import JobStatus
 
 
-def _finished(kind="image_local", status=JobStatus.done.value):
+def _finished(kind="image_local", status=JobStatus.done):
     j = db.create_job(kind, {"prompt": "p"})
-    db.update_job(j.id, status=status)
+    db.set_job_status(j.id, status)
     return j.id
 
 
@@ -30,7 +30,7 @@ def test_old_jobs_beyond_the_window_go(client):
 def test_queued_and_running_jobs_are_never_pruned(client):
     q = db.create_job("image_local", {"prompt": "q"})
     r = db.create_job("image_local", {"prompt": "r"})
-    db.update_job(r.id, status=JobStatus.running.value)
+    db.set_job_status(r.id, JobStatus.running)
     for _ in range(5):
         _finished()
     db.prune_job_history(keep=1)

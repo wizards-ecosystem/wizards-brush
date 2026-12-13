@@ -34,7 +34,8 @@ by reading the code at that commit:
 `control_local`, `t2v`, `i2v`, `long_video`, `extend_video`, `upscale`,
 `face_restore`, `interpolate`, `detail`, `matte`, `region_mask`. The local lane
 runs the first five image kinds, `control_local` and the local tools
-(`queue._LOCAL_KINDS`); everything else is the remote lane.
+(executors with `backend="local"` in `app/operations.py`); everything else is the
+remote lane.
 
 **Stored setups.** Three things are called a recipe or a preset, and they are
 not interchangeable:
@@ -147,7 +148,7 @@ never folded into one flag.
 ## Operations, targets and kinds
 
 A plan maps a logical operation and a resolved target onto one persisted kind
-(`contracts.KIND_FOR`):
+(`operations.executor_for(operation, backend)`, over the rows in `app/operations.py`):
 
 | Operation | Local | Remote |
 | --- | --- | --- |

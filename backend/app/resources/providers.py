@@ -344,7 +344,7 @@ def _hf_access(info: dict[str, Any]) -> str:
 
 
 def inspect_hf(source: Source) -> dict[str, Any]:
-    from ..modelprobe import family_of_model
+    from ..engine.identify import family_key
 
     revision = source.revision or "main"
     info = get_json(f"https://{HF_HOST}/api/models/{source.repo}/revision/{revision}?blobs=true")
@@ -389,7 +389,7 @@ def inspect_hf(source: Source) -> dict[str, Any]:
         provider="hf", provider_ref=source.repo, revision=commit,
         url=f"https://{HF_HOST}/{source.repo}", name=source.repo,
         license=_license_hf(info), access=_hf_access(info),
-        family=family_of_model(source.repo), candidates=candidates,
+        family=family_key(source.repo), candidates=candidates,
         notes=([] if source.revision else ["No revision was named; this is the current commit "
                                            "of the default branch, pinned exactly."]),
     )

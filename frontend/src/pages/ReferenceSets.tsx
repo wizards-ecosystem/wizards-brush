@@ -6,6 +6,7 @@ import { GalleryPicker } from "../components/GalleryPicker";
 import { Icon } from "../components/icons";
 import { Button, EmptyState, PageHeader, Spinner } from "../components/ui";
 import { useStore } from "../store/useStore";
+import { paths } from "../routes/paths";
 
 const ROLE_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 
@@ -294,16 +295,13 @@ function Editor({
       {picking && (
         <GalleryPicker
           title={picking.mask !== undefined ? "Choose a mask" : "Choose a reference image"}
-          filter={(a) =>
-            a.kind === "image" &&
-            (picking.mask !== undefined ? a.generator === "mask" : a.generator !== "mask")
-          }
+          masks={picking.mask !== undefined}
           onClose={() => setPicking(null)}
-          onPick={(asset) => {
+          onPick={async (asset) => {
             const role = definition.roles[picking.role];
             if (picking.mask !== undefined) {
               const target = role.entries[picking.mask];
-              const source = useStore.getState().assets.find((a) => a.id === target.asset_id);
+              const source = await api.asset(target.asset_id).catch(() => null);
               if (source && (source.width !== asset.width || source.height !== asset.height)) {
                 toast("A mask must be the same size as its image", "error");
                 return;
@@ -380,7 +378,7 @@ export function ReferenceSets() {
         title="Reference sets"
         description="Ordered references by role for presets that take them. A set is reference material: it is not training, and no model is promised to keep an identity."
         actions={
-          <Button icon="plus" onClick={() => navigate("/references/new")}>
+          <Button icon="plus" onClick={() => navigate(paths.referenceSet("new"))}>
             New set
           </Button>
         }
@@ -407,7 +405,7 @@ export function ReferenceSets() {
               {sets.map((set) => (
                 <Link
                   key={set.id}
-                  to={`/references/${set.id}`}
+                  to={paths.referenceSet(set.id)}
                   className={`flex items-center gap-2 px-3 py-2 text-sm ${String(set.id) === id ? "bg-accent/12" : "hover:bg-panel2"}`}
                 >
                   {set.representatives[0] ? <Thumb id={set.representatives[0]} className="size-8" /> : null}
@@ -448,7 +446,7 @@ export function ReferenceSets() {
                 onSaved={(read) => {
                   setOpen(read);
                   void load();
-                  navigate(`/references/${read.id}`);
+                  navigate(paths.referenceSet(read.id));
                 }}
               />
             </>

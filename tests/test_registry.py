@@ -38,8 +38,12 @@ def test_completed_cpu_probe_disables_only_local_generators(monkeypatch):
 
 def test_unknown_hardware_does_not_preemptively_disable_local_generators(monkeypatch):
     from backend.app.backends import local
+    from backend.app.config import settings
 
     monkeypatch.setattr(local, "_DEVICE", None)
+    # Local editing also needs a reference-editing model configured; this test is
+    # about hardware, so give it one.
+    monkeypatch.setattr(settings, "local_image_model_klein", "black-forest-labs/FLUX.2-klein-4B")
     assert all("unavailable_reason" not in entry for entry in registry())
 
 
@@ -204,9 +208,12 @@ def test_local_guidance_declares_a_variant_dependent_default():
         g = next(c for c in spec["controls"] if c["name"] == "guidance")
         assert g["defaults_by"]["field"] == "model_variant"
         assert g["defaults_by"]["map"] == expected
-        # Every offered model must be selectable, and every CFG in range.
+        # A form offers the models whose family has its operation (FLUX.2 klein
+        # has no image-to-image), each with its own CFG in range.
         picker = next(c for c in spec["controls"] if c["name"] == "model_variant")
-        assert set(picker["options"]) == set(expected)
+        assert picker["options"] and set(picker["options"]) <= set(expected)
+        if spec_id == "image_local":
+            assert set(picker["options"]) == set(expected)
         for name, cfg in expected.items():
             assert g["min"] <= cfg <= g["max"], f"{name} CFG {cfg} outside the slider"
 
@@ -331,18 +338,6 @@ def test_the_negative_field_admits_when_it_does_nothing():
     neg = next(c for c in spec["controls"] if c["name"] == "negative_prompt")
     assert neg.get("hint_key") == "negative_prompt"
     assert "ignores it" in TUNING_HINTS["negative_prompt"]
-
-
-def test_every_generator_kind_has_a_registered_handler():
-    """register_handler() is what makes rerun work. A new generator that skips it
-    looks fine until someone hits Retry and the job dies with 'unknown kind'."""
-    import backend.app.routers.grid
-    import backend.app.routers.images
-    import backend.app.routers.videos  # noqa: F401
-    from backend.app.routers.common import _HANDLERS
-
-    for e in _entries():
-        assert e["kind"] in _HANDLERS, f"{e['kind']} has no registered handler — rerun would fail"
 
 
 def test_controlnet_entry_appears_only_when_enabled(monkeypatch):

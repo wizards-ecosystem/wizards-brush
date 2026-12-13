@@ -26,7 +26,8 @@ import secrets
 from collections import OrderedDict
 from typing import Any
 
-from .. import db, log
+from .. import db, log, operations
+from ..models import ExecutionPlan
 from ..problems import RequestError
 from . import contracts
 
@@ -35,8 +36,6 @@ logger = log.get("plans")
 REQUEST_DOMAIN = "wizards-brush/resolve-request"
 _RECENT: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _RECENT_LIMIT = 256
-_MODEL_KEYED = frozenset({"image_local", "img2img", "inpaint", "outpaint", "control_local",
-                          "image_colab"})
 
 
 class PlanStale(RuntimeError):
@@ -114,6 +113,9 @@ def job_params(plan: dict[str, Any]) -> dict[str, Any]:
     kind = str(plan["kind"])
     params = json.loads(json.dumps(plan["effective_params"]))
     inputs = plan["inputs"]
+    if "reference_plan" in params:
+        params["image_paths"] = [_path(e["asset_id"]) for e in params["reference_plan"]]
+        return params
     ids = [e["asset_id"] for e in inputs["images"]]
     for entries in inputs["references"].values():
         ids.extend(e["asset_id"] for e in entries)
@@ -141,8 +143,8 @@ def _path(asset_id: int) -> str:
 def _model_key(plan: dict[str, Any]) -> str | None:
     """Affinity by runtime identity: the planned model's repo, never re-derived
     from a variant name that could point somewhere else by dispatch time."""
-    return str(plan["model"]["repo"]) if plan["kind"] in _MODEL_KEYED and plan["model"]["repo"] \
-        else None
+    keyed = operations.executor(str(plan["kind"])).model_keyed
+    return str(plan["model"]["repo"]) if keyed and plan["model"]["repo"] else None
 
 
 def _backend_id(plan: dict[str, Any]) -> str | None:
@@ -158,7 +160,7 @@ def _backend_id(plan: dict[str, Any]) -> str | None:
 
 
 async def submit_plan(body: Any, plan: dict[str, Any], request: Any) -> Any:
-    from ..routers.common import _create_and_enqueue, _submission_response, get_handler, normalize_request_id
+    from ..routers.common import _create_and_enqueue, _submission_response, normalize_request_id
     from ..routers.job_api import JobSubmission
 
     request_id = normalize_request_id(body.request_id)
@@ -195,11 +197,11 @@ async def submit_plan(body: Any, plan: dict[str, Any], request: Any) -> Any:
                  "kind form of this request", code="invalid_request",
             field="settings.combinatorial")
     kind = str(plan["kind"])
-    handler = get_handler(kind)
+    handler = operations.handler(kind)
     if handler is None:  # pragma: no cover — every planned kind registers one at import
         raise RequestError(500, f"no handler for {kind}", code="internal")
     params = job_params(plan)
-    row = db.insert_plan(
+    plan_row = ExecutionPlan(
         request_id=request_id, request_digest=digest,
         creative_hash=plan["hashes"]["creative_request_hash"],
         execution_hash=plan["hashes"]["execution_plan_hash"],
@@ -211,7 +213,7 @@ async def submit_plan(body: Any, plan: dict[str, Any], request: Any) -> Any:
         plan_json=json.dumps(plan), request_json=json.dumps(request.model_dump(mode="json")),
     )
     job, created = await _create_and_enqueue(
-        kind, params, handler, group_id=None, request_id=request_id, plan_id=row.id,
+        kind, params, handler, group_id=None, request_id=request_id, plan=plan_row,
         request_digest=digest, backend_id=_backend_id(plan), model_key=_model_key(plan),
     )
     if not created:
@@ -220,7 +222,7 @@ async def submit_plan(body: Any, plan: dict[str, Any], request: Any) -> Any:
             raise RequestError(409, "this request_id was already used for a different request",
                                code="request_conflict", field="request_id", retryable=False)
         return JobSubmission(job_id=int(job.id or 0), job_ids=[int(job.id or 0)], duplicate=True)
-    logger.info("job %s runs plan %s (%s)", job.id, row.id, plan["hashes"]["creative_request_hash"])
+    logger.info("job %s runs plan %s (%s)", job.id, job.plan_id, plan["hashes"]["creative_request_hash"])
     return JobSubmission(job_id=int(job.id or 0), job_ids=[int(job.id or 0)])
 
 
@@ -284,7 +286,7 @@ def _check_model(plan: dict[str, Any]) -> None:
 
     variant = plan["model"].get("variant")
     kind = plan["kind"]
-    if kind not in _MODEL_KEYED or not variant:
+    if not operations.executor(kind).model_keyed or not variant:
         return
     lane = "local" if plan["target"]["resolved"] == "local" else "colab"
     known = variants.exact(str(variant), lane)
@@ -354,7 +356,7 @@ def replay_problems(plan: dict[str, Any]) -> list[dict[str, Any]]:
 
 async def replay_job(job_id: int, *, request_id: str | None = None) -> Any:
     """Run a planned job again exactly: same plan, same resources, same seed."""
-    from ..routers.common import _create_and_enqueue, get_handler, normalize_request_id
+    from ..routers.common import _create_and_enqueue, normalize_request_id
     from ..routers.job_api import JobSubmission
 
     job = db.get_job(job_id)
@@ -379,11 +381,11 @@ async def replay_job(job_id: int, *, request_id: str | None = None) -> Any:
             suggestions=["Clone the setup with the current resources (run the latest preset).",
                          "Restore the missing resource and replay again."])
     kind = str(plan["kind"])
-    handler = get_handler(kind)
+    handler = operations.handler(kind)
     if handler is None:  # pragma: no cover
         raise RequestError(500, f"no handler for {kind}", code="internal")
     rid = normalize_request_id(request_id) or f"replay-{secrets.token_hex(12)}"
-    copy = db.insert_plan(
+    replay_plan = ExecutionPlan(
         request_id=rid, request_digest=row.request_digest, creative_hash=row.creative_hash,
         execution_hash=row.execution_hash, material_hash=row.material_hash,
         schema_version=row.schema_version, resolver_version=row.resolver_version,
@@ -392,7 +394,7 @@ async def replay_job(job_id: int, *, request_id: str | None = None) -> Any:
         replay_of=row.id,
     )
     replayed, _created = await _create_and_enqueue(
-        kind, job_params(plan), handler, group_id=None, request_id=rid, plan_id=copy.id,
+        kind, job_params(plan), handler, group_id=None, request_id=rid, plan=replay_plan,
         request_digest=row.request_digest, backend_id=_backend_id(plan),
         model_key=_model_key(plan),
     )

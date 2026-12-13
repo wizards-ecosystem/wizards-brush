@@ -5,9 +5,9 @@ import json
 import struct
 from pathlib import Path
 
+from backend.app.engine.families import guess_from_name
 from backend.app.modelprobe import (
     compatible,
-    family_of_model,
     probe_file,
     probe_header,
     read_header,
@@ -177,8 +177,9 @@ def test_chroma_accepts_flux_adapters():
     assert not compatible("chroma", "flux")
 
 
-def test_model_family_is_guessed_from_the_repo_id():
-    assert family_of_model("Tongyi-MAI/Z-Image-Turbo") == "zimage"
-    assert family_of_model("Qwen/Qwen-Image") == "qwen"
-    assert family_of_model("black-forest-labs/FLUX.1-dev") == "flux"
-    assert family_of_model("some/unheard-of-model") == "unknown"
+def test_a_declared_base_model_string_is_matched_by_name():
+    assert guess_from_name("Tongyi-MAI/Z-Image-Turbo") == "zimage"
+    assert guess_from_name("Qwen/Qwen-Image") == "qwen"
+    assert guess_from_name("black-forest-labs/FLUX.1-dev") == "flux"
+    assert guess_from_name("sdxl_base_v1-0") == "sdxl"
+    assert guess_from_name("some/unheard-of-model") == "unknown"

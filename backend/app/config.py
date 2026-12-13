@@ -74,11 +74,10 @@ class Settings(BaseSettings):
     # richer detail). Empty by default so a clean install downloads one image
     # checkpoint instead of a multi-model evaluation suite.
     local_image_model_hq: str = Field(default="", alias="LOCAL_IMAGE_MODEL_HQ")
-    # Current compact challenger: a native Diffusers pipeline that the publisher
-    # validates on 4070-class cards at roughly 13 GB VRAM.  Kept in its own slot
-    # because its distilled 4-step / CFG-1 recipe is not compatible with the
-    # older FLUX.1 compatibility slot below.
-    local_image_model_klein: str = Field(default="", alias="LOCAL_IMAGE_MODEL_KLEIN")
+    # The local reference-edit model (and a four-step text-to-image variant).
+    # Downloaded on first use; empty turns local editing off.
+    local_image_model_klein: str = Field(default="black-forest-labs/FLUX.2-klein-4B",
+                                         alias="LOCAL_IMAGE_MODEL_KLEIN")
     # Optional legacy-family slots. Empty by default: the two official Z-Image
     # checkpoints are the strongest practical choices on the target 16 GB card,
     # and a clean install should not silently download another 60+ GB of older
@@ -176,6 +175,9 @@ class Settings(BaseSettings):
 
     # Gallery enrichment (async worker; see enrichment.py).
     enrich_captions: bool = Field(default=True, alias="ENRICH_CAPTIONS")
+    # Default technical checks on every new generated image, on the enrichment
+    # worker (CPU, never under GPU_LOCK). See evaluations.py.
+    evaluate_outputs: bool = Field(default=True, alias="EVALUATE_OUTPUTS")
 
     # Variant Sets: the most generations one set may expand to, across every
     # stage. Checked before anything is created and never applied by silently

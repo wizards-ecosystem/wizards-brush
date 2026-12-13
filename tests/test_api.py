@@ -361,15 +361,6 @@ def test_non_numeric_params_fall_back(client, no_queue):
     assert p["post_scale"] in (2, 4)
 
 
-def test_tool_kinds_registered_for_rerun(client):
-    # Rerun of a tool job must work in a fresh process — handlers register at
-    # import like images/videos, not lazily on first submit.
-    from backend.app.routers.common import get_handler
-
-    for kind in ("upscale", "face_restore", "detail", "interpolate", "extend_video"):
-        assert get_handler(kind) is not None, kind
-
-
 def test_user_preset_validation(client):
     assert client.post("/api/presets/user", json={"name": "  ", "type": "prompt"}).status_code == 400
     assert client.post("/api/presets/user", json={"name": "x", "type": "bogus"}).status_code == 400
@@ -438,17 +429,6 @@ def test_outpaint_requires_a_source_image(client, no_queue):
     r = client.post("/api/generate/image/outpaint",
                     data={"payload": json.dumps({"prompt": "x"})})
     assert r.status_code >= 400
-
-
-def test_every_local_image_kind_has_a_sizing_profile():
-    """_common_params does a bare _PROFILE[kind] lookup, so a generator added
-    without an entry 500s on its very first request."""
-    from backend.app.generators.registry import registry
-    from backend.app.routers.images import _PROFILE
-
-    for spec in registry():
-        if spec["output"] == "image":
-            assert spec["kind"] in _PROFILE, f"{spec['kind']} has no _PROFILE entry"
 
 
 # --- trash -----------------------------------------------------------------

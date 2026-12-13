@@ -18,6 +18,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from backend.app import db, remote_gpu_client
+from backend.app import operations as op_registry
 from backend.app import queue as qmod
 from backend.app.config import settings
 from backend.app.generators import matting
@@ -99,7 +100,7 @@ def run_child(job_id: int) -> None:
     set react exactly as the queue listener would."""
     job = db.get_job(job_id)
     lane = qmod.JobQueue("test")
-    asyncio.run(lane._execute(job_id, common.get_handler(job.kind), job.kind))
+    asyncio.run(lane._execute(job_id, op_registry.handler(job.kind), job.kind))
     asyncio.run(service.advance_after_job(job_id))
 
 
@@ -380,9 +381,9 @@ def test_a_restart_settles_what_it_interrupted_and_resumes_the_rest(client, enqu
     wood, steel = [i for i in _items(set_id) if i.stage == 0]
 
     # The old process: steel was mid-run; wood finished but nobody processed it.
-    db.update_job(steel.job_id, status=JobStatus.running.value)
+    db.set_job_status(steel.job_id, JobStatus.running)
     job = db.get_job(wood.job_id)
-    asyncio.run(qmod.JobQueue("test")._execute(int(wood.job_id), common.get_handler(job.kind),
+    asyncio.run(qmod.JobQueue("test")._execute(int(wood.job_id), op_registry.handler(job.kind),
                                                job.kind))
     assert store.get_item(wood.id).state == "queued"
 
@@ -637,7 +638,7 @@ def test_two_submitters_racing_for_one_child_never_cancel_its_job(client, enqueu
     set_id = client.post("/api/variant-sets", json={"recipe": _staged(source.id)}).json()["id"]
     wood = _items(set_id)[0]
     job = db.get_job(wood.job_id)
-    asyncio.run(qmod.JobQueue("test")._execute(int(wood.job_id), common.get_handler(job.kind),
+    asyncio.run(qmod.JobQueue("test")._execute(int(wood.job_id), op_registry.handler(job.kind),
                                                job.kind))
     outcome = service.process_job_terminal(int(wood.job_id))
     children = store.get_items(outcome.runnable)

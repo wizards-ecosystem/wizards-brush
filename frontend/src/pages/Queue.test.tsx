@@ -47,6 +47,8 @@ vi.mock("../store/useStore", () => ({
         3: job(3, "running"),
       },
       previews: {},
+      loads: {},
+      assets: [],
       specs: [
         {
           id: "image_local",

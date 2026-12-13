@@ -1,17 +1,21 @@
-"""Face identity: OpenCV SFace embeddings with YuNet detection.
+"""Face identity: OpenCV SFace embeddings of YuNet-detected, landmark-aligned faces.
 
 Apache-2.0 weights from opencv_zoo, fetched on first use at pinned SHA-256.
 InsightFace buffalo_l is not used (research-only weights). CLIP is the wrong
-metric for a face. numpy/onnxruntime are imported inside the functions that
-need them.
+metric for a face. OpenCV and numpy are imported inside the functions that need
+them.
 
-Detection prefers YuNet when OpenCV can construct FaceDetectorYN; otherwise the
-SCHP face class supplies a box so the validator still has a face crop.
+SFace was trained on faces warped onto a fixed five-point template and fed as
+raw 0-255 RGB, so every embedding goes through `FaceRecognizerSF.alignCrop` and
+`FaceRecognizerSF.feature`, which are OpenCV's reference preprocessing. A face
+without detector landmarks cannot be aligned, so it is never scored.
 """
 from __future__ import annotations
 
 import importlib.util
+import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from PIL import Image, ImageOps
@@ -33,105 +37,188 @@ YUNET_FILE = "face_detection_yunet_2023mar.onnx"
 YUNET_ID = "opencv/face_detection_yunet@2023mar"
 
 LICENSE = "Apache-2.0"
-SFACE_SIZE = 112
+# OpenCV's published cosine threshold for SFace on aligned faces (its
+# samples/dnn/face_detect.py). It is a general same-person bound, not one
+# calibrated for any particular character.
+SAME_PERSON_MIN = 0.363
+MATTE = (128, 128, 128)
+# YuNet's anchors stop at faces a few hundred pixels across: a close portrait at
+# full resolution scores under its 0.9 cut-off. A second pass on a copy whose
+# long side is this many pixels finds those, while the full-resolution pass
+# keeps the small faces of a full-body shot.
+DETECT_SIDE = 640
+SAME_FACE_IOU = 0.3
 
-_SESSIONS: dict[str, Any] = {"sface": None, "yunet": None}
+_RECOGNIZER: dict[str, Any] = {"sface": None}
+# OpenCV's dnn::Net is not thread-safe, and the profile scan, the identity
+# validator and the edit handlers' check share one recognizer from different
+# threads. Every network build and forward pass holds this lock.
+_NETWORK = threading.RLock()
 # Tests inject (source, output) -> score without downloading weights.
 _COMPARE: Callable[[Image.Image, Image.Image], float | None] | None = None
+
+
+@dataclass(frozen=True)
+class Face:
+    """One YuNet detection: box (x, y, w, h), five landmarks and confidence.
+
+    Landmarks are YuNet's order: right eye, left eye, nose tip, right and left
+    mouth corners, in image pixels.
+    """
+    box: tuple[float, float, float, float]
+    landmarks: tuple[tuple[float, float], ...]
+    score: float
+
+    @property
+    def size(self) -> float:
+        return min(self.box[2], self.box[3])
+
+    def row(self) -> list[float]:
+        """The 15-value detector row `FaceRecognizerSF.alignCrop` expects."""
+        return [*self.box, *(v for point in self.landmarks for v in point), self.score]
+
+    def scaled(self, factor: float) -> Face:
+        return Face(box=(self.box[0] * factor, self.box[1] * factor,
+                         self.box[2] * factor, self.box[3] * factor),
+                    landmarks=tuple((x * factor, y * factor) for x, y in self.landmarks),
+                    score=self.score)
+
+    def overlap(self, other: Face) -> float:
+        """Intersection over union of the two boxes."""
+        ax, ay, aw, ah = self.box
+        bx, by, bw, bh = other.box
+        w = max(0.0, min(ax + aw, bx + bw) - max(ax, bx))
+        h = max(0.0, min(ay + ah, by + bh) - max(ay, by))
+        union = aw * ah + bw * bh - w * h
+        return w * h / union if union > 0 else 0.0
+
+    @classmethod
+    def from_row(cls, row: Any) -> Face:
+        values = [float(v) for v in row[:15]]
+        points = tuple((values[4 + 2 * i], values[5 + 2 * i]) for i in range(5))
+        return cls(box=(values[0], values[1], values[2], values[3]),
+                   landmarks=points, score=values[14])
 
 
 def unavailable_reason() -> str | None:
     if _COMPARE is not None:
         return None
-    for module in ("onnxruntime", "numpy"):
+    for module, name in (("cv2", "OpenCV"), ("numpy", "numpy")):
         if importlib.util.find_spec(module) is None:
-            return (f"Face identity needs {module}, installed with the optional "
+            return (f"Face identity needs {name}, installed with the optional "
                     "processors by `make setup`.")
     return None
 
 
-def _sface():
-    if _SESSIONS["sface"] is not None:
-        return _SESSIONS["sface"]
-    import onnxruntime as ort
+def as_rgb(img: Image.Image) -> Image.Image:
+    """Upright RGB, with any transparency composited onto a neutral grey.
 
-    from .postprocess import cpu_tool_threads, download_weight
+    A plain `convert("RGB")` would expose whatever colour a cutout stores under
+    its transparent pixels, which the detector then reads as background.
+    """
+    img = ImageOps.exif_transpose(img)
+    if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        flat = Image.new("RGB", rgba.size, MATTE)
+        flat.paste(rgba, mask=rgba.getchannel("A"))
+        return flat
+    return img.convert("RGB")
 
-    path = download_weight(SFACE_URL, SFACE_FILE, SFACE_SHA256)
-    opts = ort.SessionOptions()
-    opts.intra_op_num_threads = cpu_tool_threads()
-    sess = ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
-    _SESSIONS["sface"] = sess
-    return sess
 
-
-def _yunet_path():
+def _weight(url: str, name: str, sha256: str) -> str:
     from .postprocess import download_weight
 
-    return str(download_weight(YUNET_URL, YUNET_FILE, YUNET_SHA256))
+    return str(download_weight(url, name, sha256))
 
 
-def _face_box(img: Image.Image) -> tuple[int, int, int, int] | None:
-    """(left, top, right, bottom) of the strongest face, or None."""
-    rgb = ImageOps.exif_transpose(img).convert("RGB")
-    try:
-        import cv2
-        import numpy as np
+def _recognizer():
+    with _NETWORK:
+        if _RECOGNIZER["sface"] is None:
+            import cv2
 
-        path = _yunet_path()
-        detector = cv2.FaceDetectorYN.create(path, "", (rgb.width, rgb.height))
-        detector.setInputSize((rgb.width, rgb.height))
-        _retval, faces = detector.detect(np.asarray(rgb)[:, :, ::-1])
-        if faces is not None and len(faces):
-            x, y, w, h = [float(v) for v in faces[0][:4]]
-            left, top = max(0, int(x)), max(0, int(y))
-            return (left, top,
-                    min(rgb.width, left + max(1, int(w))),
-                    min(rgb.height, top + max(1, int(h))))
-    except Exception:
-        logger.debug("YuNet unavailable; falling back to SCHP face box", exc_info=True)
-    try:
-        from . import parsing
-
-        labels = parsing.predict_atr(rgb)
-        face = labels.point(lambda value: 255 if value == parsing.ATR_INDEX["face"] else 0)
-        return face.getbbox()
-    except Exception:  # noqa: BLE001
-        return None
+            _RECOGNIZER["sface"] = cv2.FaceRecognizerSF.create(
+                _weight(SFACE_URL, SFACE_FILE, SFACE_SHA256), "")
+        return _RECOGNIZER["sface"]
 
 
-def _embed(img: Image.Image, box: tuple[int, int, int, int]):
+def _bgr(rgb: Image.Image):
     import numpy as np
 
-    crop = ImageOps.exif_transpose(img).convert("RGB").crop(box)
-    if min(crop.size) < 8:
+    return np.ascontiguousarray(np.asarray(rgb)[:, :, ::-1])
+
+
+def merge(full: list[Face], reduced: list[Face]) -> list[Face]:
+    """One detection per face, strongest first.
+
+    A face both passes found keeps its full-resolution detection, whose
+    landmarks are the more precise; the reduced pass only adds faces the full
+    pass missed.
+    """
+    kept = list(full)
+    for face in sorted(reduced, key=lambda f: -f.score):
+        if all(face.overlap(other) <= SAME_FACE_IOU for other in kept):
+            kept.append(face)
+    return sorted(kept, key=lambda f: -f.score)
+
+
+def _detect_at(rgb: Image.Image, weights: str) -> list[Face]:
+    import cv2
+
+    bgr = _bgr(rgb)
+    with _NETWORK:
+        detector = cv2.FaceDetectorYN.create(weights, "", (rgb.width, rgb.height))
+        detector.setInputSize((rgb.width, rgb.height))
+        _retval, rows = detector.detect(bgr)
+    return [] if rows is None else [Face.from_row(row) for row in rows]
+
+
+def detect(img: Image.Image) -> list[Face]:
+    """Every face YuNet finds at full and reduced resolution, strongest first,
+    in the coordinates of `img`."""
+    rgb = as_rgb(img)
+    with _NETWORK:
+        weights = _weight(YUNET_URL, YUNET_FILE, YUNET_SHA256)
+    full = _detect_at(rgb, weights)
+    long_side = max(rgb.size)
+    if long_side <= DETECT_SIDE:
+        return sorted(full, key=lambda f: -f.score)
+    factor = DETECT_SIDE / long_side
+    small = rgb.resize((max(1, round(rgb.width * factor)), max(1, round(rgb.height * factor))),
+                       Image.Resampling.BILINEAR)
+    return merge(full, [face.scaled(1 / factor) for face in _detect_at(small, weights)])
+
+
+def embed(img: Image.Image, face: Face):
+    """The L2-normalised SFace embedding of `face`, aligned on its landmarks."""
+    import numpy as np
+
+    bgr = _bgr(as_rgb(img))
+    row = np.asarray(face.row(), dtype=np.float32)
+    with _NETWORK:
+        recognizer = _recognizer()
+        aligned = recognizer.alignCrop(bgr, row)
+        feature = np.asarray(recognizer.feature(aligned), dtype=np.float32).reshape(-1)
+    norm = float(np.linalg.norm(feature))
+    if not np.isfinite(norm) or norm <= 0:
         return None
-    face = crop.resize((SFACE_SIZE, SFACE_SIZE), Image.Resampling.BILINEAR)
-    arr = np.asarray(face, dtype=np.float32)
-    arr = (arr - 127.5) / 128.0
-    batch = np.transpose(arr, (2, 0, 1))[None]
-    sess = _sface()
-    name = sess.get_inputs()[0].name
-    feat = np.asarray(sess.run(None, {name: batch})[0], dtype=np.float32).reshape(-1)
-    norm = float(np.linalg.norm(feat))
-    if norm <= 0:
-        return None
-    return feat / norm
+    return feature / norm
 
 
 def compare(source: Image.Image, output: Image.Image) -> float | None:
-    """Cosine similarity in [0, 1] between the primary faces, or None if missing."""
+    """Cosine similarity in [0, 1] between the strongest faces, or None if either is missing."""
     if _COMPARE is not None:
         return _COMPARE(source, output)
     if reason := unavailable_reason():
         raise RuntimeError(reason)
-    src_box = _face_box(source)
-    out_box = _face_box(output)
-    if src_box is None or out_box is None:
-        return None
-    a, b = _embed(source, src_box), _embed(output, out_box)
-    if a is None or b is None:
-        return None
+    embeddings = []
+    for img in (source, output):
+        faces = detect(img)
+        if not faces or faces[0].size < 8:
+            return None
+        vector = embed(img, faces[0])
+        if vector is None:
+            return None
+        embeddings.append(vector)
     import numpy as np
 
-    return float(np.clip(np.dot(a, b), 0.0, 1.0))
+    return float(np.clip(np.dot(embeddings[0], embeddings[1]), 0.0, 1.0))

@@ -42,7 +42,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.datastructures import UploadFile
 
-from .. import client_tag, log
+from .. import client_tag, log, operations
 from ..config import settings
 from ..generators.variants import Variant, available
 from ..problems import RequestError, as_request_error, close_suggestions
@@ -623,11 +623,16 @@ def _job_params(parsed: _Parsed, variant: Variant, kind: str) -> tuple[dict[str,
 
 
 def _kind(variant: Variant, *, mask: bool, edit: bool) -> str:
+    backend = "local" if variant.lane == "local" else "remote"
     if not edit:
-        return "image_local" if variant.lane == "local" else "image_colab"
-    if variant.lane == "local":
-        return "inpaint" if mask else "img2img"
-    return "inpaint_remote" if mask else "image_edit"
+        operation = "text_to_image"
+    elif mask:
+        operation = "inpaint"
+    else:
+        operation = "image_to_image" if backend == "local" else "edit"
+    executor = operations.executor_for(operation, backend)
+    assert executor is not None
+    return executor.kind
 
 
 class _TimedOut(Exception):

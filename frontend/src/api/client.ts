@@ -1,10 +1,13 @@
 import type {
   AppSettings,
   Asset,
+  AssetCorrections,
+  AssetEvaluations,
   AssetPage,
   AssetQuery,
   BackendReport,
   CollectionInfo,
+  CorrectionStarted,
   GeneratorSpec,
   GridConfig,
   GridResult,
@@ -38,10 +41,19 @@ import type {
   CanvasFlatten,
   CanvasRead,
   CanvasSummary,
+  IdentityReport,
+  IdentityScoreResult,
   ReferenceSetDefinition,
+  ReferenceSetKind,
   ReferenceSetRead,
   ReferenceSetSummary,
   RemotePrepare,
+  SessionList,
+  SessionRead,
+  TurnCreate,
+  TurnDryRun,
+  TurnRequest,
+  TurnView,
   ResourceView,
   SpritePreview,
   SpriteProfile,
@@ -249,10 +261,17 @@ export const api = {
   assets: (query: AssetQuery = {}) =>
     get(`/api/assets?${buildQuery(query as Record<string, unknown>)}`).then((r) => j<AssetPage>(r)),
   asset: (id: number) => get(`/api/assets/${id}`).then((r) => j<Asset>(r)),
+  evaluations: (id: number) => get(`/api/assets/${id}/evaluations`).then((r) => j<AssetEvaluations>(r)),
+  runEvaluations: (id: number) =>
+    postJson(`/api/assets/${id}/evaluations`, {}).then((r) => j<AssetEvaluations>(r)),
+  corrections: (id: number) => get(`/api/assets/${id}/corrections`).then((r) => j<AssetCorrections>(r)),
+  /** Runs one proposed fix. A finding past its attempts is a 409 `correction_limit`. */
+  startCorrection: (id: number, finding: string) =>
+    postJson(`/api/assets/${id}/corrections`, { finding }).then((r) => j<CorrectionStarted>(r)),
   deleteAsset: (id: number) => del(`/api/assets/${id}`).then((r) => j<OkResponse>(r)),
   // Deletes are soft: these move rows to the trash, purge is what unlinks files.
-  trash: (limit = 120, offset = 0) =>
-    get(`/api/assets/trash?limit=${limit}&offset=${offset}`).then((r) => j<AssetPage>(r)),
+  trash: (query: { limit?: number; cursor?: string } = {}) =>
+    get(`/api/assets/trash?${buildQuery(query)}`).then((r) => j<AssetPage>(r)),
   restoreAssets: (ids: number[]) =>
     postJson("/api/assets/restore", { ids }).then((r) => j<OkResponse & { restored: number }>(r)),
   purgeTrash: (ids: number[] = []) =>
@@ -427,16 +446,22 @@ export const api = {
     postJson(`/api/jobs/${jobId}/replay`, { mode }).then((r) => j<{ job_id: number; job_ids: number[] }>(r)),
   resources: (kind?: "model" | "adapter") =>
     get(`/api/resources${kind ? `?kind=${kind}` : ""}`).then((r) => j<ResourceView[]>(r)),
-  referenceSets: (includeArchived = false) =>
-    get(`/api/reference-sets${includeArchived ? "?include_archived=true" : ""}`).then((r) =>
-      j<ReferenceSetSummary[]>(r),
-    ),
+  referenceSets: (includeArchived = false, kind?: ReferenceSetKind) => {
+    const query = new URLSearchParams();
+    if (includeArchived) query.set("include_archived", "true");
+    if (kind) query.set("kind", kind);
+    const search = query.toString();
+    return get(`/api/reference-sets${search ? `?${search}` : ""}`).then((r) => j<ReferenceSetSummary[]>(r));
+  },
   referenceSet: (id: number, revision?: number) =>
     get(`/api/reference-sets/${id}${revision ? `?revision=${revision}` : ""}`).then((r) =>
       j<ReferenceSetRead>(r),
     ),
-  createReferenceSet: (name: string, definition: ReferenceSetDefinition) =>
-    postJson("/api/reference-sets", { name, definition }).then((r) => j<ReferenceSetRead>(r)),
+  createReferenceSet: (
+    name: string,
+    definition: ReferenceSetDefinition,
+    kind: ReferenceSetKind = "generic",
+  ) => postJson("/api/reference-sets", { name, kind, definition }).then((r) => j<ReferenceSetRead>(r)),
   /** Save the next revision; a stale base is an ApiError with code revision_conflict. */
   updateReferenceSet: (id: number, definition: ReferenceSetDefinition, baseRevision: number, name?: string) =>
     safeFetch(`/api/reference-sets/${id}`, {
@@ -448,6 +473,17 @@ export const api = {
     postJson(`/api/reference-sets/${id}/${archived ? "archive" : "unarchive"}`, {}).then((r) =>
       j<ReferenceSetRead>(r),
     ),
+  /** How a character's identity references agree. The first read of an image can take seconds. */
+  referenceSetIdentity: (id: number, revision?: number, signal?: AbortSignal) =>
+    safeFetch(`/api/reference-sets/${id}/identity${revision ? `?revision=${revision}` : ""}`, {
+      headers: authHeaders(),
+      signal,
+    }).then((r) => j<IdentityReport>(r)),
+  scoreReferenceSetIdentity: (id: number, assetIds: number[], revision?: number) =>
+    postJson(`/api/reference-sets/${id}/identity/score`, {
+      asset_ids: assetIds,
+      ...(revision ? { revision } : {}),
+    }).then((r) => j<IdentityScoreResult>(r)),
   canvases: (includeArchived = false) =>
     get(`/api/canvas${includeArchived ? "?include_archived=true" : ""}`).then((r) => j<CanvasSummary[]>(r)),
   canvas: (id: number, revision?: number) =>
@@ -508,6 +544,37 @@ export const api = {
   cancelPrepare: (resourceId: string) =>
     del(`/api/resources/${encodeURIComponent(resourceId)}/prepare`).then((r) => j<OkResponse>(r)),
   targets: () => get("/api/targets").then((r) => j<TargetsView>(r)),
+  sessions: (includeArchived = false, limit = 50) =>
+    get(`/api/sessions?${buildQuery({ limit, include_archived: includeArchived || undefined })}`).then((r) =>
+      j<SessionList>(r),
+    ),
+  session: (id: number) => get(`/api/sessions/${id}`).then((r) => j<SessionRead>(r)),
+  createSession: (title = "") => postJson("/api/sessions", { title }).then((r) => j<SessionRead>(r)),
+  updateSession: (id: number, changes: { title?: string; archived?: boolean; head_turn_id?: number }) =>
+    safeFetch(`/api/sessions/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify(changes),
+    }).then((r) => j<SessionRead>(r)),
+  turn: (sessionId: number, turnId: number) =>
+    get(`/api/sessions/${sessionId}/turns/${turnId}`).then((r) => j<TurnView>(r)),
+  /** Record a turn and let the server compile its intent into jobs. */
+  createTurn: (sessionId: number, body: TurnCreate) =>
+    postJson(`/api/sessions/${sessionId}/turns`, { ...body, compile: true }).then((r) => j<TurnView>(r)),
+  /** What a turn would run, stored nowhere. Pass a signal so a newer draft can cancel it. */
+  dryRunTurn: (sessionId: number, body: TurnRequest & { parent_id: number | null }, signal?: AbortSignal) =>
+    safeFetch(`/api/sessions/${sessionId}/turns`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify({ ...body, compile: true, dry_run: true }),
+      signal,
+    }).then((r) => j<TurnDryRun>(r)),
+  setTurnSelection: (sessionId: number, turnId: number, assetIds: number[]) =>
+    safeFetch(`/api/sessions/${sessionId}/turns/${turnId}/selection`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify({ asset_ids: assetIds }),
+    }).then((r) => j<TurnView>(r)),
   setRoutingPolicy: (changes: Partial<RoutingPolicy>) =>
     safeFetch("/api/targets/policy", {
       method: "PUT",

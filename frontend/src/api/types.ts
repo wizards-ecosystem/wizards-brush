@@ -276,6 +276,126 @@ export interface Asset {
   is_missing?: boolean;
   /** Who submitted the job that produced this file. Empty for imports. */
   client?: string;
+  /** Over the latest result of each check; null before any check ran. */
+  evaluation?: EvaluationSummary | null;
+}
+
+export type EvaluationStatus = "pass" | "warn" | "fail" | "unavailable";
+/** `objective` is a measurement; `estimate` is a learned similarity. */
+export type EvaluationTier = "objective" | "estimate";
+export type Region = [number, number, number, number];
+
+/** One flagged issue of one check, as the list response names it. */
+export interface EvaluationFlag {
+  check: string;
+  issue: string;
+  tier: EvaluationTier;
+  status: "warn" | "fail";
+  count: number;
+}
+
+export interface EvaluationSummary {
+  counts: Partial<Record<EvaluationStatus, number>>;
+  worst: EvaluationStatus;
+  /** Absent when served by a backend older than the findings list. */
+  findings?: EvaluationFlag[];
+}
+
+export interface EvaluationResult {
+  id: number;
+  check: string;
+  tier: EvaluationTier;
+  status: EvaluationStatus;
+  message: string;
+  score: number | null;
+  threshold: number | null;
+  /** [x, y, width, height] in image pixels when the finding is local. */
+  region: Region | null;
+  measured_by: string;
+  job_id: number | null;
+  source: string | null;
+  details: Record<string, any>;
+  created_at: string;
+}
+
+export interface EvaluationCheck {
+  check: string;
+  tier: EvaluationTier;
+  measures: string;
+  status: EvaluationStatus;
+  /** The latest result per method, newest method first. */
+  results: EvaluationResult[];
+}
+
+export interface NotAssessed {
+  aspect: string;
+  reason: string;
+}
+
+export interface AssetEvaluations {
+  asset_id: number;
+  evaluated: boolean;
+  checks: EvaluationCheck[];
+  summary: EvaluationSummary | null;
+  not_assessed: NotAssessed[];
+}
+
+export interface CorrectionFinding {
+  finding: string;
+  check: string;
+  issue: string;
+  tier: EvaluationTier;
+  region: Region | null;
+  message: string;
+}
+
+export interface CorrectionProposal extends CorrectionFinding {
+  tool: string;
+  params: Record<string, unknown>;
+  why: string;
+  scope: string;
+  attempts_used: number;
+  attempts_left: number;
+}
+
+export interface CorrectionRefusal extends CorrectionFinding {
+  reason: string;
+}
+
+export type CorrectionOutcome = "pending" | "confirmed" | "not_confirmed" | "failed";
+
+export interface CorrectionAttempt {
+  id: number;
+  finding: string;
+  check: string;
+  issue: string;
+  region: Region | null;
+  tool: string;
+  job_id: number | null;
+  asset_id: number;
+  root_asset_id: number;
+  output_asset_id: number | null;
+  outcome: CorrectionOutcome;
+  /** Which attempt at its finding this was, counting from 1. */
+  attempt: number | null;
+  created_at: string;
+}
+
+export interface AssetCorrections {
+  asset_id: number;
+  root_asset_id: number;
+  max_attempts: number;
+  evaluated: boolean;
+  proposals: CorrectionProposal[];
+  not_proposed: CorrectionRefusal[];
+  attempts: CorrectionAttempt[];
+  not_assessed: NotAssessed[];
+}
+
+export interface CorrectionStarted {
+  job_id: number;
+  correction: CorrectionAttempt;
+  attempts_left: number;
 }
 
 export interface HumanGrade {
@@ -298,9 +418,12 @@ export interface HumanGradeInput {
 
 export interface AssetPage {
   items: Asset[];
-  total: number;
+  /** Counted only for a page requested without a cursor. */
+  total: number | null;
   limit: number;
   offset: number;
+  /** Pass back as `cursor` for the next page; null on the last one. */
+  next_cursor?: string | null;
   /** Present when the page was ranked by meaning rather than keyword. */
   ranked_by?: "meaning";
 }
@@ -407,6 +530,10 @@ export interface AssetQuery {
   since_days?: number;
   sort?: string;
   collection_id?: number;
+  cursor?: string;
+  exclude_generator?: string;
+  /** Only assets whose latest result of some check is a warning or failure. */
+  has_findings?: boolean;
 }
 
 export interface OkResponse {
@@ -1179,22 +1306,127 @@ export interface ReferenceRoleEntries {
   entries: ReferenceEntry[];
 }
 
+/** Fixed at creation. A profile kind (every kind but generic) takes only ProfileRole roles. */
+export type ReferenceSetKind = "generic" | "character" | "outfit" | "style" | "scene";
+export type ProfileRole = "identity" | "outfit" | "pose" | "scene" | "style";
+
+export interface ReferenceAdapterRef {
+  /** A resource id (local:sha256:..., hf:...), never a file path. */
+  resource: string;
+  family: string;
+  scale?: number;
+  trigger?: string;
+}
+
+export interface ReferenceProfile {
+  /** Sent to the image model verbatim; at most 600 characters. */
+  prompt?: string;
+  adapters?: ReferenceAdapterRef[];
+  /** Character only: the face similarity a match must reach. Absent means the general bound. */
+  identity_min?: number | null;
+  /** Outfit only: the live character set this outfit belongs to. */
+  character?: number | null;
+}
+
 export interface ReferenceSetDefinition {
   description?: string;
   notes?: string;
   roles: ReferenceRoleEntries[];
   representatives?: number[];
+  profile?: ReferenceProfile | null;
+}
+
+export type IdentityStatus = "ok" | "no_face" | "multiple_faces" | "too_small" | "unreadable";
+
+export interface IdentityEntry {
+  asset_id: number;
+  status: IdentityStatus;
+  face_count: number;
+  face_px?: number;
+  confidence?: number;
+  box?: number[];
+  error?: string;
+}
+
+export interface IdentityDistribution {
+  n: number;
+  mean?: number;
+  std?: number;
+  min?: number;
+  p5?: number;
+  p25?: number;
+  median?: number;
+  p75?: number;
+  p95?: number;
+  max?: number;
+}
+
+export interface IdentityThreshold {
+  value: number;
+  source: "profile" | "general";
+}
+
+export interface IdentityReport {
+  id: number;
+  name: string;
+  revision: number;
+  digest: string;
+  embedding_model: string;
+  threshold: IdentityThreshold;
+  entries: IdentityEntry[];
+  usable: number;
+  agreement: {
+    leave_one_out: { asset_id: number; similarity: number }[];
+    leave_one_out_distribution: IdentityDistribution;
+    pairwise_distribution: IdentityDistribution;
+    outlier_rule: string;
+  } | null;
+  outliers: number[];
+  note?: string;
+}
+
+export interface IdentityScore extends IdentityEntry {
+  similarity: number | null;
+  passes: boolean | null;
+  nearest_reference?: number;
+  nearest_similarity?: number;
+  near_copy?: boolean | null;
+}
+
+export interface IdentityScoreResult {
+  id: number;
+  revision: number;
+  threshold: IdentityThreshold;
+  usable: number;
+  scores: IdentityScore[];
+}
+
+/** A character's references read from cached face scans only; "unknown" until a report has been read. */
+export interface ReferenceSetHealth {
+  state: "ok" | "review" | "no_face" | "unknown";
+  usable: number;
+  total: number;
+  outliers: number;
 }
 
 export interface ReferenceSetSummary {
   id: number;
   name: string;
+  kind: ReferenceSetKind;
   head_revision: number;
   archived: boolean;
   description: string;
   roles: { role: string; label: string; count: number }[];
   representatives: number[];
   updated_at: string;
+  /** The first reference in the set's own role; null when the set has none or it is in the trash. */
+  portrait_asset_id: number | null;
+  /** An outfit's character, even when that character is archived. */
+  character: { id: number; name: string; archived: boolean } | null;
+  /** `outfits` is present for characters only. */
+  counts: { references: number; outfits?: number };
+  /** Characters only. */
+  health?: ReferenceSetHealth;
 }
 
 // ---- canvas ----------------------------------------------------------------------------------
@@ -1267,6 +1499,8 @@ export interface CanvasFlatten {
 export interface ReferenceSetRead {
   id: number;
   name: string;
+  kind: ReferenceSetKind;
+  adapters?: { resource: string; status: "ok" | "missing" | "not_adapter" }[];
   revision: number;
   head_revision: number;
   digest: string;
@@ -1398,4 +1632,169 @@ export interface TargetsView {
   remote: TargetReport;
   policy: RoutingPolicy;
   capability_revision: string;
+}
+
+// ---- sessions --------------------------------------------------------------------------------
+/** Every role a session's state may carry. Only `ProfileRole` roles are image references
+ *  a person binds; `lighting`, `composition` and `base` are the planner's. */
+export type SessionRole = ProfileRole | "lighting" | "composition" | "base";
+
+export type SessionOperation =
+  "generate" | "edit" | "variations" | "inpaint" | "outpaint" | "upscale" | "remove_background" | "other";
+
+export interface SetBinding {
+  reference_set: number;
+  /** Omitted (or null, as a stored intent echoes it) for the set's head; a stored state always carries it. */
+  revision?: number | null;
+}
+
+/** A role's references: library asset ids, or a reference set. */
+export type Binding = number[] | SetBinding;
+
+export interface SessionIntent {
+  operation: SessionOperation;
+  /** The asset the turn acts on; a stored intent echoes null. */
+  target?: number | null;
+  /** inpaint only: a mask asset the size of the target; a stored intent echoes null. */
+  mask?: number | null;
+  count: number;
+  keep: ProfileRole[];
+  references: Partial<Record<SessionRole, Binding>>;
+  /** Text for the image model when it differs from the turn's text. A variations turn
+   *  never sends its text to the model: empty reuses the target's prompt. */
+  prompt?: string;
+  notes?: string;
+}
+
+export interface SessionState {
+  references: Partial<Record<SessionRole, Binding>>;
+  settings: Record<string, unknown>;
+}
+
+/** A turn's changes to its parent's state; `null` clears a role or key. */
+export interface SessionStateChange {
+  references: Partial<Record<SessionRole, Binding | null>>;
+  settings: Record<string, unknown>;
+}
+
+export interface CompiledJob {
+  kind: string;
+  params: Record<string, unknown>;
+  inputs: Record<string, unknown>;
+}
+
+export interface ReferencePlanEntry {
+  /** The image number the model sees. */
+  index: number;
+  role: SessionRole;
+  asset_id: number;
+  reference_set?: number;
+  revision?: number;
+}
+
+export interface CompiledUnused {
+  /** The intent or state field that was not used, such as `state.settings.steps`. */
+  field?: string;
+  reason: string;
+  role?: string;
+  asset_id?: number;
+  reference_set?: number;
+  [key: string]: unknown;
+}
+
+/** What the server chose to run for a turn's intent, and why. */
+export interface CompiledTurn {
+  jobs: CompiledJob[];
+  backend: string;
+  backend_reason: string;
+  /** The prompt sent and where it came from: `intent.prompt`, the turn's `text`, the
+   *  `target`'s own prompt, an `ancestor` turn's, or `none` for a kind that takes none. */
+  prompt?: {
+    text: string;
+    source: "intent.prompt" | "intent" | "text" | "target" | "ancestor" | "none" | string;
+  };
+  reference_plan?: ReferencePlanEntry[];
+  model_prompt?: string;
+  decisions: { code: string; message: string }[];
+  unused: CompiledUnused[];
+  /** Images and jobs that will be made once a combinatorial prompt fans out. Absent on
+   *  turns compiled before the server counted them. */
+  images?: number;
+  job_count?: number;
+}
+
+export type TurnStatus = "empty" | "queued" | "running" | "done" | "failed" | "partial" | "canceled";
+
+export interface TurnSummary {
+  id: number;
+  parent_id: number | null;
+  text: string;
+  operation: SessionOperation | null;
+  status: TurnStatus;
+  jobs: number;
+  selected: number[];
+  children: number[];
+  created_at: string;
+}
+
+export interface TurnView {
+  id: number;
+  session_id: number;
+  parent_id: number | null;
+  text: string;
+  intent: SessionIntent;
+  state: SessionState;
+  group_id: string;
+  status: TurnStatus;
+  jobs: Job[];
+  outputs: Asset[];
+  selected: number[];
+  missing: number[];
+  children: number[];
+  client: string;
+  created_at: string;
+  compiled?: CompiledTurn | null;
+  duplicate?: boolean;
+}
+
+export interface SessionHead {
+  id: number;
+  title: string;
+  head_turn_id: number | null;
+  archived: boolean;
+  client: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SessionRead extends SessionHead {
+  turns: TurnSummary[];
+}
+
+export interface SessionListItem extends SessionHead {
+  turn_count: number;
+  cover: Asset | null;
+}
+
+export interface SessionList {
+  sessions: SessionListItem[];
+  next_offset: number | null;
+}
+
+/** The person's part of a turn, as `lib/intent.ts` assembles it. */
+export interface TurnRequest {
+  text: string;
+  intent: SessionIntent;
+  state: SessionStateChange;
+}
+
+export interface TurnCreate extends TurnRequest {
+  parent_id: number | null;
+  request_id: string;
+}
+
+export interface TurnDryRun {
+  dry_run: true;
+  state: SessionState;
+  compiled: CompiledTurn;
 }

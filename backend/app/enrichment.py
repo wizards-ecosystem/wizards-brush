@@ -7,6 +7,10 @@ stays free for generation.
 
 Captions: Florence-2-base (transformers-native) when ENRICH_CAPTIONS is on;
 keyword tags derived from the caption feed the gallery's full-text search.
+
+The same worker runs the default evaluation pass (`evaluations.py`) when
+EVALUATE_OUTPUTS is on: one CPU thread for all post-save work, so an
+evaluation never competes with a caption for cores.
 """
 from __future__ import annotations
 
@@ -22,7 +26,7 @@ from .model_sources import revision_for
 
 logger = log.get("enrich")
 
-_Q: queue.Queue[int] = queue.Queue()
+_Q: queue.Queue[tuple[str, int]] = queue.Queue()
 _STARTED = threading.Event()
 _START_LOCK = threading.Lock()
 
@@ -40,7 +44,15 @@ def enqueue(asset_id: int) -> None:
     if not settings.enrich_captions:
         return
     start()
-    _Q.put(asset_id)
+    _Q.put(("enrich", asset_id))
+
+
+def enqueue_evaluation(asset_id: int) -> None:
+    """Fire-and-forget the default evaluation pass for a saved image."""
+    if not settings.evaluate_outputs:
+        return
+    start()
+    _Q.put(("evaluate", asset_id))
 
 
 def start() -> None:
@@ -60,12 +72,18 @@ def _worker() -> None:
     from .queue import hub
 
     while True:
-        asset_id = _Q.get()
+        task, asset_id = _Q.get()
         try:
-            _enrich_one(asset_id)
+            if task == "evaluate":
+                from . import evaluations
+
+                if evaluations.evaluate_asset(asset_id, source="post_save") is None:
+                    continue
+            else:
+                _enrich_one(asset_id)
             hub.emit({"type": "asset", "id": asset_id})
         except Exception as e:  # noqa: BLE001 — enrichment must never crash the app
-            logger.warning("asset %s enrichment failed: %s", asset_id, e)
+            logger.warning("asset %s %s failed: %s", asset_id, task, e)
         finally:
             _Q.task_done()
 
@@ -174,7 +192,7 @@ def backfill_hashes(limit: int = 200) -> int:
     ids = db.assets_needing_hash(limit)
     for aid in ids:
         start()
-        _Q.put(aid)
+        _Q.put(("enrich", aid))
     return len(ids)
 
 

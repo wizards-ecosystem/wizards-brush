@@ -1,63 +1,111 @@
 import { useEffect } from "react";
-import { Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { Layout } from "./components/Layout";
-import { Dashboard } from "./pages/Dashboard";
-import { GeneratorView } from "./pages/GeneratorView";
-import { Gallery } from "./pages/Gallery";
-import { NotFound } from "./pages/NotFound";
-import { Trash } from "./pages/Trash";
-import { GridView } from "./pages/GridView";
-import { Queue } from "./pages/Queue";
-import { Settings } from "./pages/Settings";
-import { Resources } from "./pages/Resources";
-import { ReferenceSets } from "./pages/ReferenceSets";
-import { Canvas } from "./pages/Canvas";
-import { Diagnosis } from "./pages/Diagnosis";
-import { Tools } from "./pages/Tools";
-import { VariantSetCreate } from "./pages/VariantSetCreate";
-import { VariantSetDetail } from "./pages/VariantSetDetail";
-import { Recipes } from "./pages/Recipes";
-import { PresetLibrary } from "./pages/PresetLibrary";
-import { Studio } from "./pages/Studio";
-import { VariantSets } from "./pages/VariantSets";
+import { COLLECTION_TABS, CREATE_TABS, LIBRARY_TABS, SYSTEM_TABS } from "./components/shell/navigation";
+import { SectionLayout } from "./components/shell/SectionLayout";
+import { lazyPage } from "./routes/lazyPage";
+import { LEGACY_REDIRECTS, isStudioPrefill, paths } from "./routes/paths";
 import { useStore } from "./store/useStore";
 
-export default function App() {
-  const boot = useStore((s) => s.boot);
-  useEffect(() => {
-    boot();
-  }, [boot]);
+const Create = lazyPage(() => import("./pages/Create"), "Create");
+const Studio = lazyPage(() => import("./pages/Studio"), "Studio");
+const Dashboard = lazyPage(() => import("./pages/Dashboard"), "Dashboard");
+const GeneratorView = lazyPage(() => import("./pages/GeneratorView"), "GeneratorView");
+const Tools = lazyPage(() => import("./pages/Tools"), "Tools");
+const GridView = lazyPage(() => import("./pages/GridView"), "GridView");
+const Canvas = lazyPage(() => import("./pages/Canvas"), "Canvas");
+const Gallery = lazyPage(() => import("./pages/Gallery"), "Gallery");
+const Trash = lazyPage(() => import("./pages/Trash"), "Trash");
+const Characters = lazyPage(() => import("./pages/Characters"), "Characters");
+const ReferenceSets = lazyPage(() => import("./pages/ReferenceSets"), "ReferenceSets");
+const VariantSets = lazyPage(() => import("./pages/VariantSets"), "VariantSets");
+const VariantSetCreate = lazyPage(() => import("./pages/VariantSetCreate"), "VariantSetCreate");
+const VariantSetDetail = lazyPage(() => import("./pages/VariantSetDetail"), "VariantSetDetail");
+const Recipes = lazyPage(() => import("./pages/Recipes"), "Recipes");
+const PresetLibrary = lazyPage(() => import("./pages/PresetLibrary"), "PresetLibrary");
+const SystemOverview = lazyPage(() => import("./pages/SystemOverview"), "SystemOverview");
+const Queue = lazyPage(() => import("./pages/Queue"), "Queue");
+const Resources = lazyPage(() => import("./pages/Resources"), "Resources");
+const SystemConnection = lazyPage(() => import("./pages/SystemConnection"), "SystemConnection");
+const Diagnosis = lazyPage(() => import("./pages/Diagnosis"), "Diagnosis");
+const Settings = lazyPage(() => import("./pages/Settings"), "Settings");
+const NotFound = lazyPage(() => import("./pages/NotFound"), "NotFound");
 
+/** An old URL, sent on to its new place with its query, hash and state intact. */
+function LegacyRedirect({ to }: { to: (params: Record<string, string>) => string }) {
+  const params = useParams() as Record<string, string>;
+  const { search, hash, state } = useLocation();
+  return <Navigate replace to={{ pathname: to(params), search, hash }} state={state} />;
+}
+
+/** Create's home. A Studio hand-over sent to "/", where the Studio used to be, goes on to it. */
+function CreateHome() {
+  const { search, state } = useLocation();
+  if (isStudioPrefill(state))
+    return <Navigate replace to={{ pathname: paths.studio, search }} state={state} />;
+  return <Create />;
+}
+
+export function AppRoutes() {
   return (
     <Routes>
       <Route element={<Layout />}>
-        <Route index element={<Studio />} />
-        {/* Every generator and tool, including video: one click from the Studio. */}
-        <Route path="/processes" element={<Dashboard />} />
-        <Route path="/g/:id" element={<GeneratorView />} />
-        <Route path="/tools" element={<Tools />} />
-        <Route path="/gallery" element={<Gallery />} />
-        <Route path="/trash" element={<Trash />} />
-        <Route path="/queue" element={<Queue />} />
-        <Route path="/grid/:groupId" element={<GridView />} />
-        <Route path="/recipes" element={<Recipes />} />
-        <Route path="/recipes/:key" element={<Recipes />} />
-        {/* Preset ids carry a "/" ("custom/my-look"), so the rest of the path is the id. */}
-        <Route path="/presets/*" element={<PresetLibrary />} />
-        <Route path="/variants" element={<VariantSets />} />
-        <Route path="/variants/new" element={<VariantSetCreate />} />
-        <Route path="/variants/:id" element={<VariantSetDetail />} />
-        <Route path="/resources" element={<Resources />} />
-        <Route path="/references" element={<ReferenceSets />} />
-        <Route path="/references/:id" element={<ReferenceSets />} />
-        <Route path="/canvas" element={<Canvas />} />
-        <Route path="/canvas/:id" element={<Canvas />} />
+        <Route element={<SectionLayout label="Create" tabs={CREATE_TABS} />}>
+          <Route index element={<CreateHome />} />
+          <Route path="/create/studio" element={<Studio />} />
+          <Route path="/create/processes" element={<Dashboard />} />
+          <Route path="/create/process/:id" element={<GeneratorView />} />
+          <Route path="/create/tools" element={<Tools />} />
+          <Route path="/create/grid/:groupId" element={<GridView />} />
+          <Route path="/create/canvas" element={<Canvas />} />
+          <Route path="/create/canvas/:id" element={<Canvas />} />
+        </Route>
+
+        <Route element={<SectionLayout label="Library" tabs={LIBRARY_TABS} />}>
+          <Route path="/library" element={<Gallery />} />
+          <Route path="/library/trash" element={<Trash />} />
+        </Route>
+
+        <Route path="/characters" element={<Characters />} />
+        <Route path="/characters/sets" element={<ReferenceSets />} />
+        <Route path="/characters/sets/:id" element={<ReferenceSets />} />
+
+        <Route element={<SectionLayout label="Collections" tabs={COLLECTION_TABS} />}>
+          <Route path="/collections" element={<VariantSets />} />
+          <Route path="/collections/new" element={<VariantSetCreate />} />
+          <Route path="/collections/:id" element={<VariantSetDetail />} />
+          <Route path="/collections/recipes" element={<Recipes />} />
+          <Route path="/collections/recipes/:key" element={<Recipes />} />
+          {/* Preset ids carry a "/" ("custom/my-look"), so the rest of the path is the id. */}
+          <Route path="/collections/presets/*" element={<PresetLibrary />} />
+        </Route>
+
+        <Route element={<SectionLayout label="Models and hardware" tabs={SYSTEM_TABS} />}>
+          <Route path="/system" element={<SystemOverview />} />
+          <Route path="/system/queue" element={<Queue />} />
+          <Route path="/system/models" element={<Resources />} />
+          <Route path="/system/connection" element={<SystemConnection />} />
+          <Route path="/system/diagnosis" element={<Diagnosis />} />
+        </Route>
+
         <Route path="/settings" element={<Settings />} />
-        <Route path="/diagnosis" element={<Diagnosis />} />
+
+        {LEGACY_REDIRECTS.map(({ from, to }) => (
+          <Route key={from} path={from} element={<LegacyRedirect to={to} />} />
+        ))}
+
         {/* Without this an unknown path rendered the chrome around a blank
             area, which reads as a broken page rather than a wrong URL. */}
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
   );
+}
+
+export default function App() {
+  const boot = useStore((s) => s.boot);
+  useEffect(() => {
+    boot();
+  }, [boot]);
+  return <AppRoutes />;
 }

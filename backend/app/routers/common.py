@@ -14,9 +14,9 @@ from fastapi import HTTPException, UploadFile
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
-from .. import db, log
+from .. import db, log, operations
 from ..config import settings
-from ..models import AssetKind, Job
+from ..models import AssetKind, ExecutionPlan, Job
 from ..prompt_engine import MAX_PROMPT_CHARS, prepare_prompt, seed_for
 from ..queue import ProgressCb
 from ..queue import submit as enqueue
@@ -378,17 +378,6 @@ def load_uploaded_image(data: bytes) -> Image.Image:
         raise ValueError("upload is not a valid image") from exc
 
 
-# Kinds whose work runs through a resident diffusion pipeline that has to be
-# swapped to serve a different model. Only these can make their lane pay a
-# reload, so only these get a model_key.
-#
-# The A100 is here for the same reason the local card is, and more urgently: it
-# holds one image model at a time and they are 35-58 GB, so an interleaved queue
-# jobs alternating between its two models would reload between every pair.
-_MODEL_KEYED_KINDS = {"image_local", "img2img", "inpaint", "outpaint", "control_local"}
-_REMOTE_MODEL_KEYED_KINDS = {"image_colab"}
-
-
 def model_key_for(kind: str, params: dict[str, Any]) -> str | None:
     """Which model this job will need, resolved once at creation.
 
@@ -397,19 +386,20 @@ def model_key_for(kind: str, params: dict[str, Any]) -> str | None:
     wrong the moment two variants resolve to the same model (which is exactly
     what happens when LOCAL_IMAGE_MODEL_HQ is unset).
 
-    None means the job never makes anything reload: the remote lanes with no
-    model choice, plus tool jobs like upscale and face-restore.
+    Only executors marked `model_keyed` run through a resident pipeline that
+    must be swapped to serve another model, on the local card or the A100,
+    which holds one 35-58 GB image model at a time. None means the job never
+    makes anything reload: the remote lanes with no model choice, plus tools.
     """
+    row = operations.find(kind)
+    if row is None or not row.model_keyed:
+        return None
     try:
         from ..generators import variants
 
-        if kind in _MODEL_KEYED_KINDS:
-            return variants.resolve(params.get("model_variant"), lane="local")
-        if kind in _REMOTE_MODEL_KEYED_KINDS:
-            return variants.resolve(params.get("model_variant"), lane="colab")
+        return variants.resolve(params.get("model_variant"), lane=row.variant_lane)
     except Exception:  # noqa: BLE001 — a key we cannot resolve costs one swap, not a job
         return None
-    return None
 
 
 def _submission_response(job) -> dict[str, Any]:
@@ -423,7 +413,7 @@ def _submission_response(job) -> dict[str, Any]:
 
 async def _create_and_enqueue(
     kind: str, params: dict[str, Any], handler: Callable, *, group_id: str | None,
-    request_id: str | None, record_history: bool = True, plan_id: int | None = None,
+    request_id: str | None, record_history: bool = True, plan: ExecutionPlan | None = None,
     request_digest: str | None = None, backend_id: str | None = None,
     model_key: str | None = None,
 ) -> tuple[Job, bool]:
@@ -431,16 +421,14 @@ async def _create_and_enqueue(
 
     The single place a job is born. Every submission path — a plain generate,
     a grid cell, a combinatorial prompt, a Variant Set child — goes through
-    here, so model-key resolution, rerun registration and history cannot differ
-    between them.
+    here, so model-key resolution and history cannot differ between them.
     """
     job, created = db.create_job_once(
         kind, params, group_id=group_id,
         model_key=model_key if model_key is not None else model_key_for(kind, params),
-        request_id=request_id, plan_id=plan_id, request_digest=request_digest,
+        request_id=request_id, plan=plan, request_digest=request_digest,
         backend_id=backend_id,
     )
-    register_handler(kind, handler)  # remember how to re-run this kind
     if not created:
         return job, False
     if record_history:
@@ -529,18 +517,6 @@ async def submit_fanout(kind: str, base_params: dict[str, Any], handler: Callabl
         return _submission_response(first)
     job_ids = [int(job.id) for job, _created in submitted if job.id is not None]
     return {"job_id": job_ids[0], "job_ids": job_ids, "group_id": group_id}
-
-
-# kind -> handler, so a stored job can be re-enqueued by id (retry / generate-more).
-_HANDLERS: dict[str, Callable] = {}
-
-
-def register_handler(kind: str, handler: Callable) -> None:
-    _HANDLERS[kind] = handler
-
-
-def get_handler(kind: str) -> Callable | None:
-    return _HANDLERS.get(kind)
 
 
 # ---- finishing presets ----------------------------------------------------
@@ -776,6 +752,8 @@ def persist_image(img: Image.Image, *, job_id: int, generator: str, meta: dict, 
                          mime_type="image/png")
     assert asset.id is not None
     _enrich(asset.id)
+    if generator != "mask":
+        _evaluate(asset.id)
     _announce_asset(asset.id, job_id, "image")
     return asset.id
 
@@ -818,6 +796,16 @@ def _enrich(asset_id: int) -> None:
         enrichment.enqueue(asset_id)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _evaluate(asset_id: int) -> None:
+    """Queue the default evaluation pass; must never block or fail a save."""
+    try:
+        from .. import enrichment
+
+        enrichment.enqueue_evaluation(asset_id)
+    except Exception:
+        logger.debug("could not queue evaluation of asset %s", asset_id, exc_info=True)
 
 
 def persist_video(data: bytes, *, job_id: int, generator: str, meta: dict, tag: str,

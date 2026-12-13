@@ -1,25 +1,22 @@
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
-import { laneOf } from "../lib/generators";
+import { paths } from "../routes/paths";
+import { useRunningJobId } from "../store/selectors";
 import { useStore } from "../store/useStore";
 import { Icon } from "./icons";
-import { ProgressBar } from "./ProgressBar";
+import { LiveProgressBar } from "./ProgressBar";
 import { RemoteGpuControl } from "./RemoteGpuControl";
 import { Button, StatusIndicator } from "./ui";
 
 /** Live compute telemetry presented as one workshop instrument strip. */
 export function BackendPanel() {
   const system = useStore((state) => state.system);
-  const specs = useStore((state) => state.specs);
-  const jobs = useStore((state) => state.jobs);
-  const previews = useStore((state) => state.previews);
   const refreshSystem = useStore((state) => state.refreshSystem);
   const toast = useStore((state) => state.toast);
   const gpu = system?.local_gpu;
   const remote = system?.remote_gpu;
-  const running = Object.values(jobs).filter((job) => job.status === "running");
-  const localJob = running.find((job) => laneOf(job.kind, specs) === "local GPU");
-  const remoteJob = running.find((job) => laneOf(job.kind, specs) === "Remote GPU");
+  const localJobId = useRunningJobId("local GPU");
+  const remoteJobId = useRunningJobId("Remote GPU");
   const vramPct = gpu?.memory_total_mb
     ? Math.min(100, Math.round(((gpu.memory_used_mb || 0) / gpu.memory_total_mb) * 100))
     : 0;
@@ -46,7 +43,7 @@ export function BackendPanel() {
           <div className="page-kicker">Workshop instruments</div>
           <h2 className="display-title text-[28px] leading-none">Compute lanes</h2>
         </div>
-        <Link to="/diagnosis" className="btn-ghost text-xs">
+        <Link to={paths.diagnosis} className="btn-ghost text-xs">
           Full diagnosis <Icon name="arrow-right" size={14} />
         </Link>
       </div>
@@ -85,8 +82,8 @@ export function BackendPanel() {
             {system?.models.local_image || "Model unavailable"}
           </div>
           <div className="mt-3 border-t border-edge/70 pt-3">
-            {localJob ? (
-              <ProgressBar job={localJob} preview={previews[localJob.id]} />
+            {localJobId != null ? (
+              <LiveProgressBar id={localJobId} />
             ) : (
               <span className="technical text-[10px] uppercase text-white/28">Lane idle</span>
             )}
@@ -114,8 +111,8 @@ export function BackendPanel() {
           </div>
           <div className="mt-3 border-t border-edge/70 pt-3">
             {remote?.connected ? (
-              remoteJob ? (
-                <ProgressBar job={remoteJob} preview={previews[remoteJob.id]} />
+              remoteJobId != null ? (
+                <LiveProgressBar id={remoteJobId} />
               ) : (
                 <div className="text-[11px] text-muted">
                   {remote.build_stale ? (
@@ -142,8 +139,8 @@ export function BackendPanel() {
                     Reconnect
                   </Button>
                 )}
-                <Link to="/settings" className="btn text-xs">
-                  Open settings
+                <Link to={paths.connection} className="btn text-xs">
+                  Connection settings
                 </Link>
               </div>
             )}

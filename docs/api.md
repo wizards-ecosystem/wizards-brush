@@ -24,6 +24,7 @@ The test suite runs it against the real app, so it stays correct.
 - [Quick start](#quick-start)
 - [Discovering what can run](#discovering-what-can-run)
 - [Queuing a job](#queuing-a-job)
+- [Editing with references by role](#editing-with-references-by-role)
 - [Following and waiting](#following-and-waiting)
 - [Assets](#assets)
 - [Variant Sets](#variant-sets)
@@ -32,6 +33,8 @@ The test suite runs it against the real app, so it stays correct.
 - [Reference sets](#reference-sets)
 - [Sprite sheets and atlases](#sprite-sheets-and-atlases)
 - [Canvas](#canvas)
+- [Sessions](#sessions)
+- [Evaluations and corrections](#evaluations-and-corrections)
 - [Finishing and validation reference](#finishing-and-validation-reference)
 - [Endpoint index](#endpoint-index)
 
@@ -181,7 +184,9 @@ Each entry has the following fields:
 | --- | --- |
 | `kind` | The id to submit. |
 | `category` | `generator` (makes something new) or `tool` (post-processes an asset). |
-| `lane` | `local` (this machine's GPU/CPU) or `remote` (the Remote GPU worker). |
+| `operation` | What it does, independent of where: `text_to_image`, `image_to_image`, `inpaint`, `outpaint`, `edit`, `control`, `text_to_video`, `image_to_video`, `long_video`, or the tool's own name. Two kinds can share one (`image_local` and `image_colab` are both `text_to_image`). `refine` reports `refine`. |
+| `backend` | Where it runs: `local` or `remote`. |
+| `lane` | `local` (this machine's GPU/CPU) or `remote` (the Remote GPU worker). The same as `backend`. |
 | `output` | `image` or `video`. |
 | `available`, `unavailable_reason` | False with a reason when the device probe failed, a tool's dependency is missing, or, for `remote` kinds, the Remote GPU is not connected right now. |
 | `inputs` | `images: {min, max, asset_kind}`, `mask` (`none` or `required`), `last_frame`. |
@@ -204,6 +209,7 @@ the kinds and settings available on yours.
 | `control_local` | local | 1 image | ControlNet (when enabled) |
 | `image_colab` | remote | none | Text to image on the Remote GPU |
 | `image_edit` | remote | 1–3 images | Instruction edit; extra images are references. `input_fidelity=high` routes through `inpaint_remote` with a protect-face / named region mask |
+| `image_edit_local` | local | 0–1 image + references | Instruction edit on a local model that can reference-edit (FLUX.2 klein, `LOCAL_IMAGE_MODEL_KLEIN`); references by role in `inputs.references` |
 | `refine` | remote | 1 image | Facade: one sentence over a gallery image, routed to `inpaint_remote` or `image_edit`. Each turn is an ordinary job |
 | `t2v`, `long_video` | remote | none | Text to video; chained shots |
 | `i2v` | remote | 1 image (+ `last_frame`) | Image to video |
@@ -214,6 +220,13 @@ the kinds and settings available on yours.
 | `region_mask` | local | 1 image | SCHP / BiSeNet mask for hair, face, clothes, mouth or eyes (`region`, or `click_x` / `click_y`) |
 | `interpolate` | local | 1 video | Multiply the frame rate (`factor`, `method`) |
 | `extend_video` | remote | 1 video | Continue a clip from its last frame |
+
+A kind offers in `model_variant` only the models whose family can run it. The
+family comes from the `_class_name` in the model's `model_index.json`, and
+from the repository name only until the model is downloaded. FLUX.2 klein has
+no image-to-image pipeline, so `img2img` does not offer it and a request that
+names it is 400. The `sampler` choices are flow-matching samplers; for an SDXL
+model the job runs the model's own scheduler.
 
 ## Queuing a job
 
@@ -296,6 +309,78 @@ POST /api/jobs {"kind": "image_edit", "params": {"prompt": "x"}}
 → 400 {"detail": "image_edit takes 1-3 input image(s); got 0"}
 ```
 
+## Editing with references by role
+
+The two edit kinds, `image_edit` (Remote GPU) and `image_edit_local`, take
+references by role in `inputs.references`, beside at most one image to edit in
+`inputs.images`. A request with references and no image to edit is valid: the
+model makes a new image from them, sized by `aspect` (locally) or by the first
+reference (Remote GPU). The roles are `identity`, `outfit`, `pose`, `scene`
+and `style`. Each takes a list of asset ids or a reference set,
+`{"reference_set": id, "revision": n}`; without `revision` the set's current
+revision is used and recorded. A set must be bound to its own role: a
+character to `identity`, an outfit to `outfit`, a style to `style`, a scene to
+`scene` (`400 role_mismatch`). Other kinds refuse `inputs.references`.
+
+```http
+POST /api/jobs
+{"kind": "image_edit_local",
+ "params": {"prompt": "she reads in a cafe", "seed": 7},
+ "inputs": {"references": {"identity": {"reference_set": 7},
+                           "outfit": {"reference_set": 9}}}}
+```
+
+How many images a model takes is fixed: FLUX.2 klein takes 4, the Remote GPU
+edit model 3. The image to edit takes the first slot, every role present
+takes one (its first entry), and any slots left go to further `identity`
+references in the set's order (the first entries are the canonical ones). When the roles do not
+fit, the request is `400 over_capacity` with `state: {capacity, needed}`;
+nothing is dropped to make it fit. `input_fidelity: "high"` cannot be combined
+with references. A set entry that is trashed, deleted or missing from disk is
+skipped before the slots are filled and listed in `reference_skipped`, and every
+output carries a warning naming it; a role left with no usable entry is
+`409 conflict`. An asset id given directly must be usable, or the request is
+refused. On the Remote GPU the composed model prompt must fit the worker's
+2000 characters; a longer one is `400` on `prompt`, saying how long the prompt
+may be with those references.
+
+The job records what was sent, and rerun sends it again:
+
+- `reference_plan`: `[{index, role, asset_id, reference_set?, revision?}]`,
+  where `index` is the image number the model sees (`role` is `base` for the
+  image to edit);
+- `prompt` is what was typed and `model_prompt` what the model received. The
+  model prompt names each image by number and adds each bound set's profile
+  `prompt` verbatim. For the request above, with a three-face character and an
+  outfit described as "a long green wool coat", FLUX.2 klein receives `she
+  reads in a cafe. Use the person from images 1, 2 and 3 and the clothing from
+  image 4. The person: tall, short dark hair, round glasses. The clothing: a
+  long green wool coat.` The Remote GPU model, with three slots, receives `...
+  Use the person from Pictures 1 and 2 and the clothing from Picture 3. ...`,
+  the name its own text encoder gives each image;
+- `identity_ref`: `{"reference_set": id, "revision": n}` for a character set,
+  or `{"asset_ids": [...]}` for raw identity references.
+
+Every output of an edit with an `identity` reference is scored before it is
+saved, and its metadata carries `identity`:
+
+```json
+{"reference_set": 7, "revision": 2, "similarity": 0.58, "threshold": 0.45,
+ "threshold_source": "profile", "passes": true, "near_copy": false}
+```
+
+A character set is scored as `POST /api/reference-sets/{id}/identity/score`
+does, against the mean of its usable references and the profile's
+`identity_min`. Raw asset ids are compared with the first identity asset and
+the general bound, and carry `asset_id` instead of the set. `face_identity_min`
+overrides the threshold (`threshold_source: "request"`). When no score was
+possible the record has a `status` instead (`unavailable`, `no_face`,
+`no_usable_references`, `unreadable` or `error`) and a `detail`. A failed or
+missing check is a job warning, never a failure, and nothing is regenerated.
+The score has the limits described under
+[Kinds and profiles](#kinds-and-profiles): it compares faces only, and a
+similar-looking stranger can pass.
+
 ## Following and waiting
 
 ```
@@ -343,11 +428,36 @@ asset.
 **Download.** `GET /api/assets/{id}/file` returns the original bytes. Add
 `?download=true` to get it as an attachment with its file name.
 
+**List and search.** `GET /api/assets` filters by `q` (prompt, tags and
+caption), `kind`, `generator` (a prefix), `exclude_generator` (exact),
+`favorite`, `min_rating`, `since_days`, `collection_id` and `has_findings`
+(the latest result of some [check](#evaluations-and-corrections) is a warning
+or failure, measured or estimated), ordered by `sort`:
+`newest` (the default), `oldest`, `rating`, `favorite`, `used` or
+`recently_used`. Every page returns `next_cursor`, which is `null` on the last
+page. Send it back as `cursor`, with the same filters and `sort`, to get the
+next page:
+
+```bash
+curl -s "$BASE/api/assets?sort=rating&limit=100"
+# → {"items": [...], "total": 4210, "next_cursor": "WyJyYXRpbmciLDAsMTIzNF0", ...}
+curl -s "$BASE/api/assets?sort=rating&limit=100&cursor=WyJyYXRpbmciLDAsMTIzNF0"
+# → {"items": [...], "total": null, "next_cursor": "...", ...}
+```
+
+A cursor marks a position in the order, so assets added or trashed while a
+client pages through neither repeat nor go missing. `offset` still works but
+shifts when the library changes. A cursor is opaque: one that is malformed,
+was issued for another `sort`, or is sent with `offset` is a 400 that says
+which. `total` is counted only on a page requested without a cursor.
+`GET /api/assets/trash` pages the same way. `semantic=true` ranks by meaning
+and pages by `offset` only.
+
 The other asset routes:
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/assets?q=&kind=&generator=&collection_id=&sort=newest&limit=&offset=` | Search the gallery (`semantic=true` ranks by meaning when embeddings are available) |
+| `GET /api/assets?q=&kind=&generator=&collection_id=&sort=newest&limit=&cursor=` | Search the gallery, as above (`semantic=true` ranks by meaning when embeddings are available) |
 | `GET /api/assets/{id}` | One asset, with its generation metadata (`meta`) |
 | `POST /api/assets/export` | `{"ids": [...]}` returns a ZIP with a library manifest; privacy settings apply |
 | `DELETE /api/assets/{id}` | Move to trash |
@@ -568,8 +678,8 @@ not just for one response:
 - `GET /api/artifacts/{id}/file`: the bytes (authenticated like every `/api` route; `X-Content-SHA256` header)
 - `DELETE /api/artifacts/{id}`: remove it. The assets it was made from are untouched.
 
-MCP: `preview_sprite_export`, `create_sprite_export`, `get_artifact`, and
-`fetch_artifact` (the bytes as an embedded resource, up to 16 MB).
+MCP: the `export` tool, actions `sprites_preview`, `sprites`, `artifact` and
+`fetch` (the bytes as an embedded resource, up to 16 MB).
 
 ## Recipes
 
@@ -601,7 +711,7 @@ POST /api/jobs
   "prompt": "a lantern festival",
   "styles": ["watercolor"],
   "settings": {"aspect": "16:9"},
-  "inputs": {"images": [], "references": {"character": [41]}},
+  "inputs": {"images": []},
   "target": "auto",
   "dry_run": true
 }
@@ -616,7 +726,7 @@ POST /api/jobs
 | `styles`, `enhance`, `notes` | The preset's style ids to use; its declared enhancement text on or off; text for a `{{notes}}` placeholder. Without a preset, `style_fragments` (`[{id, text}]`) follow the prompt. |
 | `settings` | Explicit overrides, named like the kind's controls. Validated strictly and never clamped. |
 | `finish` | Ordered finishing steps; replaces the preset's. |
-| `inputs` | `images`, `mask`, `last_frame` and `references` (asset ids per role the preset declares). |
+| `inputs` | `images`, `mask`, `last_frame` and `references`. Only the `edit` operation takes references: asset ids or `{reference_set, revision}` per role the preset declares or per semantic role, allocated as in [Editing with references by role](#editing-with-references-by-role). Other operations refuse them. |
 | `target`, `allow_remote` | `local`, `remote` or `auto` (default). Auto prefers a ready local target and uses a connected remote worker only when `allow_remote` is true. Nothing here ever starts or rents hardware. |
 | `seed` | Omit for a random seed. |
 | `expected_plan_hash` | On submit: the `execution_plan_hash` you previewed. |
@@ -797,6 +907,95 @@ than the role accepts is refused, never trimmed. When the role has
 `notes_in_prompt` and the request sends no `notes`, the set's notes fill
 `{{notes}}`.
 
+### Kinds and profiles
+
+`kind` is set on create and never changes. `generic`, the default, is every
+set made before kinds existed: any role names, no profile. The profile kinds
+are `character`, `outfit`, `style` and `scene`. They take only the roles
+`identity`, `outfit`, `pose`, `scene` and `style`, and each needs its own role:
+a character needs `identity`, an outfit `outfit`, a style `style`, a scene
+`scene`. Only a character holds `identity`, and a character holds no `outfit`:
+who someone is and what they wear are separate sets. Within a role the first
+entries are the canonical ones; a consumer that takes N images takes the
+first N. `GET /api/reference-sets?kind=character` lists one kind.
+
+### List summaries
+
+Each summary in `GET /api/reference-sets` is enough to draw a card, so a client
+need not read every set:
+
+| Field | Meaning |
+| --- | --- |
+| `portrait_asset_id` | The first entry of the set's own role (`identity`, `outfit`, `style`, `scene`; for `generic`, its first role), or `null` when that asset is in the trash |
+| `character` | For an outfit, `{id, name, archived}` of the character its profile names, even when that character is archived or filtered out of the list; otherwise `null` |
+| `counts` | `{references}`, the entries in that role. A character also has `outfits`, its live (not archived) outfits; the key is absent for other kinds |
+| `health` | Characters only: `{state, usable, total, outliers}` |
+
+`health` is computed from face scans already cached in the local database, with
+the statistics of `GET .../identity`, and the list never scans an image. `state`
+is `ok` (every reference usable and none an outlier), `review` (some reference
+is unusable, an outlier, or alone), `no_face` (no usable reference) or `unknown`
+(some reference has no cached scan yet; `usable` and `outliers` are then 0).
+Reading `GET /api/reference-sets/{id}/identity` caches the scans, so the next
+list answers without `unknown`.
+
+A profile kind may carry `definition.profile`, which is part of the revision
+and its digest:
+
+| Field | Meaning |
+| --- | --- |
+| `prompt` | How to describe the subject to an image model, up to 600 characters |
+| `adapters` | `[{resource, family, scale, trigger}]`: trained adapters by resource id (`local:sha256:...`, `hf:...`), never a file path |
+| `identity_min` | Character only: the face similarity a match must reach. Absent means the general bound, 0.363 |
+| `character` | Outfit only: the id of the live character set this outfit belongs to |
+
+Views carry `kind` and `adapters: [{resource, status}]`, where `status` is
+`ok`, `missing` (not installed in the LoRA library here) or `not_adapter`. A
+missing adapter never makes a set unreadable. An edit that binds the set adds
+its `prompt` to the model prompt (see
+[Editing with references by role](#editing-with-references-by-role)); nothing
+applies the adapters yet.
+
+```http
+POST /api/reference-sets
+{"name": "Courier", "kind": "character", "definition": {
+  "roles": [{"role": "identity", "entries": [{"asset_id": 41}, {"asset_id": 42}, {"asset_id": 43}]}],
+  "profile": {"prompt": "tall, short dark hair, round glasses", "identity_min": 0.45}}}
+
+GET /api/reference-sets/7/identity
+# → {"id": 7, "revision": 1, "threshold": {"value": 0.45, "source": "profile"},
+#    "entries": [{"asset_id": 41, "status": "ok", "face_count": 1, "face_px": 212.0, ...}, ...],
+#    "usable": 3, "agreement": {"leave_one_out": [{"asset_id": 41, "similarity": 0.71}, ...],
+#    "leave_one_out_distribution": {...}, "pairwise_distribution": {...}}, "outliers": []}
+
+POST /api/reference-sets/7/identity/score
+{"asset_ids": [88, 89]}
+# → {"threshold": {...}, "usable": 3, "scores": [{"asset_id": 88, "status": "ok",
+#    "similarity": 0.62, "nearest_reference": 42, "nearest_similarity": 0.66,
+#    "near_copy": false, "passes": true}, ...]}
+```
+
+`GET /api/reference-sets/{id}/identity` reads the `identity` entries of a
+character set (any revision with `?revision=N`). Each entry has a `status`:
+`ok`, `no_face`, `multiple_faces`, `too_small` (under 48 px) or `unreadable`.
+Only `ok` entries are used. With two or more, `agreement` gives each
+reference's similarity to the others and the distributions, and `outliers`
+names references that disagree with the rest. `POST .../identity/score`
+(`{asset_ids, revision}`, up to 32 ids) scores each asset's strongest face
+against the mean of the usable references. `near_copy` marks a face closer to
+one reference than any two references are to each other. `passes` compares
+`similarity` with `identity_min`, or with the general bound. Both routes refuse
+a set that is not a character (`400 not_a_character`), and scoring needs at
+least one usable reference (`400 no_usable_references`). Without OpenCV they
+answer 503.
+
+The score compares faces only. It says nothing about hair, body, clothing or
+style, and a similar-looking stranger can pass. The general bound is OpenCV's
+published one for its face model, not a value measured for any character.
+The first read of an image detects and embeds its face on the CPU and can take
+seconds; the result is cached in the local database per asset. The embeddings
+themselves are never returned by any route, exported or written into images.
+
 ## Canvas
 
 A canvas project is a layered document over gallery assets. Layers are listed
@@ -835,6 +1034,241 @@ To edit part of a document, `POST /api/canvas/{id}/edit-inputs` with a
 `inputs` for an ordinary `POST /api/jobs` request. When the job is done,
 `POST /api/canvas/{id}/layers` with `{base_revision, job_id, from_layer}` puts
 its output on top in that layer's place and records the lineage.
+
+## Sessions
+
+A session records a conversation over images as a tree of turns. A turn holds
+the person's words (`text`), a structured `intent`, the `state` carried after
+it, the jobs it ran and the outputs the person kept. Going back is a new turn
+whose `parent_id` is an earlier turn; nothing in a turn changes after its jobs
+are submitted except its selection. A turn either sends its own `jobs`, and
+the server records `intent` as sent, or sends `"compile": true` and the server
+derives the jobs from the intent and the turn's state (see
+[Compiled turns](#compiled-turns)).
+
+```http
+POST /api/sessions
+{"title": "Knight character"}
+→ {"id": 7, "head_turn_id": null, "turns": [], ...}
+
+POST /api/sessions/7/turns
+{"parent_id": null, "text": "A knight in silver armour",
+ "intent": {"operation": "generate", "references": {"identity": [41]}},
+ "state": {"settings": {"aspect": "3:4"}},
+ "jobs": [{"kind": "image_edit", "params": {"prompt": "a knight in silver armour"},
+           "inputs": {"images": [41]}}],
+ "request_id": "knight-turn-000000000001"}
+→ {"id": 12, "group_id": "turn-5f0c...", "status": "queued", "jobs": [{"id": 98, ...}],
+   "state": {"references": {"identity": [41]}, "settings": {"aspect": "3:4"}}, ...}
+
+POST /api/sessions/7/turns
+{"parent_id": 12, "text": "Same character and outfit, six more",
+ "intent": {"operation": "variations", "target": 57, "count": 6, "keep": ["identity"]},
+ "jobs": [{"kind": "image_colab", "params": {"prompt": "a knight, new pose", "batch": 6}}]}
+```
+
+Each entry of `jobs` is a `POST /api/jobs` body in its kind form (`kind`,
+`params`, `inputs`, optionally `composition`) and is validated the same way.
+Every job is checked before any is created; a refusal names its index, as in
+`jobs[1].params.promt`. A turn with no jobs records a note or a decision point.
+The jobs are ordinary jobs under the turn's `group_id`, and the turn becomes the
+session's head. Resending a `request_id` returns the turn it made
+(`duplicate: true`) and creates nothing.
+
+**State.** A turn's state is its parent's, with the turn's changes laid over
+it. `references` and `settings` are handled per role and per key:
+
+- a role or key the turn does not mention is inherited;
+- a value replaces it, from `intent.references` or `state.references` and
+  `state.settings`;
+- `null` in `state.references` or `state.settings` clears it.
+
+Reference roles are `identity`, `outfit`, `pose`, `scene`, `style`, `lighting`,
+`composition` and `base`. A role is a list of live image asset ids or
+`{"reference_set": id, "revision": n}`; a set without a revision is pinned to its
+current head in the state. A role listed in `intent.keep` cannot also be
+replaced or cleared by the same turn, and an empty list is refused, so every
+request has one meaning. "Keep the character" is answerable from the parent's
+stored state.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/sessions?limit=50&offset=0` | Newest activity first, each with a `cover` asset and `turn_count`; `next_offset` pages |
+| `GET /api/sessions/intent-schema` | The intent's JSON Schema, the roles, the operations, the settings the compiler reads and its refusal codes |
+| `GET /api/sessions/{id}` | The session and a summary of every turn, with `children` and `status` |
+| `PATCH /api/sessions/{id}` | `title`, `archived`, or `head_turn_id` to move to another turn |
+| `DELETE /api/sessions/{id}` | Archive it; turns, jobs and assets are kept |
+| `GET /api/sessions/{id}/turns/{turn_id}` | The whole turn: `jobs`, `outputs`, `selected`, `children`, `missing` |
+| `PUT /api/sessions/{id}/turns/{turn_id}/selection` | `{"asset_ids": [...]}`, outputs of this turn, in order |
+
+A turn's `status` is `empty`, `queued`, `running`, `done`, `failed`, `partial`
+or `canceled`, derived from its jobs. A `target` or reference asset must be
+live when the turn is made. If it is trashed later, or an output is, the turn
+lists it under `missing` and keeps working.
+
+To follow a turn live, use the job ids it returned with the job WebSocket or
+`GET /api/jobs/{id}/wait`. Progress events carry the job id, `asset` events
+carry `job_id`, and terminal job events also carry the turn's `group_id`.
+
+### Compiled turns
+
+With `"compile": true` a turn sends no `jobs`: the server works them out from
+`intent` and the state the turn leaves behind, with no language model and no
+reading of free text. Sending both is `400 ambiguous_request`. The jobs are
+judged and created exactly as sent jobs are. The answer is the ordinary turn
+plus `compiled`, which is stored on the turn: reading the turn later, or
+resending its `request_id`, returns the same `compiled` without compiling
+again. Add `"dry_run": true` to see what would happen: nothing is stored or
+queued, and the answer is `{"dry_run": true, "state": ..., "compiled": ...}`.
+
+`compiled` holds:
+
+- `jobs`: the `POST /api/jobs` kind-form bodies that ran (`kind`, `params`, `inputs`);
+- `images` and `job_count`: how many images and jobs those bodies make once a
+  `combinatorial` prompt fans out into one batch-1 job per combination. With
+  such a prompt, `intent.count` is listed in `unused`;
+- `backend` (`local` or `remote`) and `backend_reason`, one sentence;
+- `prompt`: `{text, source}`, where `source` is `intent.prompt`, `text`,
+  `target`, `ancestor` or `none`;
+- `reference_plan` and `model_prompt` when the job is an edit with references,
+  as the job records them;
+- `decisions`: `[{code, message}]`, every choice that is not obvious, in order;
+- `unused`: `[{field, reason}]`, everything in the intent or state the chosen
+  kind cannot take. Nothing is dropped without being listed here.
+
+The rules:
+
+| `intent.operation` | Runs | Inputs |
+| --- | --- | --- |
+| `generate`, no image role bound | text to image (`image_local`, `image_colab`) | none; `count` is `batch` |
+| `generate`, an image role bound | reference edit (`image_edit_local`, `image_edit`) | the bound roles, no base image |
+| `edit` | reference edit | `target` as the image to edit, plus the bound roles |
+| `variations` | reference edit; text to image when nothing is kept | the kept roles, and roles this turn binds |
+| `inpaint` | `inpaint`, `inpaint_remote` | `target` and `intent.mask` |
+| `outpaint` | `outpaint` | `target` |
+| `upscale` | `upscale` | `target` |
+| `remove_background` | `matte` | `target` |
+| `other` | refused, `400 not_compilable` | send `jobs` instead |
+
+- **Image roles** are `identity`, `outfit`, `pose`, `scene` and `style`.
+  `lighting`, `composition` and `base` in the state go to `unused`: no edit
+  model takes those images. The image to edit is always `intent.target`.
+- **Variations.** A kept role that is bound uses its binding; a kept role
+  with nothing bound uses `target` for that role (`<role>_from_target`). Bound
+  roles that are neither kept nor bound by this turn are not sent
+  (`roles_not_kept`) and stay in the state. The target is never sent as the
+  image to edit (`target_not_base`): edit models keep the base image's
+  composition, so six edits of one photograph come back as six near copies of
+  it. What is kept reaches the model as references and each image gets its own
+  seed.
+- **Prompt.** `intent.prompt`, else the turn's `text`. A `variations` turn
+  does not use its text, which asks for the variations rather than describing
+  a picture: it reuses the prompt of the job that made `target` (or of the
+  turn that job ran under), else the nearest earlier turn's. The prompt is
+  not put in the state; it is recorded in `compiled.prompt`, which is where
+  later turns find it. `generate`, `edit` and `variations` with no prompt
+  anywhere are `400 missing_input` on `intent.prompt`.
+- **Backend.** `state.settings.backend` is `local`, `remote` or absent. Absent
+  means the local kind when it can run now, else the Remote GPU when its
+  worker is connected, else `503 unavailable`. An asked-for backend is never
+  swapped: it is used, or refused with `no_executor` (400) or `remote_offline`
+  / `unavailable` (503) on `state.settings.backend`.
+- **Count.** A kind with a `batch` setting gets `batch: count`; one without
+  (`image_edit`, `inpaint_remote`) gets `count` jobs (`one_job_per_image`),
+  with consecutive seeds when `state.settings.seed` is fixed. Tools make one
+  image, so `count` above 1 is `400` on `intent.count`.
+- **Settings.** Every other key in `state.settings` that is a setting of the
+  chosen kind is passed as a param and validated strictly, as `POST /api/jobs`
+  does; a bad value is refused naming `state.settings.<key>`. Keys the kind
+  does not have go to `unused`, as do `prompt` and `batch`, which come from
+  the intent.
+- **Inpaint** needs `intent.mask`, the asset id of a mask the size of the
+  target, white where it should change (`400 missing_input` names it
+  otherwise; make one with `region_mask` or `matte` in `mask` mode, or import
+  one). Other operations list a mask under `unused`.
+- **Refusals** from the job API are renamed to the field behind them:
+  `inputs.images` to `intent.target`, `inputs.mask` to `intent.mask`, a
+  role's references to `intent.references.<role>`, `state.references.<role>`
+  or `intent.target`, an over-capacity plan to `state.references` (or
+  `intent.keep` for variations), and a param to `state.settings.<key>`.
+
+The two-turn example: a character set (id 1, three faces) and an outfit set
+(id 2) are bound, a picture is made, then six more of the same person in the
+same clothes. The second turn's `target` (6) is an output of the first.
+
+```http
+POST /api/sessions/1/turns
+{"compile": true, "text": "A woman reading in a sunlit cafe, film photograph",
+ "intent": {"operation": "generate",
+            "references": {"identity": {"reference_set": 1},
+                           "outfit": {"reference_set": 2}}},
+ "request_id": "courier-turn-000000000001"}
+→ {"id": 1, "parent_id": null, "group_id": "turn-2730...", "status": "queued",
+   "state": {"references": {"identity": {"reference_set": 1, "revision": 1},
+                            "outfit": {"reference_set": 2, "revision": 1}},
+             "settings": {}},
+   "jobs": [{"id": 1, "kind": "image_edit_local", "status": "queued", ...}],
+   "compiled": {
+     "jobs": [{"kind": "image_edit_local",
+               "params": {"prompt": "A woman reading in a sunlit cafe, film photograph"},
+               "inputs": {"references": {"identity": {"reference_set": 1, "revision": 1},
+                                         "outfit": {"reference_set": 2, "revision": 1}}}}],
+     "backend": "local",
+     "backend_reason": "No backend was asked for, and the local GPU can run image_edit_local.",
+     "prompt": {"text": "A woman reading in a sunlit cafe, film photograph", "source": "text"},
+     "decisions": [
+       {"code": "generate_with_references",
+        "message": "Identity and outfit are bound, so the reference edit model makes the image instead of text alone."},
+       {"code": "prompt_from_text",
+        "message": "There is no intent.prompt, so the turn's text is the prompt."}],
+     "unused": [],
+     "reference_plan": [
+       {"index": 1, "role": "identity", "asset_id": 1, "reference_set": 1, "revision": 1},
+       {"index": 2, "role": "identity", "asset_id": 2, "reference_set": 1, "revision": 1},
+       {"index": 3, "role": "identity", "asset_id": 3, "reference_set": 1, "revision": 1},
+       {"index": 4, "role": "outfit", "asset_id": 4, "reference_set": 2, "revision": 1}],
+     "model_prompt": "A woman reading in a sunlit cafe, film photograph. Use the person from images 1, 2 and 3 and the clothing from image 4. The person: tall, short dark hair, round glasses. The clothing: a long green wool coat."},
+   "duplicate": false, ...}
+
+POST /api/sessions/1/turns
+{"parent_id": 1, "compile": true,
+ "text": "Keep the same character and outfit. Give me six more photographs",
+ "intent": {"operation": "variations", "target": 6, "count": 6,
+            "keep": ["identity", "outfit"]},
+ "request_id": "courier-turn-000000000002"}
+→ {"id": 2, "parent_id": 1, "status": "queued",
+   "state": {"references": {"identity": {"reference_set": 1, "revision": 1},
+                            "outfit": {"reference_set": 2, "revision": 1}},
+             "settings": {}},
+   "jobs": [{"id": 2, "kind": "image_edit_local", "status": "queued", ...}],
+   "compiled": {
+     "jobs": [{"kind": "image_edit_local",
+               "params": {"prompt": "A woman reading in a sunlit cafe, film photograph",
+                          "batch": 6},
+               "inputs": {"references": {"identity": {"reference_set": 1, "revision": 1},
+                                         "outfit": {"reference_set": 2, "revision": 1}}}}],
+     "backend": "local",
+     "backend_reason": "No backend was asked for, and the local GPU can run image_edit_local.",
+     "prompt": {"text": "A woman reading in a sunlit cafe, film photograph", "source": "target"},
+     "decisions": [
+       {"code": "target_not_base",
+        "message": "The target is not sent as the image to edit, so the new images are not near copies of it; what is kept reaches the model as references."},
+       {"code": "prompt_from_target",
+        "message": "There is no intent.prompt, so the prompt that made the target is used again; the turn's text asks for the variations and is not sent to the model."}],
+     "unused": [],
+     "reference_plan": [...the same four entries...],
+     "model_prompt": "A woman reading in a sunlit cafe, film photograph. Use the person from images 1, 2 and 3 and the clothing from image 4. ..."},
+   "duplicate": false, ...}
+```
+
+Months later, a turn with `"parent_id": 2` (or 1, to branch) inherits that
+turn's state, so "the same character" is still bound. Refusal codes:
+`ambiguous_request` (`compile` with `jobs`), `not_compilable`, `missing_input`
+(`intent.target`, `intent.mask`, `intent.prompt`), `invalid_request`,
+`invalid_option`, `out_of_range`, `invalid_type`,
+`no_executor`, `over_capacity`, `role_mismatch`, and the 503s `unavailable` and
+`remote_offline`. `GET /api/sessions/intent-schema` lists them with the rest of
+what a client or planner needs.
 
 ## Resources
 
@@ -1042,6 +1476,97 @@ left alone by a later update. The job records who ran it.
 `clear_all` deletes jobs, assets and variant sets. Saved generation recipes
 stay, as variant recipes and presets do.
 
+## Evaluations and corrections
+
+The app measures what it made and says what is objectively wrong. It does not
+judge taste, and it says plainly what it cannot check.
+
+**What is measured.** After a generated image is saved, a background pass on
+the CPU runs these checks (set `EVALUATE_OUTPUTS=false` to turn it off). It
+never blocks generation and never uses the GPU. Each result is tier
+`objective` and carries the number it measured.
+
+| Check | Measures | Warns when |
+| --- | --- | --- |
+| `faces` | YuNet face detections: count, each face's box and size in pixels | A face box touches the image edge (a cropped head), or a face is under 64 px across. The size is a heuristic: below it a face spans fewer than 8x8 latent cells of an SD-family autoencoder, so its detail is unreliable |
+| `sharpness` | Variance of the Laplacian of the luma, over the image (long side scaled to at most 1024 px) and over each face of 64 px or more (scaled to at most 256 px) | The variance is under 5. The scale is relative, not calibrated: on synthetic scenes a 2 px blur brings 295-508 down to 1.5-2.3, while a 1 px blur leaves 9.6-16. Flat or smooth subjects score low without being blurred |
+| `exposure` | The share of visible pixels with luma at or below 1 or at or above 254 | More than a quarter is clipped at one end. A deliberate plain black or white backdrop trips it too |
+| `near_duplicate` | A 64-bit difference hash, compared with the other outputs of the same job and of the jobs in its group | 8 or fewer bits differ. Unrelated synthetic scenes differ in 24-44 bits. The warning names the sibling asset |
+
+**What is estimated.** `identity` runs only when the job's params carry
+`identity_ref`: `{"reference_set": id, "revision": n}` compares the face with a
+character set through its profile score, and `{"asset_ids": [...]}` compares it
+with the first asset's face. It is the same judgement an edit embeds in its
+output's `identity` metadata. Below the threshold it warns (an estimate never
+fails an image), and it records the threshold and its source (`profile`,
+`request` or `general`, OpenCV's published SFace bound of 0.363). It is tier
+`estimate`: a learned similarity, not a measurement. `face_identity` from a validation spec is an estimate too.
+
+**What is not assessed.** Hands, anatomy, skin texture and text legibility.
+No licensed, validated detector for malformed hands or anatomy exists, and
+small vision-language models are near chance at it, so a clean result says
+nothing about them. Every evaluation response lists these under
+`not_assessed`.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/assets/{id}/evaluations` | Stored results grouped by check, the latest per method, plus `summary` and `not_assessed` |
+| `POST /api/assets/{id}/evaluations` | Run the checks now and return them, for an imported image or after a method change. `{"checks": ["sharpness"]}` runs only those |
+| `GET /api/assets/{id}/corrections` | Proposed fixes, findings with no fix and why, and the attempts made |
+| `POST /api/assets/{id}/corrections` | `{"finding": "..."}` runs one proposed fix |
+
+A result has `check`, `tier`, `status` (`pass`, `warn`, `fail` or
+`unavailable`, when the check could not run), `score`, `threshold`, `region`
+(`[x, y, width, height]` in image pixels when the finding is local),
+`details`, `measured_by` and `source` (`post_save`, `request`, `variant_set` or
+`correction`). `measured_by` names the method and its version, so numbers
+from a changed method are kept apart from old ones. Variant Set stages record
+their validation results here as well; the item's own verdict is unchanged.
+
+`GET /api/assets` and `GET /api/assets/{id}` carry `evaluation`:
+`{"counts": {"pass": 3, "warn": 1}, "worst": "warn", "findings": [{"check":
+"sharpness", "issue": "soft_face", "tier": "objective", "status": "warn",
+"count": 1}]}` over the latest result of each check, or `null` before any
+check ran. `findings` names each flagged issue once with how often it was
+found, so a list can say what was flagged without a request per asset; an
+identity estimate below its bound appears with `tier: "estimate"`.
+`GET /api/assets?has_findings=true` lists only assets with a finding. The asset WebSocket event
+(`{"type": "asset", "id": ...}`) fires when a post-save pass lands.
+
+Results stay while an asset is in the trash and are deleted when it is purged.
+They are never written into exports, manifests or image metadata.
+
+**Corrections.** A fix is proposed only for an objective finding that names a
+region or a whole-image defect and that an existing tool addresses. Today
+that is a soft face (`sharpness`), fixed with the `detail` tool. The detail
+tool re-renders every detected face, not only the flagged one. Small faces,
+cropped heads, a soft whole image, clipping and duplicates are listed with the
+reason no tool fixes them. Estimates, identity and anything not assessed are
+never proposed.
+
+```bash
+curl -s "$BASE/api/assets/42/corrections"
+# → {"proposals": [{"finding": "sharpness:soft_face@100,100,200,200",
+#                   "tool": "detail", "attempts_left": 2, ...}], ...}
+curl -s -X POST "$BASE/api/assets/42/corrections" \
+  -H 'Content-Type: application/json' \
+  -d '{"finding": "sharpness:soft_face@100,100,200,200"}'
+# → {"job_id": 913, "correction": {"attempt": 1, "outcome": "pending", ...},
+#    "attempts_left": 1}
+```
+
+The fix is an ordinary `detail` job on the asset with `source_asset_id` set,
+and its output is a new asset; the original is never replaced. When the output
+is saved, the same check runs on it, and the attempt becomes `confirmed` (the
+finding is gone from that region) or `not_confirmed`. The output's result
+carries `details.correction`. An attempt whose job fails or is canceled
+becomes `failed`.
+
+At most two attempts run per finding per source asset. Fixing a fix counts
+against the asset the finding was first made on. A third request is a 409
+with `code: "correction_limit"`; `state` holds the remaining finding and the
+attempts so far.
+
 ## Finishing and validation reference
 
 Finishing processors run in order after generation. They are available to any
@@ -1068,14 +1593,18 @@ exist and decode.
 | `min_transparent_fraction`, `max_transparent_fraction` | Share of transparent pixels |
 | `safe_margin` | Clear pixels between visible content and every edge |
 | `unmasked_match` | Unmasked source pixels must equal the output (needs the source image and original hard mask) |
-| `face_identity_min` | Minimum OpenCV SFace cosine vs the first source face (0–1) |
+| `face_identity_min` | Minimum OpenCV SFace cosine between the landmark-aligned strongest faces of the source and the output (0–1; OpenCV's general same-person bound is 0.363) |
+| `face_identity_character` | `{id, revision}` of a character set: compare the output's strongest face with that character's identity references instead of the source. The bound is `face_identity_min` when given, else the profile's `identity_min`, else 0.363. A Variant Set pins the revision when it is created |
 
 An output that fails a check is kept, and its item is marked `invalid` with the
 reasons.
 
 A spec may also say which checks are `required` and which are `optional`, by
 name (`file`, `format`, `dimensions`, `alpha`, `corners`, `coverage`,
-`margins`, `unmasked_match`, `face_identity`, `finishing`). A check that cannot
+`margins`, `unmasked_match`, `face_identity`, `finishing`, and the
+[evaluation checks](#evaluations-and-corrections) `faces`, `sharpness`,
+`exposure`, `near_duplicate` and `identity`, which run in a spec only when it
+names them). A check that cannot
 judge (no source image, no face found, no transparency to measure margins on)
 reports a warning with `available: false`. For a required check that warning
 becomes a failure, and a required check that did not run at all fails too: an
@@ -1102,9 +1631,11 @@ tag:
 | `tools` | Per-tool routes |
 | `images`, `videos` | The UI's multipart routes |
 | `openai` | OpenAI-compatible image generation and edits (`/api/openai/v1`) |
+| `evaluations` | Evaluations and corrections of assets |
 | `references` | Reference sets |
 | `artifacts` | Export outputs (sprite sheets, atlases) |
 | `canvas` | Canvas projects |
+| `sessions` | Sessions and their turns |
 | `resources`, `targets` | Models and adapters, imports, routing policy |
 | `system`, `settings`, `library`, `collections`, `loras`, `wildcards`, `grid` | Supporting routes |
 

@@ -21,23 +21,24 @@ value is a 400 that names it.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import controls, db
+from .. import controls, db, edit_references, operations
+from ..edit_references import Binding, EditRequest
 from ..models import Asset, AssetKind, AssetRead, JobKind, JobRead, JobStatus
+from ..operations import Inputs
 from ..problems import RequestError, as_request_error, close_suggestions
-from ..queue import lane_for
 from . import images, tools, videos
 from .common import (
     _submission_response,
     as_int,
     error_responses,
-    get_handler,
     normalize_request_id,
     submit,
 )
@@ -49,59 +50,17 @@ MAX_WAIT_SECONDS = 60.0
 _POLL_SECONDS = 0.4
 
 
-@dataclass(frozen=True)
-class Inputs:
-    """What a kind takes besides its settings, as gallery asset ids."""
-    min_images: int = 0
-    max_images: int = 0
-    image_kind: str = AssetKind.image.value     # the asset kind `images` must be
-    mask: Literal["none", "required"] = "none"
-    last_frame: bool = False
-
-
-_IMAGE_KINDS = frozenset({
-    JobKind.image_local.value, JobKind.image_colab.value, JobKind.img2img.value,
-    JobKind.inpaint.value, JobKind.inpaint_remote.value, JobKind.outpaint.value,
-    JobKind.image_edit.value, JobKind.control_local.value,
-})
-_VIDEO_KINDS = frozenset({JobKind.t2v.value, JobKind.i2v.value, JobKind.long_video.value})
-# The routes that check the local card before queuing, and the ones that also
-# refuse a gated model with no cached weights; mirrored so the answer matches.
-_LOCAL_GPU = frozenset({JobKind.image_local.value, JobKind.img2img.value,
-                        JobKind.inpaint.value, JobKind.outpaint.value,
-                        JobKind.control_local.value})
-_MODEL_ACCESS = _LOCAL_GPU - {JobKind.control_local.value}
-_FANOUT = frozenset({JobKind.image_local.value, JobKind.image_colab.value})
-
-GENERATOR_INPUTS: dict[str, Inputs] = {
-    JobKind.image_local.value: Inputs(),
-    JobKind.image_colab.value: Inputs(),
-    JobKind.img2img.value: Inputs(1, 1),
-    JobKind.inpaint.value: Inputs(1, 1, mask="required"),
-    JobKind.inpaint_remote.value: Inputs(1, 1, mask="required"),
-    JobKind.outpaint.value: Inputs(1, 1),
-    JobKind.image_edit.value: Inputs(1, 3),
-    JobKind.control_local.value: Inputs(1, 1),
-    JobKind.t2v.value: Inputs(),
-    JobKind.i2v.value: Inputs(1, 1, last_frame=True),
-    JobKind.long_video.value: Inputs(),
-}
-
-
 def inputs_for(kind: str, spec: dict[str, Any] | None = None) -> Inputs:
     """The inputs `kind` takes right now.
 
     i2v's last frame is only offered while the connected worker can condition
     on one, which the registry already knows; see its `image_inputs`.
     """
-    if kind in tools.TOOLS:
-        tool = tools.TOOLS[kind]
-        return Inputs(1, 1, image_kind=tool.input)
-    base = GENERATOR_INPUTS[kind]
+    base = operations.executor(kind).inputs
     if base.last_frame and spec is not None:
         offered = {str(i.get("name")) for i in spec.get("image_inputs") or []}
         if "last_frame" not in offered:
-            return Inputs(base.min_images, base.max_images, base.image_kind, base.mask, False)
+            return replace(base, last_frame=False)
     return base
 
 
@@ -117,12 +76,15 @@ class JobInputs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     images: list[int] = Field(default_factory=list, max_length=3,
-                              description="Source asset ids, in order (image_edit takes 1-3).")
+                              description="Source asset ids, in order (image_edit takes 1-3). "
+                                          "With references, at most one: the image to edit.")
     mask: int | None = Field(default=None, description="Mask asset id: white = change.")
     last_frame: int | None = Field(default=None, description="i2v only: a last-frame asset id.")
-    references: dict[str, list[int]] = Field(
+    references: dict[str, Binding] = Field(
         default_factory=dict,
-        description="Preset requests only: asset ids per reference role the preset declares.")
+        description="Edit kinds: role (identity, outfit, pose, scene, style) -> asset ids in "
+                    "order, or {reference_set, revision?}. A preset request may also fill "
+                    "the roles its preset declares.")
     reference_sets: dict[str, ReferenceSetBinding] = Field(
         default_factory=dict,
         description="Preset requests only: role -> {id, revision?} of a reference set to fill "
@@ -275,6 +237,9 @@ class KindInputs(BaseModel):
     images: KindImages
     mask: Literal["none", "required"]
     last_frame: bool
+    references: list[str] = Field(
+        default_factory=list, description="The roles inputs.references may fill; empty when "
+                                          "the kind takes no references.")
 
 
 class JobKindInfo(BaseModel):
@@ -282,6 +247,8 @@ class JobKindInfo(BaseModel):
     title: str
     description: str = ""
     category: Literal["generator", "tool"]
+    operation: str = Field(description="What it does, independent of where it runs.")
+    backend: Literal["local", "remote"] = Field(description="Where it runs; the same as `lane`.")
     output: str
     lane: Literal["local", "remote"]
     available: bool
@@ -329,25 +296,26 @@ def _catalogue(remote: dict[str, Any] | None = None) -> dict[str, JobKindInfo]:
     offline = remote_blocker(remote)
     out: dict[str, JobKindInfo] = {}
     for kind, spec in registry_specs().items():
-        if kind not in GENERATOR_INPUTS:
+        row = operations.find(kind)
+        if row is None or row.category == "tool":
             continue
         inputs = inputs_for(kind, spec)
         reason = spec.get("unavailable_reason") or (
-            offline if lane_for(kind) == "remote" else None)
+            offline if row.backend == "remote" else None)
         out[kind] = JobKindInfo(
             kind=kind, title=str(spec.get("title") or kind),
             description=str(spec.get("subtitle") or ""), category="generator",
-            output=str(spec.get("output") or "image"),
-            lane="local" if lane_for(kind) == "local" else "remote",
+            operation=row.operation, backend=row.backend, output=row.output, lane=row.backend,
             available=not reason, unavailable_reason=reason,
-            inputs=_inputs_view(inputs),
+            inputs=_inputs_view(inputs, row.operation == "edit"),
             params=controls.params_schema(_controls_of(spec)),
         )
     for kind, tool in tools.TOOLS.items():
-        reason = tool.unavailable() or (offline if lane_for(kind) == "remote" else None)
+        row = operations.executor(kind)
+        reason = tool.unavailable() or (offline if row.backend == "remote" else None)
         out[kind] = JobKindInfo(
             kind=kind, title=tool.title, description=tool.description, category="tool",
-            output=tool.output, lane="local" if lane_for(kind) == "local" else "remote",
+            operation=row.operation, backend=row.backend, output=row.output, lane=row.backend,
             available=not reason, unavailable_reason=reason,
             inputs=_inputs_view(inputs_for(kind)),
             params=controls.params_schema({str(c["name"]): c for c in tool.controls}),
@@ -371,7 +339,8 @@ def _catalogue(remote: dict[str, Any] | None = None) -> dict[str, JobKindInfo]:
             kind="refine", title="Refine",
             description="One-sentence edit of a gallery image. Routes to masked "
                         "inpaint or a restyle; each turn is an ordinary job.",
-            category="generator", output="image", lane=target.lane,
+            category="generator", operation="refine", backend=target.backend,
+            output="image", lane=target.lane,
             available=target.available, unavailable_reason=target.unavailable_reason,
             inputs=_inputs_view(Inputs(1, 1)),
             params=controls.params_schema(known),
@@ -383,11 +352,19 @@ def _controls_of(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {str(c["name"]): c for c in spec.get("controls") or []}
 
 
-def _inputs_view(inputs: Inputs) -> KindInputs:
+def _inputs_view(inputs: Inputs, references: bool = False) -> KindInputs:
+    from ..references import ROLES
+
     return KindInputs(
         images=KindImages(min=inputs.min_images, max=inputs.max_images,
                           asset_kind=inputs.image_kind),
-        mask=inputs.mask, last_frame=inputs.last_frame)
+        mask=inputs.mask, last_frame=inputs.last_frame,
+        references=list(ROLES) if references else [])
+
+
+async def live_catalogue() -> dict[str, JobKindInfo]:
+    """Every kind with its availability right now, the Remote GPU's included."""
+    return _catalogue(await remote_state())
 
 
 @router.get("/jobs/kinds")
@@ -399,7 +376,7 @@ async def job_kinds() -> list[JobKindInfo]:
     failed its probe, or the Remote GPU is not connected - is listed with
     `available: false` and the reason.
     """
-    return list(_catalogue(await remote_state()).values())
+    return list((await live_catalogue()).values())
 
 
 # ---- submission -----------------------------------------------------------------------------
@@ -486,6 +463,69 @@ def _resolve(kind: str, spec: Inputs, given: JobInputs) -> tuple[list[str], str 
     return [a.path for a in sources], mask_path, last_path
 
 
+def edit_request(kind: str, spec: Inputs, given: JobInputs) -> EditRequest:
+    """An edit's optional base image and its references by role, every asset checked.
+
+    With references the base image is optional and at most one: a request
+    with references and no base is "this subject in a new picture".
+    """
+    from .. import references
+
+    if len(given.images) > 1:
+        raise RequestError(
+            400, f"with inputs.references, inputs.images is at most one image to edit; "
+                 f"got {len(given.images)}", code="invalid_request", field="inputs.images",
+            suggestions=["Put the extra images under a role in inputs.references."])
+    _resolve(kind, replace(spec, min_images=0, max_images=1), given)
+    groups = []
+    skipped: list[dict[str, Any]] = []
+    for group in edit_references.bind(given.references, references.role_entries):
+        if group.reference_set is None:
+            for n, asset_id in enumerate(group.asset_ids):
+                _asset(asset_id, AssetKind.image.value, f"inputs.references.{group.role}[{n}]")
+            groups.append(group)
+            continue
+        kept = []
+        for asset_id in group.asset_ids:
+            reason = _unusable(asset_id)
+            if reason is None:
+                kept.append(asset_id)
+            else:
+                skipped.append({"role": group.role, "asset_id": asset_id,
+                                "reference_set": group.reference_set,
+                                "revision": group.revision, "reason": reason})
+        if not kept:
+            raise RequestError(
+                409, f"inputs.references.{group.role}: no image in reference set "
+                     f"{group.reference_set} revision {group.revision} can be used; each is "
+                     "in the trash, deleted or missing from disk",
+                code="conflict", field=f"inputs.references.{group.role}",
+                suggestions=["Restore an image from the trash or add one to the set."])
+        groups.append(replace(group, asset_ids=tuple(kept)))
+    return EditRequest(base=given.images[0] if given.images else None, groups=tuple(groups),
+                       skipped=tuple(skipped))
+
+
+def _unusable(asset_id: int) -> str | None:
+    """Why a reference set's entry cannot be sent, or None when it can."""
+    a = db.get_asset(asset_id)
+    if a is None:
+        return "in the trash or deleted"
+    if a.kind != AssetKind.image.value:
+        return f"a {a.kind}, not an image"
+    if not Path(a.path).exists():
+        return "missing from disk"
+    return None
+
+
+def _asset_path(asset_id: int) -> str:
+    row = db.get_asset(int(asset_id))
+    if row is None:
+        raise RequestError(404, f"asset {asset_id} does not exist or is in the trash",
+                           code="not_found", field="inputs")
+    return str(row.path)
+
+
 def _submission(result: dict[str, Any], *, duplicate: bool) -> JobSubmission:
     ids = [int(i) for i in result.get("job_ids") or [result["job_id"]]]
     return JobSubmission(job_id=int(result["job_id"]), job_ids=ids,
@@ -530,15 +570,55 @@ async def _create_job(body: JobCreate) -> JobSubmission | DryRunResult | Prepare
                 code="missing_input", field="kind",
             )
         return await _plan_job(body)
-    if body.inputs.references or body.inputs.reference_sets:
-        name = "references" if body.inputs.references else "reference_sets"
-        raise RequestError(400, f"inputs.{name} are for preset requests",
-                           code="invalid_request", field=f"inputs.{name}")
-    info = _require_known(body.kind)
     request_id, prior = duplicate_of(body.request_id, dry_run=body.dry_run)
     if prior is not None:
         return prior
+    prepared = prepare_job(body, request_id)
+    if isinstance(prepared, DryRunResult):
+        return prepared
+    await _require_runnable(prepared.info)
+    if operations.executor(prepared.kind).fans_out:
+        fanned = await images.maybe_fanout(prepared.kind, prepared.params, prepared.handler)
+        if fanned:
+            return _submission(fanned, duplicate=False)
+    return _submission(await submit(prepared.kind, prepared.params, prepared.handler,
+                                    request_id=request_id), duplicate=False)
 
+
+@dataclass(frozen=True)
+class PreparedJob:
+    """A kind-form request validated and built into the params a job stores.
+
+    `kind` is what runs, which differs from the request's for `refine`.
+    `params` may still name a combinatorial prompt; see `fanout_children`.
+    """
+    kind: str
+    params: dict[str, Any]
+    handler: Callable
+    info: JobKindInfo
+
+
+def prepare_job(body: JobCreate, request_id: str | None = None) -> PreparedJob | DryRunResult:
+    """Judge a kind-form body strictly and build its params, creating no job.
+
+    With `dry_run` nothing is written and the dry-run answer comes back.
+    Otherwise the built params come back unqueued; a refine may have written
+    its mask file. Whether the kind can run right now is not asked here.
+    """
+    assert body.kind
+    if body.inputs.reference_sets:
+        raise RequestError(400, "inputs.reference_sets are for preset requests",
+                           code="invalid_request", field="inputs.reference_sets",
+                           suggestions=["Bind a set to a role as inputs.references.<role> = "
+                                        "{reference_set, revision}."])
+    info = _require_known(body.kind)
+    takes_references = (body.kind not in tools.TOOLS and body.kind != "refine"
+                        and operations.executor(body.kind).operation == "edit")
+    if body.inputs.references and not takes_references:
+        edits = ", ".join(operations.kinds(lambda e: e.operation == "edit"))
+        raise RequestError(400, f"{body.kind} takes no inputs.references; the edit operation "
+                                f"({edits}) is the one that takes references by role",
+                           code="invalid_request", field="inputs.references")
     if body.composition is not None and (body.kind in tools.TOOLS or body.kind == "refine"):
         raise RequestError(
             400, f"{body.kind} does not compose a prompt from styles",
@@ -554,37 +634,56 @@ async def _create_job(body: JobCreate) -> JobSubmission | DryRunResult | Prepare
         built = tool.build(source, clean)
         if body.dry_run:
             return _dry(body.kind, built, 1)
-        await _require_runnable(info)
-        result = await tools.submit_tool(body.kind, body.inputs.images[0], clean,
-                                         request_id=request_id)
-        return _submission(result, duplicate=False)
+        return PreparedJob(body.kind, built, _handler(body.kind), info)
 
     if body.kind == "refine":
-        return await _create_refine(body, info, request_id)
+        return _prepare_refine(body, info, request_id)
 
     from ..variant_sets.operations import registry_specs
 
     spec = registry_specs()[body.kind]
     known = _controls_of(spec)
     clean = _validated(body.kind, body.params, known)
-    paths, mask_path, last_path = _resolve(body.kind, inputs_for(body.kind, spec), body.inputs)
-    if body.kind in _LOCAL_GPU:
+    edit = None
+    paths: list[str] = []
+    mask_path: str | None = None
+    last_path: str | None = None
+    if body.inputs.references:
+        edit = edit_request(body.kind, inputs_for(body.kind, spec), body.inputs)
+    else:
+        paths, mask_path, last_path = _resolve(body.kind, inputs_for(body.kind, spec),
+                                               body.inputs)
+    row = operations.executor(body.kind)
+    if row.loads_local_model:
         images.require_local_gpu()
     raw = {**clean, **_composed(body, known), "request_id": request_id}
-    if body.kind in _IMAGE_KINDS:
-        params = images.build_params(body.kind, raw, paths, mask_path)
+    if row.category == "image":
+        params = images.build_params(body.kind, raw, paths, mask_path, edit=edit,
+                                     path_of=_asset_path)
     else:
         params = videos.build_params(body.kind, raw, paths, last_path)
-    if body.kind in _MODEL_ACCESS:
+    if row.model_access:
         images.require_model_access(params)
     if body.dry_run:
         return _dry(body.kind, params, _would_queue(body.kind, params))
-    await _require_runnable(info)
-    handler = get_handler(body.kind)
-    if handler is None:  # pragma: no cover — every catalogued kind registers one at import
-        raise HTTPException(status_code=500, detail=f"no handler for {body.kind}")
-    fanned = await images.maybe_fanout(body.kind, params, handler) if body.kind in _FANOUT else None
-    return _submission(fanned or await submit(body.kind, params, handler), duplicate=False)
+    return PreparedJob(body.kind, params, _handler(body.kind), info)
+
+
+def fanout_children(prepared: PreparedJob) -> list[dict[str, Any]]:
+    """The params of every job `prepared` becomes: one per {a|b} combination
+    for a combinatorial prompt, otherwise just its own."""
+    if operations.executor(prepared.kind).fans_out:
+        variants = images.fanout_variants(prepared.params)
+        if variants:
+            return [{**prepared.params, **variant} for variant in variants]
+    return [dict(prepared.params)]
+
+
+def _handler(kind: str) -> Callable:
+    handler = operations.handler(kind)
+    if handler is None:  # pragma: no cover — every catalogued kind has an executor
+        raise HTTPException(status_code=500, detail=f"no handler for {kind}")
+    return handler
 
 
 def _composed(body: JobCreate, known: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -716,7 +815,7 @@ def _dry(kind: str, params: dict[str, Any], would_queue: int) -> DryRunResult:
 
 
 def _would_queue(kind: str, params: dict[str, Any]) -> int:
-    if kind not in _FANOUT or not params.get("combinatorial"):
+    if not operations.executor(kind).fans_out or not params.get("combinatorial"):
         return 1
     from ..prompt_engine import count_variants
 
@@ -790,7 +889,8 @@ def _contract(kind: str) -> tuple[dict[str, dict[str, Any]], Inputs] | None:
     from ..variant_sets.operations import registry_specs
 
     specs = registry_specs()
-    if kind not in specs or kind not in GENERATOR_INPUTS:
+    row = operations.find(kind)
+    if kind not in specs or row is None or row.category == "tool":
         return None
     spec = specs[kind]
     return _controls_of(spec), inputs_for(kind, spec)
@@ -812,8 +912,7 @@ def _require_known(kind: str) -> JobKindInfo:
 
 def _image_settings(kind: str, raw: dict[str, Any]) -> dict[str, Any]:
     """Image-job settings with no input files attached."""
-    profile = JobKind.image_local.value if kind == JobKind.control_local.value else kind
-    params = images.common_params(raw, profile)
+    params = images.common_params(raw, kind)
     if kind == JobKind.control_local.value:
         return images.control_extras(params, raw)
     if kind == JobKind.outpaint.value:
@@ -953,9 +1052,10 @@ async def dry_run_unsaved(
     if kind in tools.TOOLS:
         tool = tools.TOOLS[kind]
         clean = _validated(kind, params, {str(c["name"]): c for c in tool.controls})
-        _expect_memory(kind, Inputs(1, 1, image_kind=tool.input), images_in, mask)
+        taken = inputs_for(kind)
+        _expect_memory(kind, taken, images_in, mask)
         stand_in = Asset(
-            kind=tool.input, path="", filename="dry-run",
+            kind=taken.image_kind, path="", filename="dry-run",
             width=images_in[0].width, height=images_in[0].height,
         )
         built = tool.build(stand_in, clean)
@@ -988,15 +1088,16 @@ async def dry_run_unsaved(
     clean = _validated(kind, params, _controls_of(spec or {}))
     _expect_memory(kind, taken, images_in, mask)
     raw = {**clean, "request_id": normalized}
-    if kind in _LOCAL_GPU:
+    row = operations.executor(kind)
+    if row.loads_local_model:
         images.require_local_gpu()
-    if kind in _IMAGE_KINDS:
+    if row.category == "image":
         built = _image_settings(kind, raw)
     elif kind == JobKind.i2v.value:
         built = videos.build_params(kind, raw, ["."])
         built.pop("image_path", None)
         built.pop("last_image_path", None)
-    elif kind in _VIDEO_KINDS:
+    elif row.category == "video":
         built = videos.build_params(kind, raw)
     else:
         raise RequestError(
@@ -1004,13 +1105,13 @@ async def dry_run_unsaved(
             code="invalid_request", field="kind",
             suggestions=["Import the file, then pass its asset id."],
         )
-    if kind in _MODEL_ACCESS:
+    if row.model_access:
         images.require_model_access(built)
     return _dry(kind, built, _would_queue(kind, built))
 
 
-async def _create_refine(body: JobCreate, info: JobKindInfo,
-                         request_id: str | None) -> JobSubmission | DryRunResult:
+def _prepare_refine(body: JobCreate, info: JobKindInfo,
+                    request_id: str | None) -> PreparedJob | DryRunResult:
     """Facade: one sentence becomes an ordinary inpaint_remote or image_edit job."""
     from PIL import Image as PILImage
 
@@ -1027,11 +1128,7 @@ async def _create_refine(body: JobCreate, info: JobKindInfo,
     kind, params = _plan_refine(source, raw, paths, dry_run=body.dry_run)
     if body.dry_run:
         return _dry(kind, params, 1)
-    await _require_runnable(info)
-    handler = get_handler(kind)
-    if handler is None:
-        raise HTTPException(status_code=500, detail=f"no handler for {kind}")
-    return _submission(await submit(kind, params, handler), duplicate=False)
+    return PreparedJob(kind, params, _handler(kind), info)
 
 
 # ---- plans and replay -----------------------------------------------------------------------

@@ -5,6 +5,7 @@ import type { RecipeRun, SavedRecipe, SavedRecipeSummary } from "../api/types";
 import { RecipeForm } from "../components/RecipeForm";
 import { Button, ConfirmDialog, EmptyState, PageHeader } from "../components/ui";
 import { useStore } from "../store/useStore";
+import { paths } from "../routes/paths";
 
 /** Saved generation setups. Running one queues an ordinary job. */
 export function Recipes() {
@@ -86,7 +87,7 @@ export function Recipes() {
       setDeleting(false);
       setLoaded(null);
       setLoadedKey(null);
-      navigate("/recipes");
+      navigate(paths.recipes);
       loadList();
     } catch (error) {
       toast(`Couldn't delete: ${error instanceof Error ? error.message : error}`, "error");
@@ -102,7 +103,7 @@ export function Recipes() {
       />
       <div className="mt-2 flex gap-3 text-xs">
         <span className="text-ink">Saved generators</span>
-        <Link to="/presets" className="text-muted underline-offset-2 hover:underline">
+        <Link to={paths.presets} className="text-muted underline-offset-2 hover:underline">
           Studio presets
         </Link>
       </div>
@@ -121,7 +122,7 @@ export function Recipes() {
                 return (
                   <li key={row.id}>
                     <Link
-                      to={`/recipes/${row.slug}`}
+                      to={paths.recipe(row.slug)}
                       aria-current={active ? "page" : undefined}
                       className={`block px-3 py-3 hover:bg-panel2 ${active ? "bg-panel2" : ""}`}
                     >
@@ -157,7 +158,7 @@ export function Recipes() {
                   ) : (
                     <>
                       Queued{" "}
-                      <Link className="text-accent underline underline-offset-2" to="/queue">
+                      <Link className="text-accent underline underline-offset-2" to={paths.queue}>
                         job #{shown.job_id}
                       </Link>
                       .

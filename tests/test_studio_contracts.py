@@ -153,12 +153,12 @@ def test_settings_hold_scalars_and_structured_fields_have_their_own_place():
 
 # ---- persisted identifiers -------------------------------------------------------------
 def test_no_persisted_job_kind_is_renamed_or_removed():
-    assert {k.value for k in JobKind} == set(c.PERSISTED_KINDS)
-
-
-def test_every_logical_operation_maps_to_an_existing_kind():
-    assert set(c.KIND_FOR.values()) <= c.PERSISTED_KINDS
-    assert {op for op, _ in c.KIND_FOR} == set(c.OPERATIONS)
+    """Rows on disk carry these strings forever, so the set only grows."""
+    assert {k.value for k in JobKind} >= {
+        "image_local", "image_colab", "image_edit", "img2img", "inpaint", "inpaint_remote",
+        "outpaint", "control_local", "t2v", "i2v", "long_video", "extend_video", "upscale",
+        "face_restore", "interpolate", "detail", "matte", "region_mask",
+    }
 
 
 def test_resource_ids_are_provider_plus_exact_version():

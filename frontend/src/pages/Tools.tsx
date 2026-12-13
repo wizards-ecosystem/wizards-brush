@@ -1,16 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Asset } from "../api/types";
-import { AssetCard } from "../components/AssetCard";
+import { AssetBrowser } from "../components/AssetBrowser";
 import { CompareSlider } from "../components/CompareSlider";
 import { Icon } from "../components/icons";
 import { ProgressBar } from "../components/ProgressBar";
 import { Button, EmptyState, PageHeader } from "../components/ui";
+import { useAssetFeed, useDebounced } from "../lib/assetFeed";
+import { useJob } from "../store/selectors";
 import { useStore } from "../store/useStore";
 
 export function Tools() {
-  const assets = useStore((s) => s.assets);
-  const jobs = useStore((s) => s.jobs);
   const toast = useStore((s) => s.toast);
   const [sel, setSel] = useState<Asset | null>(null);
   const [scale, setScale] = useState(4);
@@ -18,6 +18,10 @@ export function Tools() {
   const [lastJob, setLastJob] = useState<number | null>(null);
   const [after, setAfter] = useState<Asset | null>(null);
   const [filter, setFilter] = useState<"" | "image" | "video">("");
+  const [search, setSearch] = useState("");
+  const q = useDebounced(search.trim());
+  const query = useMemo(() => ({ kind: filter || undefined, q: q || undefined }), [filter, q]);
+  const feed = useAssetFeed(query);
   // Why background matting cannot run here, if it cannot (optional dependency).
   const [matteBlocked, setMatteBlocked] = useState<string | null>(null);
   const [regionBlocked, setRegionBlocked] = useState<string | null>(null);
@@ -61,7 +65,7 @@ export function Tools() {
   };
 
   const isImg = sel?.kind === "image";
-  const job = lastJob != null ? jobs[lastJob] : null;
+  const job = useJob(lastJob);
 
   // When the tool job finishes, load its result for the before/after compare.
   const resultId = job?.status === "done" ? job.result?.asset_ids?.[0] : undefined;
@@ -73,8 +77,6 @@ export function Tools() {
         .catch(() => {});
     }
   }, [resultId]);
-
-  const shown = filter ? assets.filter((a) => a.kind === filter) : assets;
 
   return (
     <div className="grid h-full grid-cols-1 bg-bg lg:grid-cols-[minmax(0,1fr)_360px]">
@@ -129,33 +131,40 @@ export function Tools() {
         )}
 
         <section className="mt-6">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3 flex items-center justify-between gap-3">
             <div className="label mb-0">Choose source material</div>
-            <span className="technical text-[10px] text-muted">{shown.length} available</span>
+            {feed.total != null && (
+              <span className="technical text-[10px] text-muted">{feed.total} available</span>
+            )}
           </div>
-          {shown.length === 0 ? (
-            <div className="flex min-h-[360px] items-center justify-center">
-              <EmptyState
-                icon="gallery"
-                title="No material is available"
-                description="Generate or restore an asset, then return here to apply finishing tools."
-              />
-            </div>
-          ) : (
-            <div className="grid grid-cols-3 gap-2 md:grid-cols-5 xl:grid-cols-7 2xl:grid-cols-9">
-              {shown.map((asset) => (
-                <AssetCard
-                  key={asset.id}
-                  asset={asset}
-                  selected={sel?.id === asset.id}
-                  onClick={() => {
-                    setSel(asset);
-                    setAfter(null);
-                  }}
+          <label className="mb-3 block">
+            <span className="sr-only">Search source material</span>
+            <input
+              className="input text-sm"
+              placeholder="Search prompts, captions, or tags"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </label>
+          <AssetBrowser
+            feed={feed}
+            label="Source material"
+            minTileWidth={120}
+            selection={{ mode: "single", selectedId: sel?.id ?? null }}
+            onActivate={(asset) => {
+              setSel(asset);
+              setAfter(null);
+            }}
+            empty={
+              <div className="flex min-h-[360px] items-center justify-center">
+                <EmptyState
+                  icon="gallery"
+                  title="No material is available"
+                  description="Generate or restore an asset, then return here to apply finishing tools."
                 />
-              ))}
-            </div>
-          )}
+              </div>
+            }
+          />
         </section>
       </div>
 
@@ -256,7 +265,7 @@ export function Tools() {
               </Button>
               <p className="text-[11px] leading-relaxed text-muted">
                 {regionBlocked ||
-                  "Hair, face, clothes, mouth or eyes from SCHP / BiSeNet (MIT). White = change. Use it with A100 inpaint or a Variant Set."}
+                  "Hair, face, clothes, mouth or eyes from SCHP / BiSeNet (MIT). White = change. Use it with Remote GPU inpaint or a Variant Set."}
               </p>
             </div>
           </div>

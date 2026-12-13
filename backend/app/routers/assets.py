@@ -4,14 +4,15 @@ from __future__ import annotations
 import asyncio
 import io
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from .. import db, scoring
+from .. import db, evaluations, gallery, scoring
+from ..asset_paging import InvalidCursor
 from ..config import settings
 from ..models import AssetKind, AssetRead
 from .common import error_responses
@@ -40,55 +41,28 @@ async def read_metadata(image: UploadFile) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
-@router.get("/assets")
+@router.get("/assets", responses=error_responses(400))
 async def list_assets(
     limit: int = 120, offset: int = 0, kind: str | None = None, generator: str | None = None,
     favorite: bool | None = None, min_rating: int = 0, q: str | None = None,
     since_days: int | None = None, sort: str = "newest", collection_id: int | None = None,
     semantic: bool = False,
+    cursor: Annotated[str | None, Query(description=(
+        "Continue after the page that returned this `next_cursor`. Stable while assets "
+        "are added or trashed; not combinable with `offset`."))] = None,
+    exclude_generator: Annotated[
+        str | None, Query(description="Leave out this exact generator.")] = None,
+    has_findings: Annotated[bool, Query(description=(
+        "Only assets whose latest result of some check is a warning or a failure, "
+        "measured or estimated. Checks that could not run do not count."))] = False,
 ) -> dict:
-    """The gallery query.
-
-    `semantic=true` ranks by meaning rather than by whether the caption happened
-    to contain the search word. It falls back to the ordinary text search when
-    embeddings are unavailable — a search that returns keyword matches is far
-    better than one that returns an error.
-    """
-    if semantic and q:
-        ranked = await asyncio.to_thread(_semantic_ids, q, kind)
-        if ranked is not None:
-            page = ranked[offset:offset + limit]
-            rows = db.get_assets(page)
-            by_id = {a.id: a for a in rows}
-            ordered = [by_id[i] for i in page if i in by_id]
-            counts = db.duplicate_counts([a.id for a in ordered if a.id])
-            return {"items": [AssetRead.of(a, counts.get(a.id or -1, 1)) for a in ordered],
-                    "total": len(ranked), "limit": limit, "offset": offset,
-                    "ranked_by": "meaning"}
-    rows, total = db.search_assets(
-        kind=kind, generator=generator, favorite=favorite, min_rating=min_rating, q=q,
-        since_days=since_days, sort=sort, limit=limit, offset=offset,
-        collection_id=collection_id,
-    )
-    counts = db.duplicate_counts([a.id for a in rows if a.id])
-    return {"items": [AssetRead.of(a, counts.get(a.id or -1, 1)) for a in rows],
-            "total": total, "limit": limit, "offset": offset}
-
-
-def _semantic_ids(q: str, kind: str | None) -> list[int] | None:
-    """Asset ids ranked by similarity to `q`, or None if that is not possible.
-
-    None rather than an empty list: "we cannot do this" and "nothing matched"
-    call for different behaviour, and only the first should fall back to the
-    keyword search.
-    """
-    from .. import enrichment
-
-    vector = enrichment.embed_text(q)
-    if vector is None:
-        return None
-    hits = db.search_by_vector(vector, limit=500, kind=kind)
-    return [aid for aid, _score in hits] if hits else None
+    """The gallery query (see `gallery`). `semantic=true` ranks by meaning and
+    falls back to the keyword search when embeddings are unavailable."""
+    return await asyncio.to_thread(
+        gallery.search, limit=limit, offset=offset, kind=kind, generator=generator,
+        favorite=favorite, min_rating=min_rating, q=q, since_days=since_days, sort=sort,
+        collection_id=collection_id, semantic=semantic, cursor=cursor,
+        exclude_generator=exclude_generator, has_findings=has_findings)
 
 
 @router.post("/assets/{asset_id}/used")
@@ -110,12 +84,18 @@ async def mark_used(asset_id: int) -> dict:
 # ---- trash ----------------------------------------------------------------
 # Deletes are reversible now. bulk-delete and DELETE /assets/{id} move rows to
 # the trash; only /assets/trash/purge touches the filesystem.
-@router.get("/assets/trash")
-async def list_trash(limit: int = 120, offset: int = 0) -> dict:
-    rows, total = db.search_assets(limit=min(limit, 500), offset=offset,
-                                   sort="newest", deleted=True)
-    return {"items": [AssetRead.of(a) for a in rows], "total": total,
-            "limit": limit, "offset": offset}
+@router.get("/assets/trash", responses=error_responses(400))
+async def list_trash(limit: int = 120, offset: int = 0, cursor: str | None = None) -> dict:
+    """Trashed assets, newest first, paged like `GET /assets`."""
+    if cursor and offset:
+        raise HTTPException(status_code=400, detail="pass either cursor or offset, not both")
+    try:
+        found = db.page_assets(limit=min(limit, 500), offset=offset, cursor=cursor,
+                               sort="newest", deleted=True, with_total=not cursor)
+    except InvalidCursor as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    return {"items": [AssetRead.of(a) for a in found.rows], "total": found.total,
+            "limit": limit, "offset": offset, "next_cursor": found.next_cursor}
 
 
 @router.post("/assets/restore")
@@ -134,7 +114,7 @@ async def get_asset(asset_id: int) -> AssetRead:
     a = db.get_asset(asset_id)
     if not a:
         raise HTTPException(status_code=404, detail="asset not found")
-    return AssetRead.of(a)
+    return AssetRead.of(a, evaluation=evaluations.summaries([asset_id]).get(asset_id))
 
 
 @router.get("/assets/{asset_id}/file", response_class=FileResponse,

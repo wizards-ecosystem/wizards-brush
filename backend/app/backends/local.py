@@ -49,8 +49,9 @@ class LocalBackend(Backend):
         `ready` means the weights are already in the local cache, so the UI can
         distinguish "will start instantly" from "will download several GB first".
         """
+        from ..engine.identify import family_key
         from ..generators import variants
-        from ..modelprobe import family_of_model, short_name
+        from ..modelprobe import short_name
 
         out: list[ModelInfo] = []
         seen: set[str] = set()
@@ -66,7 +67,7 @@ class LocalBackend(Backend):
             out.append(ModelInfo(
                 id=model, label=f"{short_name(model)} ({variant.name})",
                 kind="image", ready=status == "ready", status=status,
-                size_gb=size, family=family_of_model(model),
+                size_gb=size, family=family_key(model),
             ))
         return out
 

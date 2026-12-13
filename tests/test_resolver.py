@@ -29,6 +29,7 @@ PRESETS = json.loads((FIXTURES / "presets.json").read_text())
 RESOURCES = {r["id"]: r for r in json.loads((FIXTURES / "resources.json").read_text())["resources"]}
 TURBO = "hf:Tongyi-MAI/Z-Image-Turbo@f332072aa78be7aecdf3ee76d5c247082da564a6"
 QWEN = "hf:Qwen/Qwen-Image-2512@25468b98e3276ca6700de15c6628e51b7de54a26"
+QWEN_EDIT = "hf:Qwen/Qwen-Image-Edit-2511@6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9"
 INK = "local:sha256:724599363a4213947b5e04d81b350a3cc1d00de796c088111d00fa3d89ad4516"
 DETAIL = "local:sha256:16af544427f8d4116611fd461474ec0710ec84d756076909611753f8ae540a92"
 SDXL = "local:sha256:4ee5a2b71615b093dca8e3a9b4c3e9405ba3f01174f9fd0714c61be36d2443b4"
@@ -448,6 +449,54 @@ def test_ids_and_a_set_for_one_role_are_ambiguous(ctx):
             inputs={"references": {"character": [11]},
                     "reference_sets": {"character": {"id": 7}}})
     assert excinfo.value.code == "ambiguous_request"
+
+
+def test_an_edit_allocates_semantic_roles_and_composes_the_model_prompt(ctx):
+    def reference_set(set_id, revision, role):
+        if role != "identity":
+            raise ResolveError(400, "wrong role", code="role_mismatch",
+                               field=f"inputs.reference_sets.{role}")
+        return {"id": set_id, "name": "Courier", "revision": revision or 4,
+                "digest": "sha256:4", "notes": "", "kind": "character",
+                "prompt": "round glasses", "entries": [{"asset_id": 11}, {"asset_id": 13}]}
+
+    ctx.reference_set = reference_set
+    plan = run(ctx, operation="edit", model=QWEN_EDIT, prompt="she reads in a cafe", allow_remote=True,
+               inputs={"images": [14], "references": {
+                   "outfit": [12], "identity": {"reference_set": 7}}})
+    assert plan["kind"] == "image_edit"
+    assert [(e["role"], e["asset_id"]) for e in plan["inputs"]["reference_plan"]] == [
+        ("base", 14), ("identity", 11), ("outfit", 12)]
+    params = plan["effective_params"]
+    assert params["reference_plan"] == plan["inputs"]["reference_plan"]
+    assert params["identity_ref"] == {"reference_set": 7, "revision": 4}
+    assert params["model_prompt"] == (
+        "Edit Picture 1: she reads in a cafe. Use the person from Picture 2 and the clothing "
+        "from Picture 3. The person: round glasses.")
+    with pytest.raises(ResolveError) as excinfo:
+        run(ctx, operation="edit", model=QWEN_EDIT, prompt="x", inputs={"images": [14], "references": {
+            "identity": [11], "outfit": [12], "pose": [13]}})
+    assert excinfo.value.code == "over_capacity"
+    with pytest.raises(ResolveError) as excinfo:
+        run(ctx, operation="edit", model=QWEN_EDIT, prompt="x",
+            inputs={"references": {"outfit": {"reference_set": 7}}})
+    assert excinfo.value.code == "role_mismatch"
+    assert excinfo.value.field == "inputs.references.outfit"
+
+
+def test_a_preset_role_reaches_the_model_after_the_base_image(ctx):
+    plan = run(ctx, preset_id="fixture/character-scene", prompt="she reads in a cafe",
+               notes="red scarf, freckles", inputs={"references": {"character": [11, 13]}})
+    assert [(e["role"], e["asset_id"]) for e in plan["inputs"]["reference_plan"]] == [
+        ("character", 11), ("character", 13)]
+    assert "identity_ref" not in plan["effective_params"]
+
+
+def test_only_the_edit_operation_takes_references(ctx):
+    with pytest.raises(ResolveError) as excinfo:
+        run(ctx, operation="text_to_image", model=QWEN, prompt="x", target="remote",
+            allow_remote=True, inputs={"references": {"identity": [11]}})
+    assert excinfo.value.status_code == 400 and "edit operation" in str(excinfo.value)
 
 
 def test_a_preset_can_bind_a_set_and_a_request_can_replace_it(ctx, monkeypatch):

@@ -115,7 +115,8 @@ OpenCV zoo SFace and YuNet:
 
     backend/app/generators/identity.py fetches face_recognition_sface_2021dec.onnx
     and face_detection_yunet_2023mar.onnx at pinned SHA-256 values for the
-    face_identity_min validator. InsightFace buffalo_l weights are research-only
+    face_identity_min validator, the remote edit identity lock and
+    scripts/identity_report.py. InsightFace buffalo_l weights are research-only
     and are not used.
 
 --------------------------------------------------------------------------------

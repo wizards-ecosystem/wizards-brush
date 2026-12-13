@@ -1,7 +1,7 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Asset } from "../api/types";
+import type { Asset, AssetQuery } from "../api/types";
 import { Gallery } from "./Gallery";
 
 const asset: Asset = {
@@ -23,6 +23,7 @@ const asset: Asset = {
 
 const mocks = vi.hoisted(() => ({
   assets: vi.fn(),
+  asset: vi.fn(),
   bulkDelete: vi.fn(),
   exportZip: vi.fn(),
   refreshAssets: vi.fn(),
@@ -34,6 +35,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../api/client", () => ({
   api: {
     assets: mocks.assets,
+    asset: mocks.asset,
     bulkDelete: mocks.bulkDelete,
     exportZip: mocks.exportZip,
   },
@@ -105,5 +107,38 @@ describe("Gallery workstation", () => {
     mocks.assetRevision = 1;
     view.rerender(<Gallery />);
     await waitFor(() => expect(mocks.assets.mock.calls.length).toBeGreaterThan(initialCalls));
+  });
+
+  it("keeps every loaded page when a new asset arrives", async () => {
+    const make = (id: number): Asset => ({ ...asset, id, meta: { prompt: `work ${id}` } });
+    let library = Array.from({ length: 400 }, (_, n) => make(400 - n));
+    mocks.assets.mockImplementation(async (query: AssetQuery) => {
+      const from = query.cursor ? library.findIndex((a) => a.id === Number(query.cursor)) + 1 : 0;
+      const items = library.slice(from, from + (query.limit ?? 60));
+      const more = from + items.length < library.length;
+      return {
+        items,
+        total: query.cursor ? null : library.length,
+        limit: 60,
+        offset: 0,
+        next_cursor: more ? String(items[items.length - 1].id) : null,
+      };
+    });
+    const user = userEvent.setup();
+    const view = render(<Gallery />);
+    // The first screen asks for a second page on its own: 120 loaded.
+    await waitFor(() => expect(mocks.assets).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("feed")).toHaveAttribute("aria-busy", "false"));
+
+    library = [make(401), ...library];
+    mocks.assetRevision = 1;
+    view.rerender(<Gallery />);
+    await screen.findByRole("button", { name: "Open image: work 401" });
+    await act(async () => {});
+
+    await user.click(screen.getByRole("button", { name: "Select all loaded assets" }));
+    expect(screen.getByText("121 selected")).toBeInTheDocument();
+    const firstPages = mocks.assets.mock.calls.filter(([query]) => !(query as AssetQuery).cursor);
+    expect(firstPages).toHaveLength(2);
   });
 });

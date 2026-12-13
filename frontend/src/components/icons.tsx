@@ -2,6 +2,7 @@ import type { ReactNode, SVGProps } from "react";
 
 export type IconName =
   | "studio"
+  | "character"
   | "make"
   | "gallery"
   | "queue"
@@ -71,6 +72,14 @@ export function Icon({
       body = (
         <>
           <path {...common} d="M4 4h6v6H4zM14 4h6v10h-6zM4 14h6v6H4zM14 18h6v2h-6z" />
+        </>
+      );
+      break;
+    case "character":
+      body = (
+        <>
+          <circle {...common} cx="12" cy="8" r="4" />
+          <path {...common} d="M4 21c.8-4.2 4-6.5 8-6.5s7.2 2.3 8 6.5" />
         </>
       );
       break;

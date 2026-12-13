@@ -1,32 +1,27 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { Asset, AssetQuery } from "../api/types";
-import { AssetCard } from "../components/AssetCard";
+import type { Asset } from "../api/types";
+import { AssetBrowser } from "../components/AssetBrowser";
 import { AssetModal } from "../components/AssetModal";
 import { CollectionBar } from "../components/CollectionBar";
 import { CompareModal } from "../components/CompareModal";
 import { Icon } from "../components/icons";
 import { SavedSearches, type SearchState } from "../components/SavedSearches";
-import { Button, ConfirmDialog, EmptyState, IconButton, Modal, PageHeader, Skeleton } from "../components/ui";
+import { Button, ConfirmDialog, EmptyState, IconButton, Modal, PageHeader } from "../components/ui";
+import { useAssetFeed, useDebounced } from "../lib/assetFeed";
 import { useStore } from "../store/useStore";
-
-const PAGE = 60;
 
 export function Gallery() {
   const refreshAssets = useStore((state) => state.refreshAssets);
   const refreshStats = useStore((state) => state.refreshStats);
   const toast = useStore((state) => state.toast);
-  const assetRevision = useStore((state) => state.assetRevision);
-  const [items, setItems] = useState<Asset[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Asset | null>(null);
+  const viewed = useRef(new Set<number>());
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [kind, setKind] = useState<"" | "image" | "video">("");
   const [search, setSearch] = useState("");
   const [favoriteOnly, setFavoriteOnly] = useState(false);
+  const [findingsOnly, setFindingsOnly] = useState(false);
   const [minimumRating, setMinimumRating] = useState(0);
   const [sort, setSort] = useState("newest");
   const [compare, setCompare] = useState<[Asset, Asset] | null>(null);
@@ -39,66 +34,44 @@ export function Gallery() {
   });
   const [filtersOpen, setFiltersOpen] = useState(false);
 
-  const query = useCallback(
-    (offset: number): AssetQuery => ({
-      limit: PAGE,
-      offset,
+  const q = useDebounced(search);
+  const query = useMemo(
+    () => ({
       sort,
-      q: search || undefined,
+      q: q || undefined,
       kind: kind || undefined,
       favorite: favoriteOnly || undefined,
       min_rating: minimumRating || undefined,
       collection_id: collectionId ?? undefined,
+      has_findings: findingsOnly || undefined,
     }),
-    [sort, search, kind, favoriteOnly, minimumRating, collectionId],
+    [sort, q, kind, favoriteOnly, minimumRating, collectionId, findingsOnly],
   );
+  const feed = useAssetFeed(query);
+  const items = feed.items;
+  const total = feed.total ?? items.length;
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const page = await api.assets(query(0));
-      setItems(page.items);
-      setTotal(page.total);
-    } catch (caught) {
-      setError(String(caught));
-    } finally {
-      setLoading(false);
-    }
-  }, [query]);
+  const [shownQuery, setShownQuery] = useState(query);
+  if (shownQuery !== query) {
+    setShownQuery(query);
+    setSelected(new Set());
+  }
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      load();
-      setSelected(new Set());
-    }, 200);
-    return () => clearTimeout(timer);
-  }, [load]);
+  const openAsset = (asset: Asset) => {
+    viewed.current.add(asset.id);
+    setOpen(asset);
+    const index = items.findIndex((item) => item.id === asset.id);
+    if (index >= items.length - 2) feed.loadMore();
+  };
 
-  // Gallery owns a filtered, paginated query, so the store's recent-assets
-  // snapshot cannot be spliced into it safely. The socket increments this
-  // invalidation signal for every committed batch item; debounce consecutive
-  // cells and re-run the authoritative query without clearing user selection.
-  useEffect(() => {
-    if (!assetRevision) return;
-    const timer = setTimeout(load, 200);
-    return () => clearTimeout(timer);
-  }, [assetRevision, load]);
-
-  const loadMore = async () => {
-    if (loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const page = await api.assets(query(items.length));
-      setItems((previous) => {
-        const seen = new Set(previous.map((asset) => asset.id));
-        return [...previous, ...page.items.filter((asset) => !seen.has(asset.id))];
-      });
-      setTotal(page.total);
-    } catch (caught) {
-      toast(`Failed to load more: ${caught}`, "error");
-    } finally {
-      setLoadingMore(false);
+  // The viewer can star, rate, tag or trash what it shows; reread those rows
+  // rather than the whole query, so the loaded pages and scroll stay put.
+  const closeViewer = () => {
+    setOpen(null);
+    const ids = [...viewed.current];
+    viewed.current.clear();
+    for (const id of ids) {
+      api.asset(id).then(feed.patch, () => feed.remove([id]));
     }
   };
 
@@ -116,8 +89,9 @@ export function Gallery() {
   const deleteSelection = async () => {
     try {
       await api.bulkDelete([...selected]);
+      feed.remove(selected);
       setSelected(new Set());
-      await Promise.all([load(), refreshAssets(), refreshStats()]);
+      await Promise.all([refreshAssets(), refreshStats()]);
       toast("Moved selection to Trash", "info");
     } catch (caught) {
       toast(`Delete failed: ${caught}`, "error");
@@ -137,6 +111,7 @@ export function Gallery() {
     search ||
     kind ||
     favoriteOnly ||
+    findingsOnly ||
     minimumRating ||
     collectionId != null ||
     sort !== "newest"
@@ -145,6 +120,7 @@ export function Gallery() {
     setSearch("");
     setKind("");
     setFavoriteOnly(false);
+    setFindingsOnly(false);
     setMinimumRating(0);
     setSort("newest");
     setCollectionId(null);
@@ -154,6 +130,7 @@ export function Gallery() {
     setSearch(state.q ?? "");
     setKind((state.kind as "" | "image" | "video") ?? "");
     setFavoriteOnly(Boolean(state.favorite));
+    setFindingsOnly(Boolean(state.has_findings));
     setMinimumRating(state.min_rating ?? 0);
     setSort(state.sort ?? "newest");
     setCollectionId(state.collection_id ?? null);
@@ -232,6 +209,22 @@ export function Gallery() {
           />
         </span>
       </button>
+      <button
+        className={`flex w-full items-center justify-between border-y border-edge py-3 text-sm ${findingsOnly ? "text-accent" : "text-muted hover:text-ink"}`}
+        onClick={() => setFindingsOnly((value) => !value)}
+        aria-pressed={findingsOnly}
+      >
+        <span className="flex items-center gap-2">
+          <Icon name="alert" size={16} /> Has findings
+        </span>
+        <span
+          className={`h-5 w-9 rounded-full p-0.5 transition-colors ${findingsOnly ? "bg-accent" : "bg-edge"}`}
+        >
+          <span
+            className={`block size-4 rounded-full bg-bg transition-transform ${findingsOnly ? "translate-x-4" : ""}`}
+          />
+        </span>
+      </button>
       {footer}
     </div>
   );
@@ -239,8 +232,8 @@ export function Gallery() {
   return (
     <div className="page-shell page-pad mx-auto max-w-[1800px]">
       <PageHeader
-        kicker="Library"
-        title="Gallery"
+        kicker="Everything you have made"
+        title="Library"
         meta={`${total} items`}
         description="Search the work, build collections, and send promising material back through the workshop."
       />
@@ -248,7 +241,7 @@ export function Gallery() {
       <div className="sticky top-0 z-20 -mx-4 mt-5 border-y border-edge bg-bg/96 px-4 py-3 sm:-mx-6 sm:px-6 xl:-mx-8 xl:px-8">
         <div className="flex items-center gap-2">
           <label className="relative min-w-0 flex-1">
-            <span className="sr-only">Search gallery</span>
+            <span className="sr-only">Search library</span>
             <Icon
               name="search"
               size={17}
@@ -283,6 +276,14 @@ export function Gallery() {
             >
               <Icon name="heart" size={14} /> Favorites
             </button>
+            <button
+              className={`btn text-xs ${findingsOnly ? "border-accent text-accent" : ""}`}
+              onClick={() => setFindingsOnly((value) => !value)}
+              aria-pressed={findingsOnly}
+              title="Images whose latest checks flagged something, measured or estimated"
+            >
+              <Icon name="alert" size={14} /> Has findings
+            </button>
             <label>
               <span className="sr-only">Minimum rating</span>
               <select
@@ -316,7 +317,7 @@ export function Gallery() {
           </div>
           <IconButton
             icon="check"
-            label="Select all shown assets"
+            label="Select all loaded assets"
             disabled={!items.length}
             onClick={() => setSelected(new Set(items.map((asset) => asset.id)))}
           />
@@ -332,6 +333,7 @@ export function Gallery() {
             min_rating: minimumRating || undefined,
             sort,
             collection_id: collectionId ?? undefined,
+            has_findings: findingsOnly || undefined,
           }}
           onApply={applySearch}
         />
@@ -339,66 +341,32 @@ export function Gallery() {
           activeId={collectionId}
           onSelect={setCollectionId}
           selectedAssets={[...selected]}
-          onChanged={load}
+          onChanged={feed.reload}
         />
       </div>
 
       <div className="mt-5">
-        {loading ? (
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8">
-            {Array.from({ length: 16 }).map((_, index) => (
-              <Skeleton key={index} className="aspect-square" />
-            ))}
-          </div>
-        ) : error ? (
-          <div className="flex min-h-[420px] items-center justify-center">
-            <EmptyState
-              icon="alert"
-              title="The gallery could not be loaded"
-              description={error}
-              action={
-                <Button icon="refresh" onClick={load}>
-                  Try again
-                </Button>
-              }
-            />
-          </div>
-        ) : items.length === 0 ? (
-          <div className="flex min-h-[420px] items-center justify-center">
-            <EmptyState
-              icon={hasFilters ? "search" : "image"}
-              title={hasFilters ? "No work matches this view" : "The gallery is waiting"}
-              description={
-                hasFilters
-                  ? "Clear or loosen the current refinements to bring more work into view."
-                  : "Generated images and videos will collect here automatically."
-              }
-              action={hasFilters ? <Button onClick={clearFilters}>Clear refinements</Button> : undefined}
-            />
-          </div>
-        ) : (
-          <>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8">
-              {items.map((asset) => (
-                <AssetCard
-                  key={asset.id}
-                  asset={asset}
-                  onClick={setOpen}
-                  selectable
-                  selected={selected.has(asset.id)}
-                  onToggleSelect={toggleSelected}
-                />
-              ))}
+        <AssetBrowser
+          feed={feed}
+          label="Gallery"
+          onActivate={openAsset}
+          selection={{ mode: "multiple", selected, onToggle: toggleSelected }}
+          minTileWidth={160}
+          empty={
+            <div className="flex min-h-[420px] items-center justify-center">
+              <EmptyState
+                icon={hasFilters ? "search" : "image"}
+                title={hasFilters ? "No work matches this view" : "The gallery is waiting"}
+                description={
+                  hasFilters
+                    ? "Clear or loosen the current refinements to bring more work into view."
+                    : "Generated images and videos will collect here automatically."
+                }
+                action={hasFilters ? <Button onClick={clearFilters}>Clear refinements</Button> : undefined}
+              />
             </div>
-            {items.length < total && (
-              <div className="flex justify-center py-8">
-                <Button loading={loadingMore} onClick={loadMore}>
-                  {loadingMore ? "Loading…" : `Load ${Math.min(PAGE, total - items.length)} more`}
-                </Button>
-              </div>
-            )}
-          </>
-        )}
+          }
+        />
       </div>
 
       {selected.size > 0 && (
@@ -457,17 +425,7 @@ export function Gallery() {
         </Modal>
       )}
 
-      {open && (
-        <AssetModal
-          asset={open}
-          list={items}
-          onNavigate={setOpen}
-          onClose={() => {
-            setOpen(null);
-            load();
-          }}
-        />
-      )}
+      {open && <AssetModal asset={open} list={items} onNavigate={openAsset} onClose={closeViewer} />}
       {compare && <CompareModal a={compare[0]} b={compare[1]} onClose={() => setCompare(null)} />}
       {confirmingDelete && (
         <ConfirmDialog

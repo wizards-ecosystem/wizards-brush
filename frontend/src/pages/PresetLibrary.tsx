@@ -5,6 +5,7 @@ import type { PresetDefinition, PresetRead, PresetSummary } from "../api/types";
 import { OriginBadge } from "../components/studio/PresetPicker";
 import { Button, EmptyState, PageHeader } from "../components/ui";
 import { useStore } from "../store/useStore";
+import { paths } from "../routes/paths";
 
 const TEMPLATE: PresetDefinition = {
   name: "New preset",
@@ -109,7 +110,7 @@ export function PresetLibrary() {
       );
       setCreating(false);
       load();
-      navigate(`/presets/${saved.id}`);
+      navigate(paths.preset(saved.id));
       void open(saved.id);
     } catch (caught) {
       fail(caught);
@@ -121,7 +122,7 @@ export function PresetLibrary() {
     try {
       const saved = await api.cloneStudioPreset(current.id, { revision: current.revision });
       load();
-      navigate(`/presets/${saved.id}`);
+      navigate(paths.preset(saved.id));
     } catch (caught) {
       fail(caught);
     }
@@ -149,7 +150,7 @@ export function PresetLibrary() {
         description="Named setups of a model, adapters, prompt template and settings. Every save is a new revision; jobs keep the one they ran."
       />
       <div className="mt-2 flex gap-3 text-xs">
-        <Link to="/recipes" className="text-muted underline-offset-2 hover:underline">
+        <Link to={paths.recipes} className="text-muted underline-offset-2 hover:underline">
           Saved generators
         </Link>
         <span className="text-ink">Studio presets</span>
@@ -189,7 +190,7 @@ export function PresetLibrary() {
               {(rows ?? []).map((row) => (
                 <li key={row.id}>
                   <Link
-                    to={`/presets/${row.id}`}
+                    to={paths.preset(row.id)}
                     aria-current={row.id === presetId ? "page" : undefined}
                     className={`block px-3 py-2.5 hover:bg-panel2 ${row.id === presetId ? "bg-panel2" : ""}`}
                   >
@@ -234,7 +235,7 @@ export function PresetLibrary() {
                   <Button
                     size="sm"
                     onClick={() =>
-                      navigate("/", { state: { presetId: current.id, revision: current.revision } })
+                      navigate(paths.studio, { state: { presetId: current.id, revision: current.revision } })
                     }
                   >
                     Open in Studio

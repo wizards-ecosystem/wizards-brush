@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, authHeaders, isAbort } from "../api/client";
-import type { Asset, GridConfig, ImageSlot, PromptHistoryItem, WildcardInfo } from "../api/types";
+import type { Asset, GridConfig, ImageSlot, Job, PromptHistoryItem, WildcardInfo } from "../api/types";
 import { AssetCard } from "../components/AssetCard";
 import { AssetModal } from "../components/AssetModal";
 import { DynamicControls, overriddenHidden, styleMap } from "../components/DynamicControls";
 import { Icon } from "../components/icons";
 import { MaskEditor } from "../components/MaskEditor";
 import { MultiImageDropzone } from "../components/MultiImageDropzone";
-import { ProgressBar } from "../components/ProgressBar";
+import { PreviewedProgressBar } from "../components/ProgressBar";
 import { XYGridPanel, GRID_HARD_CAP } from "../components/XYGridPanel";
 import { SaveRecipeDialog } from "../components/SaveRecipeDialog";
 import { Button, EmptyState, IconButton, NameDialog, SegmentedControl, Spinner } from "../components/ui";
@@ -20,7 +20,10 @@ import {
 } from "../lib/generators";
 import { apiRequestText, jobRequestFor, mcpCallText, openaiCallText, openaiMapped } from "../lib/jobApi";
 import { COMBO_CAP, estimateCombinations } from "../lib/wildcards";
+import { useShallow } from "zustand/react/shallow";
+import { isActive, useJobsById } from "../store/selectors";
 import { useStore } from "../store/useStore";
+import { paths } from "../routes/paths";
 
 const DEPTH_KEY = "gen-control-depth";
 const DRAFT_EPOCH_KEY = "wizard-brush-draft-epoch";
@@ -57,9 +60,6 @@ export function GeneratorView() {
   const spec = useStore((s) => s.specById(id || ""));
   const presets = useStore((s) => s.presets);
   const system = useStore((s) => s.system);
-  const jobs = useStore((s) => s.jobs);
-  const previews = useStore((s) => s.previews);
-  const assets = useStore((s) => s.assets);
   const toast = useStore((s) => s.toast);
   const refreshPresets = useStore((s) => s.refreshPresets);
   const refreshJobs = useStore((s) => s.refreshJobs);
@@ -247,17 +247,13 @@ export function GeneratorView() {
     (remoteBlocked
       ? "Remote GPU is disconnected. Start the remote service and update the connection in Settings."
       : "");
-  const results = useMemo(
-    () => assets.filter((a) => a.job_id != null && submitted.includes(a.job_id)),
-    [assets, submitted],
+  const results = useStore(
+    useShallow((s) => s.assets.filter((a) => a.job_id != null && submitted.includes(a.job_id))),
   );
   // Every still-active job from this session — local + Remote GPU lanes can run in
   // parallel, so several progress bars may be live at once.
-  const activeJobs = useMemo(
-    () =>
-      submitted.map((jid) => jobs[jid]).filter((j) => j && (j.status === "running" || j.status === "queued")),
-    [jobs, submitted],
-  );
+  const sessionJobs = useJobsById(submitted);
+  const activeJobs = useMemo(() => sessionJobs.filter((j): j is Job => isActive(j)), [sessionJobs]);
 
   const set = (name: string, value: any) =>
     setValues((v) => ({
@@ -343,7 +339,7 @@ export function GeneratorView() {
         setSubmitted((s) => [...s, ...r.job_ids]);
         toast(`Queued grid of ${r.job_ids.length} jobs`, "success");
         refreshJobs();
-        navigate(`/grid/${r.group_id}`);
+        navigate(paths.grid(r.group_id));
         return;
       }
 
@@ -829,7 +825,7 @@ export function GeneratorView() {
               <div className="mb-6 grid gap-3 border-l-[3px] border-accent bg-panel px-4 py-3 xl:grid-cols-2">
                 {activeJobs.map((job) => (
                   <div key={job.id} className="min-w-0">
-                    <ProgressBar job={job} preview={previews[job.id]} />
+                    <PreviewedProgressBar job={job} />
                     <Button
                       variant="quiet"
                       size="sm"
@@ -903,7 +899,7 @@ export function GeneratorView() {
           onSaved={(recipe) => {
             setSaveRecipe(false);
             toast(`Saved recipe ${recipe.name}`, "success");
-            navigate(`/recipes/${recipe.slug}`);
+            navigate(paths.recipe(recipe.slug));
           }}
         />
       )}

@@ -28,11 +28,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .. import operations
+from ..edit_references import Binding, EditRequest, RoleGroup, SetRef
+from ..engine.families import required_for
+from ..engine.identify import Evidence, for_model
 from ..problems import RequestError
 from . import contracts
 
@@ -47,8 +51,6 @@ MANAGED = frozenset({"prompt", "negative_prompt", "loras", "finish_steps", "mode
 # Keys a builder adds that are inputs (paths) or transport, never plan content.
 _PATH_KEYS = frozenset({"image_path", "image_paths", "mask_path", "last_image_path",
                         "request_id"})
-_IMAGE_KINDS = frozenset({"image_local", "image_colab", "img2img", "inpaint", "inpaint_remote",
-                          "outpaint", "image_edit", "control_local"})
 _VIDEO_ENGINE = {"video": "wan", "video_hunyuan": "hunyuan", "video_ltx": "ltx"}
 _NORMALIZED_WHY = {
     "steps": "the quality tier sets the step count unless quality is Custom",
@@ -104,8 +106,9 @@ class ResolveInputs(BaseModel):
     images: list[int] = Field(default_factory=list, max_length=8)
     mask: int | None = None
     last_frame: int | None = None
-    # role -> asset ids, for the roles the preset declares.
-    references: dict[str, list[int]] = Field(default_factory=dict)
+    # role -> asset ids or {reference_set, revision}: the roles the preset
+    # declares, and for an edit also the semantic roles (references.ROLES).
+    references: dict[str, Binding] = Field(default_factory=dict)
     # role -> a reference set to fill that role from; replaces a set the
     # preset binds. A role takes ids or a set, never both.
     reference_sets: dict[str, ReferenceBinding] = Field(default_factory=dict)
@@ -349,8 +352,9 @@ def _resolve(request: ResolveRequest, ctx: Context,
     chosen = next((c for c in candidates if c["target"] == target and c["slot"]), None)
     # No slot serves this model on the chosen target: there is no kind to run.
     # Building one anyway would run the lane's default model in its place.
-    kind = (contracts.KIND_FOR.get((operation, target))
-            if chosen is not None and target is not None else None)
+    executor = (operations.executor_for(operation, target)
+                if chosen is not None and target is not None else None)
+    kind = executor.kind if executor is not None else None
     if chosen is None:
         offered = [c for c in candidates if c["slot"]]
         blockers.append(_issue(
@@ -375,7 +379,7 @@ def _resolve(request: ResolveRequest, ctx: Context,
     known: dict[str, dict[str, Any]] = {str(c["name"]): c for c in (spec or {}).get("controls", [])}
 
     values, origins, changed = _settings(request, preset, known, slot, model_origin, warnings)
-    bound = _reference_sets(request, preset, ctx)
+    bound = _reference_sets(request, preset, ctx, operation)
     set_notes = [b["notes"] for role, b in bound.items()
                  if b["notes"] and preset is not None
                  and any(r.role == role and r.notes_in_prompt for r in preset.references)]
@@ -399,7 +403,8 @@ def _resolve(request: ResolveRequest, ctx: Context,
             "validation_spec": _validation_spec(preset),
             "warnings": warnings, "readiness": _readiness(blockers, warnings),
         }
-    inputs, paths, mask_path, last_path = _inputs(request, preset, kind, specs, ctx, bound)
+    inputs, paths, mask_path, last_path, edit = _inputs(request, preset, kind, specs, ctx, bound,
+                                                        operation)
     origins["seed"] = seed_origin
     sent = len(inputs["images"]) + sum(len(v) for v in inputs["references"].values()) + \
         (1 if inputs["mask"] else 0) + (1 if inputs["last_frame"] else 0)
@@ -420,7 +425,10 @@ def _resolve(request: ResolveRequest, ctx: Context,
     if finish:
         raw["finish_steps"] = finish
     effective, normalized = _effective(kind if spec is not None else None, raw, paths, mask_path,
-                                       last_path, origins, warnings)
+                                       last_path, origins, warnings, edit=edit,
+                                       path_of=lambda asset_id: str(ctx.asset(asset_id).path))
+    if "reference_plan" in effective:
+        inputs["reference_plan"] = effective["reference_plan"]
     if loras and contracts.canonical_json(effective.get("loras")) != contracts.canonical_json(loras):
         # The builder could not read an adapter the catalogue listed (moved or
         # replaced since the last scan). Running would silently drop it.
@@ -558,14 +566,12 @@ def _model_facts(model_id: str, row: Any) -> dict[str, Any]:
     repo, revision = "", ""
     if model_id.startswith("hf:"):
         repo, _, revision = model_id[3:].rpartition("@")
-    from ..modelprobe import family_of_model
-
-    if row is not None:
-        verification = row.verification
-        family = row.family or family_of_model(repo)
+    identified = for_model(repo)
+    verification = row.verification if row is not None else "unverified"
+    if identified.evidence is not Evidence.CLASS_NAME and row is not None and row.family:
+        family = row.family
     else:
-        verification = "unverified"
-        family = family_of_model(repo) if repo else "unknown"
+        family = identified.family
     if revision == "unpinned":
         verification = "legacy_unverified"
     return {"resource": model_id, "repo": repo, "revision": "" if revision == "unpinned" else revision,
@@ -575,6 +581,11 @@ def _model_facts(model_id: str, row: Any) -> dict[str, Any]:
 def _serves(slot: Slot, operation: str, target: str, model_id: str, ctx: Context) -> bool:
     if slot.target != target or ctx.resource_for_repo(slot.repo) != model_id:
         return False
+    needed = required_for(operation, target)
+    if target == "local" and needed is not None and not for_model(slot.repo).allows(needed):
+        return False
+    if operation == "edit" and target == "local":
+        return slot.role == "image"
     if operation == "edit" or (operation == "inpaint" and target == "remote"):
         return slot.role == "edit"
     if operation in {"text_to_video", "image_to_video", "long_video"}:
@@ -590,9 +601,10 @@ def _candidates(operation: str, model_id: str, ctx: Context) -> list[dict[str, A
     out = []
     slots = ctx.slots()
     for target in ("local", "remote"):
-        kind = contracts.KIND_FOR.get((operation, target))
-        if kind is None:
+        executor = operations.executor_for(operation, target)
+        if executor is None:
             continue
+        kind = executor.kind
         slot = next((s for s in slots if _serves(s, operation, target, model_id, ctx)), None)
         issues: list[dict[str, Any]] = []
         if slot is None:
@@ -918,35 +930,83 @@ def _finish(request: ResolveRequest, preset: contracts.PresetDefinition | None, 
     return steps
 
 
+def _given(request: ResolveRequest) -> tuple[dict[str, list[int]], dict[str, ReferenceBinding]]:
+    """The request's roles as (asset ids by role, set bindings by role).
+
+    A set may be named in ``references`` as ``{reference_set, revision}`` or
+    in ``reference_sets`` as ``{id, revision}``; naming one role twice, or
+    with both ids and a set, is ambiguous.
+    """
+    given = request.inputs
+    ids: dict[str, list[int]] = {}
+    sets: dict[str, ReferenceBinding] = {}
+    for role, value in given.references.items():
+        if isinstance(value, SetRef):
+            sets[role] = ReferenceBinding(id=value.reference_set, revision=value.revision)
+        else:
+            ids[role] = list(value)
+    for role, binding in given.reference_sets.items():
+        if role in given.references:
+            what = "a reference set" if role in sets else "asset ids"
+            raise _bad(f"the {role} role was given both {what} and a reference set; send one",
+                       f"inputs.reference_sets.{role}", code="ambiguous_request")
+        sets[role] = binding
+    return ids, sets
+
+
+def _allowed_roles(preset: contracts.PresetDefinition | None, operation: str) -> list[str]:
+    """The roles a request may fill: the preset's, and for an edit the semantic roles."""
+    from ..references import ROLES
+
+    declared = [r.role for r in (preset.references if preset else [])]
+    if operation != "edit":
+        return declared
+    return [*declared, *(role for role in ROLES if role not in declared)]
+
+
+def _refuse_references(operation: str, roles: Sequence[str], field: str) -> None:
+    if operation != "edit" and roles:
+        raise _bad(f"{operation.replace('_', ' ')} takes no references; the edit operation is "
+                   "the one that takes references by role", f"{field}.{roles[0]}")
+
+
 def _reference_sets(request: ResolveRequest, preset: contracts.PresetDefinition | None,
-                    ctx: Context) -> dict[str, dict[str, Any]]:
+                    ctx: Context, operation: str = "edit") -> dict[str, dict[str, Any]]:
     """The reference set behind each role, at the revision this plan pins.
 
     A request's binding replaces the preset's. A role filled with explicit
     ids uses no set; naming both for one role is ambiguous and refused.
     """
-    given = request.inputs
+    ids, sets = _given(request)
+    allowed = _allowed_roles(preset, operation)
     roles = {r.role: r for r in (preset.references if preset else [])}
-    for role in given.reference_sets:
-        if role not in roles:
+    for role in sets:
+        if role not in allowed:
             raise _bad(f"this setup has no {role!r} reference role",
-                       f"inputs.reference_sets.{role}", valid_options=list(roles))
-        if role in given.references:
-            raise _bad(f"the {role} role was given both asset ids and a reference set; send one",
-                       f"inputs.reference_sets.{role}", code="ambiguous_request")
+                       f"inputs.reference_sets.{role}", valid_options=allowed)
     bound: dict[str, dict[str, Any]] = {}
-    for role, declared in roles.items():
-        if role in given.references:
+    for role in allowed:
+        if role in ids:
             continue
-        binding = given.reference_sets.get(role)
+        declared = roles.get(role)
+        binding = sets.get(role)
         set_id, revision = ((binding.id, binding.revision) if binding is not None
-                            else (declared.reference_set, None))
+                            else (declared.reference_set if declared else None, None))
         if set_id is None:
             continue
         if ctx.reference_set is None:
             raise _bad("reference sets are not available here", f"inputs.reference_sets.{role}")
-        bound[role] = {**ctx.reference_set(int(set_id), revision, role),
-                       "origin": "override" if binding is not None else "preset"}
+        try:
+            found = ctx.reference_set(int(set_id), revision, role)
+        except RequestError as error:
+            if role not in request.inputs.references:
+                raise
+            raise ResolveError(error.status_code, str(error.detail), code=error.code,
+                               field=f"inputs.references.{role}",
+                               valid_options=error.valid_options,
+                               suggestions=error.suggestions) from None
+        bound[role] = {**found, "origin": "override" if binding is not None else "preset"}
+    _refuse_references(operation, [*ids, *bound], "inputs.references")
     return bound
 
 
@@ -965,25 +1025,34 @@ def _validation_spec(preset: contracts.PresetDefinition | None) -> dict[str, Any
 
 def _inputs(request: ResolveRequest, preset: contracts.PresetDefinition | None,
             kind: str | None, specs: dict[str, dict[str, Any]], ctx: Context,
-            bound: dict[str, dict[str, Any]] | None = None,
-            ) -> tuple[dict[str, Any], list[str], str | None, str | None]:
+            bound: dict[str, dict[str, Any]] | None = None, operation: str = "edit",
+            ) -> tuple[dict[str, Any], list[str], str | None, str | None, EditRequest | None]:
+    """The plan's input record, the positional input paths, and for an edit
+    with references the role groups the job builder allocates to the model."""
     from ..routers.job_api import inputs_for
 
     given = request.inputs
     bound = bound or {}
+    ids_by_role, _sets = _given(request)
+    allowed = _allowed_roles(preset, operation)
     roles = {r.role: r for r in (preset.references if preset else [])}
-    for role in given.references:
-        if role not in roles:
+    for role in ids_by_role:
+        if role not in allowed:
             raise _bad(f"this setup has no {role!r} reference role", f"inputs.references.{role}",
-                       valid_options=list(roles))
+                       valid_options=allowed)
+    _refuse_references(operation, list(ids_by_role), "inputs.references")
     images = list(given.images)
     references: dict[str, list[dict[str, Any]]] = {}
-    for role, declared in roles.items():
+    groups: list[RoleGroup] = []
+    for role in allowed:
+        declared = roles.get(role)
         from_set = bound.get(role)
+        if declared is None and from_set is None and role not in ids_by_role:
+            continue
         entries = (from_set["entries"] if from_set is not None
-                   else [{"asset_id": i} for i in given.references.get(role, [])])
+                   else [{"asset_id": i} for i in ids_by_role.get(role, [])])
         ids = [int(e["asset_id"]) for e in entries]
-        if not declared.min <= len(ids) <= declared.max:
+        if declared is not None and not declared.min <= len(ids) <= declared.max:
             want = (str(declared.min) if declared.min == declared.max
                     else f"{declared.min}-{declared.max}")
             # A set is never truncated to fit: dropping references silently
@@ -1004,7 +1073,21 @@ def _inputs(request: ResolveRequest, preset: contracts.PresetDefinition | None,
                 item["note"] = entry["note"]
             role_entries.append(item)
         references[role] = role_entries
-        images.extend(ids)
+        if operation != "edit":
+            images.extend(ids)
+        elif ids:
+            groups.append(RoleGroup(
+                role, tuple(ids),
+                reference_set=int(from_set["id"]) if from_set is not None else None,
+                revision=int(from_set["revision"]) if from_set is not None else None,
+                kind=str(from_set.get("kind") or "generic") if from_set is not None else "",
+                prompt=str(from_set.get("prompt") or "") if from_set is not None else ""))
+    edit = None
+    if groups:
+        if len(given.images) > 1:
+            raise _bad(f"with references, inputs.images is at most one image to edit; got "
+                       f"{len(given.images)}", "inputs.images")
+        edit = EditRequest(base=given.images[0] if given.images else None, groups=tuple(groups))
     entries = [_asset_entry(i, "image", f"inputs.images.{n}", ctx)
                for n, i in enumerate(given.images)]
     mask = _asset_entry(given.mask, "image", "inputs.mask", ctx) if given.mask else None
@@ -1012,6 +1095,8 @@ def _inputs(request: ResolveRequest, preset: contracts.PresetDefinition | None,
             if given.last_frame else None)
     if kind is not None:
         spec = inputs_for(kind, specs.get(kind))
+        if edit is not None:
+            spec = replace(spec, min_images=0, max_images=1)
         if not spec.min_images <= len(images) <= spec.max_images:
             want = (str(spec.min_images) if spec.min_images == spec.max_images
                     else f"{spec.min_images}-{spec.max_images}")
@@ -1039,7 +1124,7 @@ def _inputs(request: ResolveRequest, preset: contracts.PresetDefinition | None,
             role: {k: b[k] for k in ("id", "name", "revision", "digest", "origin")}
             for role, b in bound.items()}
     return (record, paths, ctx.asset(given.mask).path if given.mask else None,
-            ctx.asset(given.last_frame).path if given.last_frame else None)
+            ctx.asset(given.last_frame).path if given.last_frame else None, edit)
 
 
 def _asset_entry(asset_id: int, kind: str, field: str, ctx: Context) -> dict[str, Any]:
@@ -1058,7 +1143,9 @@ def _asset_entry(asset_id: int, kind: str, field: str, ctx: Context) -> dict[str
 
 def _effective(kind: str | None, raw: dict[str, Any], paths: list[str], mask_path: str | None,
                last_path: str | None, origins: dict[str, str],
-               warnings: list[dict[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+               warnings: list[dict[str, Any]], *, edit: EditRequest | None = None,
+               path_of: Callable[[int], str] | None = None,
+               ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Run the job builder exactly as submission will, and say what it changed."""
     if kind is None:
         return {}, []
@@ -1067,10 +1154,18 @@ def _effective(kind: str | None, raw: dict[str, Any], paths: list[str], mask_pat
     from ..routers import images, videos
 
     try:
-        if kind in _IMAGE_KINDS:
-            built = images.build_params(kind, dict(raw), paths, mask_path)
+        if operations.executor(kind).category == "image":
+            built = images.build_params(kind, dict(raw), paths, mask_path, edit=edit,
+                                        path_of=path_of)
         else:
             built = videos.build_params(kind, dict(raw), paths, last_path)
+    except ResolveError:
+        raise
+    except RequestError as error:
+        raise ResolveError(error.status_code, str(error.detail), code=error.code,
+                           field=error.field or "settings", valid_options=error.valid_options,
+                           suggestions=error.suggestions, retryable=error.retryable,
+                           state=error.state) from None
     except HTTPException as error:
         raise _bad(str(error.detail), "settings") from None
     effective = {k: v for k, v in built.items() if k not in _PATH_KEYS}

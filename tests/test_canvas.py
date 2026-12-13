@@ -277,24 +277,25 @@ def test_a_finished_job_comes_back_as_a_layer_in_place(client):
 # ---- MCP ------------------------------------------------------------------------------------
 def test_mcp_and_http_share_one_document_and_one_renderer(client):
     red = _asset()
-    made = _call("create_canvas", {"name": f"mcp {uuid.uuid4().hex[:6]}",
-                                   "document": _doc(_layer("a", red))}).structured_content
+    made = _call("canvas", {"action": "create", "body": {
+        "name": f"mcp {uuid.uuid4().hex[:6]}", "document": _doc(_layer("a", red))}}
+                 ).structured_content
     assert made["client"] == "mcp" and made["revision"] == 1
     http = client.get(f"/api/canvas/{made['id']}").json()
     assert http["digest"] == made["digest"]
     blue = _asset((0, 0, 255, 255))
-    added = _call("add_canvas_layer", {"canvas": made["id"], "base_revision": 1,
-                                       "asset_id": blue}).structured_content
+    added = _call("canvas", {"action": "add_layer", "canvas": made["id"],
+                             "body": {"base_revision": 1, "asset_id": blue}}).structured_content
     assert added["revision"] == 2
-    stale = _call("save_canvas", {"canvas": made["id"], "base_revision": 1,
-                                  "document": _doc(_layer("a", red))})
-    assert stale.is_error and "revision_conflict" in stale.content[0].text
-    listed = _call("list_canvases", {}).structured_content["canvases"]
+    stale = _call("canvas", {"action": "save", "canvas": made["id"], "body": {
+        "base_revision": 1, "document": _doc(_layer("a", red))}})
+    assert stale.is_error and stale.structured_content["code"] == "revision_conflict"
+    listed = _call("canvas", {"action": "list"}).structured_content["canvases"]
     assert made["id"] in [p["id"] for p in listed]
-    flat = _call("flatten_canvas", {"canvas": made["id"]}).structured_content
+    flat = _call("canvas", {"action": "flatten", "canvas": made["id"]}).structured_content
     via_http = client.post(f"/api/canvas/{made['id']}/flatten", json={}).json()
     first, second = db.get_asset(flat["asset_id"]), db.get_asset(via_http["asset_id"])
     with Image.open(first.path) as a, Image.open(second.path) as b:
         assert a.convert("RGBA").tobytes() == b.convert("RGBA").tobytes()
-    assert _call("get_canvas", {"canvas": made["id"], "revision": 1}).structured_content[
-        "revision"] == 1
+    assert _call("canvas", {"action": "get", "canvas": made["id"], "revision": 1}
+                 ).structured_content["revision"] == 1

@@ -24,6 +24,7 @@ import time
 from typing import Any
 
 from ..config import settings
+from ..operations import executors
 from . import contracts
 
 POLICY_KEY = "routing_policy"
@@ -80,12 +81,9 @@ def _versions() -> dict[str, str]:
 
 
 def _kinds_for(target: str, specs: dict[str, Any]) -> tuple[list[str], list[str]]:
-    operations, kinds = [], []
-    for (operation, where), kind in contracts.KIND_FOR.items():
-        if where == target and kind in specs:
-            operations.append(operation)
-            kinds.append(kind)
-    return sorted(set(operations)), sorted(set(kinds))
+    offered = [e for e in executors(lambda e: e.category != "tool" and e.backend == target)
+               if e.kind in specs]
+    return sorted({e.operation for e in offered}), sorted({e.kind for e in offered})
 
 
 def local_report(specs: dict[str, Any] | None = None) -> dict[str, Any]:

@@ -158,7 +158,7 @@ The worker prints its URL on startup:
 https://<pod-id>-8000.proxy.runpod.net
 ```
 
-Paste it into **Settings → Remote GPU**, with the same secret. The pod id is stable
+Paste it into **Models and hardware -> Connection**, with the same secret. The pod id is stable
 across stop/start, so this URL is worth saving.
 
 The app's Diagnosis page should then report the GPU, the feature list, model

@@ -3,17 +3,18 @@ from __future__ import annotations
 
 import contextlib
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import delete as sa_delete
-from sqlalchemy import event, func
+from sqlalchemy import event, func, or_
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, col, create_engine, desc, select
 
-from . import migrations
+from . import asset_paging, migrations
 from .config import settings
 from .models import (
     Asset,
@@ -21,12 +22,16 @@ from .models import (
     AssetKind,
     Collection,
     CollectionItem,
+    Correction,
+    Evaluation,
     ExecutionPlan,
+    FaceEmbedding,
     Job,
     JobStatus,
     PromptHistory,
     Recipe,
     RecipeRevision,
+    Turn,
     UserPreset,
     VariantItem,
     VariantSet,
@@ -207,7 +212,7 @@ def create_job_once(
     model_key: str | None = None,
     request_id: str | None = None,
     client: str | None = None,
-    plan_id: int | None = None,
+    plan: ExecutionPlan | None = None,
     request_digest: str | None = None,
     backend_id: str | None = None,
 ) -> tuple[Job, bool]:
@@ -216,10 +221,18 @@ def create_job_once(
     The unique index is the authority. A read-before-write check alone races
     when two retried requests arrive together; catching the constraint turns
     both callers into the same durable job identity.
+
+    `plan` is the job's ExecutionPlan, written in the same transaction, so a
+    request that loses the race leaves no plan behind.
     """
     with session() as s:
         from .client_tag import current as current_client
 
+        plan_id = None
+        if plan is not None:
+            s.add(plan)
+            s.flush()
+            plan_id = plan.id
         job = Job(kind=kind, params_json=json.dumps(stamp_params(params)), group_id=group_id,
                   model_key=model_key, request_id=request_id,
                   client=current_client() if client is None else client,
@@ -311,6 +324,8 @@ def list_jobs(limit: int = 100, status: str | None = None) -> list[Job]:
 
 
 def update_job(job_id: int, **fields: Any) -> Job | None:
+    if "status" in fields:
+        raise ValueError("a job's status changes only through set_job_status")
     with session() as s:
         job = s.get(Job, job_id)
         if not job:
@@ -343,34 +358,73 @@ def set_progress(job_id: int, frac: float, message: str = "") -> None:
         s.commit()
 
 
-def mark_running(job_id: int) -> None:
-    update_job(job_id, status=JobStatus.running.value, started_at=datetime.now(UTC),
-               progress=0.0, message="starting")
+# The states a job may enter each status from. A terminal row never leaves its
+# state through here, so a writer that lost a race (a cancel that settled the
+# row first, a lane starting a job already canceled) is refused, not obeyed.
+_ENTERED_FROM: dict[JobStatus, frozenset[JobStatus]] = {
+    JobStatus.running: frozenset({JobStatus.queued}),
+    JobStatus.done: frozenset({JobStatus.queued, JobStatus.running}),
+    JobStatus.error: frozenset({JobStatus.queued, JobStatus.running}),
+    JobStatus.canceled: frozenset({JobStatus.queued, JobStatus.running}),
+}
 
 
-def mark_done(job_id: int, result: dict[str, Any]) -> None:
-    update_job(job_id, status=JobStatus.done.value, finished_at=datetime.now(UTC),
-               progress=1.0, message="done", result=result)
+def _transition(job_id: int, to: JobStatus, sources: frozenset[JobStatus],
+                fields: dict[str, Any]) -> bool:
+    values = {("result_json" if k == "result" else k): (json.dumps(v) if k == "result" else v)
+              for k, v in fields.items()}
+    with session() as s:
+        outcome = s.execute(
+            sa_update(Job)
+            .where(Job.id == job_id,  # type: ignore[arg-type]
+                   col(Job.status).in_([source.value for source in sources]))
+            .values(status=to.value, **values)
+        )
+        s.commit()
+        return bool(outcome.rowcount)  # type: ignore[attr-defined]
 
 
-def mark_canceled(job_id: int, message: str, result: dict[str, Any] | None = None) -> None:
-    fields: dict[str, Any] = {
-        "status": JobStatus.canceled.value,
-        "finished_at": datetime.now(UTC),
-        "message": message,
-    }
+def set_job_status(job_id: int, to: JobStatus, **fields: Any) -> bool:
+    """Move a job to `to` if its current status may lead there; False if not."""
+    return _transition(job_id, to, _ENTERED_FROM[to], fields)
+
+
+SUPERSEDED = "superseded by retry #"
+
+
+def supersede_failed_job(job_id: int, message: str) -> bool:
+    """Retire a failed job whose Retry has been accepted (error -> canceled)."""
+    return _transition(job_id, JobStatus.canceled, frozenset({JobStatus.error}),
+                       {"message": message})
+
+
+def is_superseded(job: Job) -> bool:
+    return job.status == JobStatus.canceled.value and job.message.startswith(SUPERSEDED)
+
+
+def mark_running(job_id: int) -> bool:
+    return set_job_status(job_id, JobStatus.running, started_at=datetime.now(UTC),
+                          progress=0.0, message="starting")
+
+
+def mark_done(job_id: int, result: dict[str, Any]) -> bool:
+    return set_job_status(job_id, JobStatus.done, finished_at=datetime.now(UTC),
+                          progress=1.0, message="done", result=result)
+
+
+def mark_canceled(job_id: int, message: str, result: dict[str, Any] | None = None) -> bool:
+    fields: dict[str, Any] = {"finished_at": datetime.now(UTC), "message": message}
     if result is not None:
         fields["result"] = result
-    update_job(job_id, **fields)
+    return set_job_status(job_id, JobStatus.canceled, **fields)
 
 
 def mark_error(
     job_id: int, err: str, tip: str = "", result: dict[str, Any] | None = None,
-) -> None:
+) -> bool:
     """Record a failure. `tip` is the actionable sentence the UI leads with; the
     traceback stays in `error` behind a disclosure."""
     fields: dict[str, Any] = {
-        "status": JobStatus.error.value,
         "finished_at": datetime.now(UTC),
         "error": err,
         "message": "error",
@@ -378,7 +432,7 @@ def mark_error(
     }
     if result is not None:
         fields["result"] = result
-    update_job(job_id, **fields)
+    return set_job_status(job_id, JobStatus.error, **fields)
 
 
 def asset_ids_for_job(job_id: int) -> list[int]:
@@ -452,6 +506,9 @@ def clear_all() -> dict:
         # Bulk DELETE — loading every row just to delete it would drag a large
         # library through the ORM one object at a time.
         s.execute(sa_delete(Asset))
+        s.execute(sa_delete(FaceEmbedding))
+        s.execute(sa_delete(Evaluation))
+        s.execute(sa_delete(Correction))
         s.execute(sa_delete(Job))
         # Variant Sets are execution records of the jobs just wiped; recipes are
         # definitions the user wrote, and survive like presets do. Saved
@@ -557,6 +614,14 @@ def purge_deleted(ids: list[int] | None = None, older_than_days: int | None = No
         for a in rows:
             _unlink_asset_files(a)
             s.delete(a)
+        if rows:
+            gone = [a.id for a in rows]
+            s.execute(sa_delete(FaceEmbedding).where(
+                FaceEmbedding.asset_id.in_(gone)))  # type: ignore[attr-defined]
+            s.execute(sa_delete(Evaluation).where(col(Evaluation.asset_id).in_(gone)))
+            s.execute(sa_delete(Correction).where(or_(
+                col(Correction.root_asset_id).in_(gone), col(Correction.asset_id).in_(gone),
+                col(Correction.output_asset_id).in_(gone))))
         s.commit()
         return len(rows)
 
@@ -631,6 +696,77 @@ def set_asset_grade(asset_id: int, grade: dict[str, Any], rating: int) -> Asset 
         return a
 
 
+@dataclass(frozen=True)
+class AssetFilter:
+    """The gallery's filters, applied to any query over `asset`.
+
+    The trash is a separate view, so every normal query hides it; `deleted`
+    opts in, rather than leaking soft-deleted rows into search, stats, exports
+    and the "more like this" pickers.
+    """
+    kind: str | None = None
+    generator: str | None = None
+    exclude_generator: str | None = None
+    favorite: bool | None = None
+    min_rating: int = 0
+    q: str | None = None
+    since_days: int | None = None
+    deleted: bool = False
+    collection_id: int | None = None
+    has_findings: bool = False
+
+    def apply(self, stmt, live=Asset.deleted_at.is_(None)):  # type: ignore[union-attr]
+        stmt = stmt.where(Asset.deleted_at.is_not(None) if self.deleted  # type: ignore[union-attr]
+                          else live)
+        if self.kind:
+            stmt = stmt.where(Asset.kind == self.kind)
+        if self.generator:
+            stmt = stmt.where(Asset.generator.like(f"{self.generator}%"))  # type: ignore[attr-defined]
+        if self.exclude_generator:
+            stmt = stmt.where(Asset.generator != self.exclude_generator)
+        if self.favorite is not None:
+            stmt = stmt.where(Asset.favorite == self.favorite)
+        if self.min_rating:
+            stmt = stmt.where(Asset.rating >= self.min_rating)
+        if self.q:
+            like = f"%{self.q}%"
+            stmt = stmt.where(
+                (Asset.meta_json.ilike(like)) | (Asset.tags_json.ilike(like))  # type: ignore[attr-defined]
+                | (Asset.caption.ilike(like))  # type: ignore[attr-defined]  # Florence-2 captions are searchable
+            )
+        if self.has_findings:
+            # The latest row of some check is a warning or a failure.
+            latest = select(func.max(Evaluation.id)).group_by(col(Evaluation.asset_id),
+                                                              col(Evaluation.check))
+            stmt = stmt.where(col(Asset.id).in_(
+                select(Evaluation.asset_id).where(col(Evaluation.id).in_(latest),
+                                                  col(Evaluation.status).in_(("warn", "fail")))))
+        if self.collection_id is not None:
+            member_ids = select(CollectionItem.asset_id).where(
+                CollectionItem.collection_id == self.collection_id)
+            stmt = stmt.where(Asset.id.in_(member_ids))  # type: ignore[union-attr]
+        if self.since_days:
+            cutoff = datetime.now(UTC) - timedelta(days=self.since_days)
+            stmt = stmt.where(Asset.created_at >= cutoff)
+        return stmt
+
+
+def matching_ids(ids: list[int], where: AssetFilter) -> list[int]:
+    """`ids` that pass `where`, in the order given, from one query."""
+    if not ids:
+        return []
+    with session() as s:
+        found = set(s.exec(where.apply(select(Asset.id).where(col(Asset.id).in_(ids)))))
+    return [i for i in ids if i in found]
+
+
+@dataclass(frozen=True)
+class AssetPage:
+    rows: list[Asset]
+    total: int | None
+    next_cursor: str | None
+
+
 def search_assets(
     *, kind: str | None = None, generator: str | None = None, favorite: bool | None = None,
     min_rating: int = 0, q: str | None = None, since_days: int | None = None,
@@ -638,59 +774,59 @@ def search_assets(
     collection_id: int | None = None,
 ) -> tuple[list[Asset], int]:
     """Filtered, paginated gallery query. Returns (rows, total_matching)."""
-    def _filtered(stmt):
-        # The trash is a separate view, so every normal query hides it. Opt in
-        # with deleted=True rather than leaking soft-deleted rows into search,
-        # stats, exports and the "more like this" pickers.
-        stmt = stmt.where(Asset.deleted_at.is_not(None) if deleted  # type: ignore[union-attr]
-                          else Asset.deleted_at.is_(None))  # type: ignore[union-attr]
-        if kind:
-            stmt = stmt.where(Asset.kind == kind)
-        if generator:
-            stmt = stmt.where(Asset.generator.like(f"{generator}%"))  # type: ignore[attr-defined]
-        if favorite is not None:
-            stmt = stmt.where(Asset.favorite == favorite)
-        if min_rating:
-            stmt = stmt.where(Asset.rating >= min_rating)
-        if q:
-            like = f"%{q}%"
-            stmt = stmt.where(
-                (Asset.meta_json.ilike(like)) | (Asset.tags_json.ilike(like))  # type: ignore[attr-defined]
-                | (Asset.caption.ilike(like))  # type: ignore[attr-defined]  # Florence-2 captions are searchable
-            )
-        if collection_id is not None:
-            member_ids = select(CollectionItem.asset_id).where(
-                CollectionItem.collection_id == collection_id)
-            stmt = stmt.where(Asset.id.in_(member_ids))  # type: ignore[union-attr]
-        if since_days:
-            cutoff = datetime.now(UTC) - timedelta(days=since_days)
-            stmt = stmt.where(Asset.created_at >= cutoff)
-        return stmt
+    page = page_assets(
+        kind=kind, generator=generator, favorite=favorite, min_rating=min_rating, q=q,
+        since_days=since_days, sort=sort, limit=limit, offset=offset, deleted=deleted,
+        collection_id=collection_id, with_total=True,
+    )
+    return page.rows, page.total or 0
+
+
+def page_assets(
+    *, kind: str | None = None, generator: str | None = None,
+    exclude_generator: str | None = None, favorite: bool | None = None,
+    min_rating: int = 0, q: str | None = None, since_days: int | None = None,
+    sort: str = "newest", limit: int = 120, offset: int = 0, cursor: str | None = None,
+    deleted: bool = False, collection_id: int | None = None, with_total: bool = True,
+    has_findings: bool = False,
+) -> AssetPage:
+    """One page of the gallery, by OFFSET or by keyset `cursor`.
+
+    `next_cursor` points after the last row returned and is None on the last
+    page. A cursor that does not decode for this sort raises InvalidCursor.
+    """
+    sort = asset_paging.canonical_sort(sort)
+    position = asset_paging.decode(cursor, sort) if cursor else None
+    where = AssetFilter(kind=kind, generator=generator, exclude_generator=exclude_generator,
+                        favorite=favorite, min_rating=min_rating, q=q, since_days=since_days,
+                        deleted=deleted, collection_id=collection_id, has_findings=has_findings)
 
     with session() as s:
-        total = s.exec(_filtered(select(func.count()).select_from(Asset))).one()
-        # Every sort ends in a unique column.
+        total = (int(s.exec(where.apply(select(func.count()).select_from(Asset))).one())
+                 if with_total else None)
+        # Every sort ends in a unique column (asset_paging.order_by).
         #
         # This is a paging requirement, not a nicety. `rating`, `favorite` and
         # `used` all have enormous tie groups — most of a library shares rating
         # 0 and used_count 0 — and SQLite is free to return tied rows in any
         # order it likes, including a different order for the same query. With
         # OFFSET/LIMIT that means an asset can appear on two consecutive pages
-        # while another never appears at all. `id DESC` breaks every tie and
-        # matches the newest-first intent of the primary key.
-        tiebreak = desc(Asset.id)
-        order = {
-            "newest": (desc(Asset.created_at),), "oldest": (Asset.created_at,),
-            "rating": (desc(Asset.rating),), "favorite": (desc(Asset.favorite),),
-            # Behaviour, not intent: what you actually exported or built on.
-            # NULL last_used_at sorts last under DESC, so assets you have never
-            # used sink below the ones you have — which is the useful order.
-            "used": (desc(Asset.used_count),),
-            "recently_used": (desc(Asset.last_used_at),),
-        }.get(sort, (desc(Asset.created_at),))
-        rows = list(s.exec(_filtered(select(Asset))
-                           .order_by(*order, tiebreak).offset(offset).limit(limit)))
-        return rows, int(total)
+        # while another never appears at all. `id DESC` breaks every tie and is
+        # the second half of every cursor.
+        stmt = where.apply(select(Asset, asset_paging.SORTS[sort].raw().label("sort_value")),
+                           live=asset_paging.LIVE)
+        if position is not None:
+            stmt = stmt.where(asset_paging.after(sort, *position))
+        # A negative limit has always meant "no limit" to SQLite; keep it so.
+        probe = -1 if limit < 0 else limit + 1
+        stmt = stmt.order_by(*asset_paging.order_by(sort)).offset(offset).limit(probe)
+        found = list(s.exec(stmt))
+        shown = found if limit < 0 else found[:limit]
+        rows = [row for row, _value in shown]
+        next_cursor = None
+        if len(found) > len(shown) and rows and rows[-1].id is not None:
+            next_cursor = asset_paging.encode(sort, shown[-1][1], rows[-1].id)
+        return AssetPage(rows, total, next_cursor)
 
 
 # ---- prompt history -------------------------------------------------------
@@ -983,6 +1119,8 @@ def prune_job_history(keep: int = JOB_HISTORY_KEEP) -> int:
         )
         # Or from a Variant Set: an item's latest attempt is its provenance.
         in_sets = select(VariantItem.job_id).where(VariantItem.job_id.is_not(None))  # type: ignore[union-attr]
+        # Or from a session: a turn's jobs are what the turn did.
+        in_turns = select(Turn.group_id)
         # The most recent `keep`, by when they actually finished.
         recent = (
             select(Job.id)
@@ -995,6 +1133,7 @@ def prune_job_history(keep: int = JOB_HISTORY_KEEP) -> int:
                 Job.status.in_(terminal),  # type: ignore[attr-defined]
                 Job.id.not_in(referenced),  # type: ignore[union-attr]
                 Job.id.not_in(in_sets),  # type: ignore[union-attr]
+                or_(Job.group_id.is_(None), Job.group_id.not_in(in_turns)),  # type: ignore[union-attr]
                 Job.id.not_in(recent),  # type: ignore[union-attr]
             )
         ))
@@ -1086,6 +1225,34 @@ def duplicate_counts(asset_ids: list[int]) -> dict[int, int]:
             .group_by(Asset.content_id)  # type: ignore[arg-type]
         ).all())
         return {aid: int(counts.get(cid) or 1) for aid, cid in wanted.items()}
+
+
+def latest_evaluations(asset_ids: list[int]) -> list[Evaluation]:
+    """The newest row of each check of each asset, in one query for a whole page."""
+    if not asset_ids:
+        return []
+    with session() as s:
+        latest = (select(func.max(Evaluation.id))
+                  .where(col(Evaluation.asset_id).in_(asset_ids))
+                  .group_by(col(Evaluation.asset_id), col(Evaluation.check)))
+        return list(s.exec(select(Evaluation).where(col(Evaluation.id).in_(latest))
+                           .order_by(col(Evaluation.id))))
+
+
+def sibling_assets(job_id: int | None, *, limit: int = 64) -> list[Asset]:
+    """Live image outputs of `job_id` and of the other jobs in its group, newest first."""
+    if job_id is None:
+        return []
+    with session() as s:
+        job = s.get(Job, job_id)
+        if job is None:
+            return []
+        jobs = (select(Job.id).where(Job.group_id == job.group_id) if job.group_id
+                else select(Job.id).where(Job.id == job_id))
+        return list(s.exec(
+            select(Asset).where(col(Asset.job_id).in_(jobs), Asset.kind == AssetKind.image.value,
+                                col(Asset.deleted_at).is_(None))
+            .order_by(col(Asset.id).desc()).limit(limit)))
 
 
 def path_is_shared(asset_id: int) -> bool:
@@ -1368,16 +1535,6 @@ def find_recipe(key: str) -> Recipe | None:
 
 
 # ---- execution plans ---------------------------------------------------------------------
-def insert_plan(**fields: Any) -> ExecutionPlan:
-    with session() as s:
-        row = ExecutionPlan(**fields)
-        s.add(row)
-        s.commit()
-        s.refresh(row)
-        s.expunge(row)
-        return row
-
-
 def get_plan(plan_id: int) -> ExecutionPlan | None:
     with session() as s:
         row = s.get(ExecutionPlan, plan_id)

@@ -149,7 +149,7 @@ def dims_for(
     /16 and capped for the device. Explicit width/height (advanced/custom) win.
 
     `family` is the architecture of the model that will actually run (see
-    modelprobe.family_of_model). A device row describes the hardware's budget; a
+    engine.identify.family_key). A device row describes the hardware's budget; a
     family row describes what the architecture can render without falling apart,
     and where both exist the family wins because VRAM headroom does not make
     SDXL stop duplicating the subject.

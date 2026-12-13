@@ -1,5 +1,6 @@
-import { memo } from "react";
+import { memo, useId } from "react";
 import type { Asset } from "../api/types";
+import { tileMarks } from "../lib/evaluations";
 import { Icon } from "./icons";
 
 function AssetCardImpl({
@@ -8,24 +9,37 @@ function AssetCardImpl({
   selectable,
   selected,
   onToggleSelect,
+  tabIndex,
+  position,
 }: {
   asset: Asset;
   onClick?: (asset: Asset) => void;
   selectable?: boolean;
   selected?: boolean;
   onToggleSelect?: (asset: Asset) => void;
+  /** Roving focus: a windowed grid leaves one tile in the tab order. */
+  tabIndex?: number;
+  /** Place in a feed of unknown or partly loaded length (-1 = unknown). */
+  position?: { index: number; size: number };
 }) {
   const description = asset.meta?.prompt || asset.generator || asset.filename;
+  const { measured, estimated } = tileMarks(asset.evaluation);
+  const findingsId = useId();
+  const findingLines = [measured?.line, estimated?.line].filter(Boolean);
   return (
     <article
       className={`media-tile group aspect-square transition-transform duration-150 ${selected ? "media-tile-selected" : "hover:-translate-y-0.5"}`}
       style={{ contentVisibility: "auto", containIntrinsicSize: "180px 180px" }}
+      aria-posinset={position ? position.index + 1 : undefined}
+      aria-setsize={position?.size}
     >
       <img src={asset.thumb_url || asset.url} alt="" className="h-full w-full object-cover" loading="lazy" />
       <button
         className="absolute inset-0 z-[1] text-left"
         onClick={() => onClick?.(asset)}
+        tabIndex={tabIndex}
         aria-label={`Open ${asset.kind}: ${description}`}
+        aria-describedby={findingLines.length ? findingsId : undefined}
         title={description}
       />
 
@@ -39,6 +53,11 @@ function AssetCardImpl({
             </span>
           )}
         </div>
+        {findingLines.length > 0 && (
+          <div id={findingsId} className="mt-0.5 text-3xs leading-snug text-fg-muted">
+            {findingLines.join(" ")}
+          </div>
+        )}
       </div>
 
       <div className="pointer-events-none absolute left-2 top-2 z-[2] flex items-center gap-1.5">
@@ -65,6 +84,24 @@ function AssetCardImpl({
             {asset.copies}
           </span>
         )}
+        {measured && (
+          <span
+            role="img"
+            aria-label={measured.name}
+            className="flex size-5 items-center justify-center rounded-control bg-black/70 text-warn"
+          >
+            <Icon name="alert" size={12} />
+          </span>
+        )}
+        {estimated && (
+          <span
+            role="img"
+            aria-label={estimated.name}
+            className="flex size-5 items-center justify-center rounded-control bg-black/70 text-accent2"
+          >
+            <Icon name="character" size={12} />
+          </span>
+        )}
         {asset.is_missing && (
           <span
             className="flex size-6 items-center justify-center rounded-[5px] bg-black/70 text-warn"
@@ -88,6 +125,7 @@ function AssetCardImpl({
           }}
           aria-label={selected ? "Deselect asset" : "Select asset"}
           aria-pressed={selected}
+          tabIndex={tabIndex}
         >
           <Icon name="check" size={14} />
         </button>

@@ -2,8 +2,11 @@ import { Link } from "react-router-dom";
 import type { GeneratorSpec } from "../api/types";
 import { BackendPanel } from "../components/BackendPanel";
 import { Icon } from "../components/icons";
-import { ProgressBar } from "../components/ProgressBar";
+import { LiveProgressBar } from "../components/ProgressBar";
 import { EmptyState, PageHeader, fmtBytes } from "../components/ui";
+import { useShallow } from "zustand/react/shallow";
+import { paths } from "../routes/paths";
+import { useActiveJobIds } from "../store/selectors";
 import { useStore } from "../store/useStore";
 
 /**
@@ -49,7 +52,7 @@ const PLAIN_TITLES: Record<string, string> = {
   image_colab: "New image",
   img2img: "Remix an image",
   inpaint: "Replace part of an image",
-  inpaint_remote: "Replace part of an image on the A100",
+  inpaint_remote: "Replace part of an image on the Remote GPU",
   outpaint: "Extend past the edges",
   image_edit: "Edit by instruction",
   control_local: "Copy a pose or composition",
@@ -66,7 +69,7 @@ function GeneratorLedger({ specs, remoteConnected }: { specs: GeneratorSpec[]; r
         return (
           <Link
             key={spec.id}
-            to={`/g/${spec.id}`}
+            to={paths.process(spec.id)}
             className="group relative grid grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-3 py-3 pr-2 transition-colors hover:bg-panel2/65 focus-visible:bg-panel2/65"
           >
             <Icon
@@ -104,13 +107,9 @@ function GeneratorLedger({ specs, remoteConnected }: { specs: GeneratorSpec[]; r
 export function Dashboard() {
   const system = useStore((state) => state.system);
   const specs = useStore((state) => state.specs);
-  const assets = useStore((state) => state.assets);
-  const jobs = useStore((state) => state.jobs);
-  const previews = useStore((state) => state.previews);
+  const assets = useStore(useShallow((state) => state.assets.slice(0, 6)));
   const stats = useStore((state) => state.stats);
-  const activeJobs = Object.values(jobs)
-    .filter((job) => job.status === "running" || job.status === "queued")
-    .sort((a, b) => b.id - a.id);
+  const activeJobs = useActiveJobIds();
   // Grouped by what the user starts from, then image processes before video
   // ones inside each group so the list reads shortest-path-first.
   const grouped = GROUPS.map((group) => ({
@@ -124,12 +123,12 @@ export function Dashboard() {
   return (
     <div className="page-shell page-pad mx-auto max-w-[1680px]">
       <PageHeader
-        kicker="Local creative workstation"
-        title="Studio"
-        description="Shape an image, set a scene in motion, or pick up where the workshop left off."
+        kicker="Create"
+        title="All processes"
+        description="Every generator by what you start from. The classic forms also hold X/Y grids, wildcards and prompt history."
         actions={
-          <Link to="/gallery" className="btn">
-            <Icon name="gallery" size={16} /> Open gallery
+          <Link to={paths.library} className="btn">
+            <Icon name="gallery" size={16} /> Open library
           </Link>
         }
       />
@@ -162,13 +161,13 @@ export function Dashboard() {
               <h2 className="text-sm font-semibold">The workshop is running</h2>
               <span className="technical text-[10px] text-muted">{activeJobs.length} active</span>
             </div>
-            <Link to="/queue" className="btn-ghost text-xs">
+            <Link to={paths.queue} className="btn-ghost text-xs">
               Open queue <Icon name="arrow-right" size={14} />
             </Link>
           </div>
           <div className="grid gap-3 lg:grid-cols-2">
-            {activeJobs.slice(0, 4).map((job) => (
-              <ProgressBar key={job.id} job={job} preview={previews[job.id]} />
+            {activeJobs.slice(0, 4).map((id) => (
+              <LiveProgressBar key={id} id={id} />
             ))}
           </div>
         </section>
@@ -181,7 +180,7 @@ export function Dashboard() {
               <div className="page-kicker">Start a process</div>
               <h2 className="display-title text-[30px] leading-none">What are we making?</h2>
             </div>
-            <Link to="/tools" className="btn-ghost text-xs">
+            <Link to={paths.tools} className="btn-ghost text-xs">
               Finishing tools <Icon name="arrow-right" size={14} />
             </Link>
           </div>
@@ -212,9 +211,9 @@ export function Dashboard() {
           <div className="mb-4 flex items-end justify-between">
             <div>
               <div className="page-kicker">Latest material</div>
-              <h2 className="display-title text-[30px] leading-none">From the gallery</h2>
+              <h2 className="display-title text-[30px] leading-none">From the library</h2>
             </div>
-            <Link to="/gallery" className="btn-ghost text-xs">
+            <Link to={paths.library} className="btn-ghost text-xs">
               View all <Icon name="arrow-right" size={14} />
             </Link>
           </div>
@@ -226,7 +225,7 @@ export function Dashboard() {
                 title="The workbench is clear"
                 description="Choose a process and your first result will arrive here, ready to compare, refine, or send somewhere new."
                 action={
-                  <Link to={specs[0] ? `/g/${specs[0].id}` : "/settings"} className="btn-primary">
+                  <Link to={specs[0] ? paths.process(specs[0].id) : paths.connection} className="btn-primary">
                     Begin making <Icon name="arrow-right" size={15} />
                   </Link>
                 }
@@ -246,7 +245,7 @@ export function Dashboard() {
               {assets.slice(0, 6).map((asset, index) => (
                 <Link
                   key={asset.id}
-                  to="/gallery"
+                  to={paths.library}
                   className="media-tile group mb-1.5 block break-inside-avoid"
                   style={{
                     aspectRatio: asset.width && asset.height ? `${asset.width} / ${asset.height}` : "1 / 1",

@@ -1,64 +1,45 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, Navigate, useLocation } from "react-router-dom";
 import { api, saveBrowserSession } from "../api/client";
-import type { AppSettings, RoutingPolicy, TargetsView, UserPreset } from "../api/types";
-import { Icon, type IconName } from "../components/icons";
+import type { UserPreset } from "../api/types";
+import { Icon } from "../components/icons";
+import { PrivacyToggle, SettingsRow, SettingsSection } from "../components/SettingsSection";
 import { WildcardManager } from "../components/WildcardManager";
-import { Button, EmptyState, PageHeader, Spinner, fmtBytes } from "../components/ui";
+import { Button, EmptyState, PageHeader, Spinner } from "../components/ui";
+import { useAppSettings } from "../lib/useAppSettings";
+import { MOVED_SETTINGS_ANCHORS, paths } from "../routes/paths";
 import { useStore } from "../store/useStore";
 
+const SHORTCUTS: Array<[string, string]> = [
+  ["Ctrl or Cmd + Enter", "Generate from the Studio or a process form"],
+  ["Left and right arrows", "Previous and next item in the media viewer"],
+  ["Up and down arrows", "Previous and next run in the queue ledger"],
+  ["Ctrl or Cmd + Z", "Undo on a canvas; add Shift to redo"],
+  ["Escape", "Close a dialog, the viewer or the activity panel"],
+];
+
+/** What remains once the hardware and connection settings moved to Models and
+ *  hardware: privacy, reusable language, browser access, shortcuts, about. */
 export function Settings() {
-  const refreshSystem = useStore((s) => s.refreshSystem);
+  const { hash } = useLocation();
+  const moved = hash.slice(1);
+  if (MOVED_SETTINGS_ANCHORS.has(moved)) return <Navigate replace to={`${paths.connection}#${moved}`} />;
+  return <SettingsPage />;
+}
+
+function SettingsPage() {
   const system = useStore((s) => s.system);
   const refreshPresets = useStore((s) => s.refreshPresets);
-  const stats = useStore((s) => s.stats);
-  const refreshStats = useStore((s) => s.refreshStats);
   const toast = useStore((s) => s.toast);
-  const [data, setData] = useState<AppSettings | null>(null);
-  const [url, setUrl] = useState("");
-  const [secret, setSecret] = useState("");
+  const { data, setData, load, loadError } = useAppSettings();
   const [apiToken, setApiToken] = useState("");
-  const [saving, setSaving] = useState(false);
   const [savingAccess, setSavingAccess] = useState(false);
-  const [msg, setMsg] = useState("");
-  const [loadError, setLoadError] = useState("");
   const [presets, setPresets] = useState<UserPreset[]>([]);
 
-  const load = () =>
-    api.getSettings().then((d) => {
-      setData(d);
-      setUrl(d.remote_gpu_base_url || "");
-      setLoadError("");
-    });
   const loadPresets = () => api.userPresets().then(setPresets);
   useEffect(() => {
-    void Promise.all([load(), loadPresets(), refreshStats()]).catch((error) => {
-      setLoadError(`${error}`);
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    loadPresets().catch(() => undefined);
   }, []);
-
-  const save = async () => {
-    setSaving(true);
-    setMsg("");
-    try {
-      const res = await api.saveSettings({
-        remote_gpu_base_url: url,
-        remote_gpu_shared_secret: secret || undefined,
-      });
-      await refreshSystem();
-      await load();
-      setSecret("");
-      const ok = res.remote_gpu?.connected;
-      setMsg(ok ? "Connected to Remote GPU" : `Saved — Remote GPU: ${res.remote_gpu?.reason || "offline"}`);
-      toast(ok ? "Connected to Remote GPU" : "Saved (Remote GPU offline)", ok ? "success" : "info");
-    } catch (e) {
-      setMsg(`Error: ${e}`);
-      toast(`${e}`, "error");
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const delPreset = async (id: number) => {
     await api.deletePreset(id);
@@ -153,42 +134,32 @@ export function Settings() {
       <PageHeader
         kicker="Workshop configuration"
         title="Settings"
-        description="Connections, reusable language, model inventory, and local browser access."
+        description="Privacy, reusable language, browser access and shortcuts."
       />
 
       {data.configuration_warning && (
-        <div className="mb-5 border-l-2 border-warn bg-warn/8 px-4 py-3 text-xs leading-relaxed text-warn">
+        <div className="mb-5 mt-6 border-l-2 border-warn bg-warn/8 px-4 py-3 text-xs leading-relaxed text-warn">
           <div className="mb-1 font-medium text-ink">Configuration recovered</div>
           {data.configuration_warning}
         </div>
       )}
 
-      {stats && (
-        <dl className="mt-6 grid grid-cols-2 border-y border-edge md:grid-cols-4">
-          {[
-            ["Images", String(stats.images)],
-            ["Videos", String(stats.videos)],
-            ["Favorites", String(stats.favorites)],
-            ["Disk used", fmtBytes(stats.disk_bytes)],
-          ].map(([label, value], index) => (
-            <div key={label} className={`px-4 py-3 first:pl-0 ${index > 0 ? "border-l border-edge" : ""}`}>
-              <dt className="label mb-0">{label}</dt>
-              <dd className="technical mt-1 text-lg">{value}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
+      <p className="mt-4 text-xs text-muted">
+        The Remote GPU connection, routing and the model inventory are under{" "}
+        <Link className="text-accent underline hover:text-ink" to={paths.connection}>
+          Models and hardware
+        </Link>
+        .
+      </p>
 
       <div className="mt-8 grid items-start gap-10 lg:grid-cols-[180px_minmax(0,1fr)]">
         <nav className="sticky top-6 hidden border-l border-edge lg:block" aria-label="Settings sections">
           {[
-            ["connections", "Connections"],
-            ["routing", "Routing"],
             ["presets", "Presets"],
             ["wildcards", "Wildcards"],
             ["files", "File metadata"],
-            ["models", "Models"],
             ["access", "API access"],
+            ["shortcuts", "Shortcuts"],
             ["about", "About"],
           ].map(([id, label]) => (
             <a
@@ -202,72 +173,6 @@ export function Settings() {
         </nav>
 
         <div className="min-w-0 space-y-12">
-          <SettingsSection
-            id="connections"
-            icon="cloud"
-            title="Remote GPU connection"
-            description="Connect the remote compute lane used by A100 image and video processes."
-          >
-            <p className="text-xs leading-relaxed text-muted">
-              Run the published worker image{" "}
-              <code className="technical text-accent">
-                ghcr.io/wizards-ecosystem/wizards-brush-remote-gpu
-              </code>{" "}
-              on GPU hardware you operate, or let Start GPU rent it for you. Enter its public HTTPS URL below.
-              The shared secret from <code className="technical">.env</code> is sent with every request. See
-              the{" "}
-              <a
-                className="text-accent underline hover:text-ink"
-                href="https://github.com/wizards-ecosystem/wizards-brush/blob/main/docs/remote-gpu.md"
-              >
-                Remote GPU guide
-              </a>{" "}
-              for deployment and network requirements.
-            </p>
-            <div className="grid gap-4 md:grid-cols-2">
-              <div>
-                <label className="label" htmlFor="remote-gpu-url">
-                  Remote GPU URL
-                </label>
-                <input
-                  id="remote-gpu-url"
-                  className="input"
-                  placeholder="https://….trycloudflare.com"
-                  value={url}
-                  onChange={(event) => setUrl(event.target.value)}
-                />
-              </div>
-              <div>
-                <label className="label" htmlFor="remote-gpu-secret">
-                  Shared secret
-                </label>
-                <input
-                  id="remote-gpu-secret"
-                  className="input"
-                  type="password"
-                  placeholder="Required again when the URL host changes"
-                  value={secret}
-                  onChange={(event) => setSecret(event.target.value)}
-                />
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <Button variant="primary" icon="cloud" loading={saving} onClick={save}>
-                {saving ? "Testing connection…" : "Save and test"}
-              </Button>
-              {msg && (
-                <span
-                  className={`flex items-center gap-2 text-sm ${msg.startsWith("Error") ? "text-danger" : "text-muted"}`}
-                >
-                  <Icon name={msg.startsWith("Error") ? "alert" : "check"} size={15} />
-                  {msg}
-                </span>
-              )}
-            </div>
-          </SettingsSection>
-
-          <RoutingSection />
-
           <SettingsSection
             id="presets"
             icon="bookmark"
@@ -336,33 +241,20 @@ export function Settings() {
             />
           </SettingsSection>
 
+          {accessSection}
+
           <SettingsSection
-            id="models"
-            icon="gpu"
-            title="Model inventory"
-            description="Read-only runtime configuration; edit model identifiers and tokens in the project-root .env file."
+            id="shortcuts"
+            icon="braces"
+            title="Keyboard shortcuts"
+            description="Every page is reachable by keyboard; these save a few steps."
           >
             <div className="divide-y divide-edge border-y border-edge">
-              {data.models?.map((model) => (
-                <Row key={`${model.lane}:${model.kind}:${model.label}`} k={model.label} v={model.id} />
+              {SHORTCUTS.map(([keys, action]) => (
+                <SettingsRow key={keys} k={keys} v={action} />
               ))}
-              <Row
-                k="Local quant"
-                v={`${data.local?.quant} · offload ${data.local?.offload ? "on" : "off"}`}
-              />
-              <Row k="HF token" v={data.hf_token_hint || "(not set)"} />
-              <Row k="Model cache" v={data.storage?.huggingface || "models/huggingface"} />
-              <Row k="Tool weights" v={data.storage?.weights || "models/weights"} />
-              <Row k="LoRAs" v={data.storage?.loras || "models/loras"} />
-              <Row k="Generated data" v={data.storage?.output || "output"} />
-              <Row k="Runtime/cache" v={data.storage?.runtime || ".runtime"} />
             </div>
-            <Link to="/diagnosis" className="btn w-fit text-xs">
-              <Icon name="info" size={15} /> Inspect readiness and hardware profile
-            </Link>
           </SettingsSection>
-
-          {accessSection}
 
           <SettingsSection
             id="about"
@@ -371,8 +263,8 @@ export function Settings() {
             description="Project version, documentation, licensing, and source."
           >
             <div className="divide-y divide-edge border-y border-edge">
-              <Row k="Version" v={system?.version || "unknown"} />
-              <Row k="Application license" v="Apache-2.0" />
+              <SettingsRow k="Version" v={system?.version || "unknown"} />
+              <SettingsRow k="Application license" v="Apache-2.0" />
             </div>
             <div className="flex flex-wrap gap-2">
               <a className="btn text-xs" href="https://github.com/wizards-ecosystem/wizards-brush">
@@ -391,198 +283,6 @@ export function Settings() {
           </SettingsSection>
         </div>
       </div>
-    </div>
-  );
-}
-
-const POLICY_TOGGLES: Array<{ key: keyof RoutingPolicy; label: string; description: string }> = [
-  {
-    key: "remote_enabled",
-    label: "Use the Remote GPU",
-    description:
-      "Off refuses any job that would run on the Remote GPU. Nothing is moved to this machine silently.",
-  },
-  {
-    key: "auto_may_use_remote",
-    label: "Auto may choose the Remote GPU",
-    description:
-      "Off means Auto picks the Remote GPU only for a request that allows it (Allow remote in the Studio).",
-  },
-  {
-    key: "send_inputs_to_remote",
-    label: "Send input images to the Remote GPU",
-    description:
-      "Off refuses remote jobs that would upload a source image, mask or reference, unless the request allows it.",
-  },
-];
-
-/** Where jobs may run, and what each place reports it can do. Changing the
- *  policy never starts, stops or rents anything. */
-function RoutingSection() {
-  const toast = useStore((s) => s.toast);
-  const refreshControls = useStore((s) => s.refreshControls);
-  const [view, setView] = useState<TargetsView | null>(null);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    let alive = true;
-    api
-      .targets()
-      .then((v) => alive && setView(v))
-      .catch((e) => alive && setError(`${e}`));
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const change = async (key: keyof RoutingPolicy, value: boolean) => {
-    if (!view) return;
-    const before = view;
-    setView({ ...view, policy: { ...view.policy, [key]: value } });
-    try {
-      const policy = await api.setRoutingPolicy({ [key]: value });
-      setView(await api.targets().catch(() => ({ ...before, policy })));
-      await refreshControls();
-      toast("Routing policy saved", "success");
-    } catch (e) {
-      setView(before);
-      toast(`${e}`, "error");
-    }
-  };
-
-  return (
-    <SettingsSection
-      id="routing"
-      icon="gpu"
-      title="Routing"
-      description="Where a preset on Auto may run, and whether your inputs may leave this machine."
-    >
-      {error && <div className="text-xs text-danger">Could not read the targets: {error}</div>}
-      {!view && !error && (
-        <div className="flex items-center gap-2 text-xs text-muted">
-          <Spinner /> Reading targets…
-        </div>
-      )}
-      {view && (
-        <>
-          <div>
-            {POLICY_TOGGLES.map((toggle) => (
-              <PrivacyToggle
-                key={toggle.key}
-                label={toggle.label}
-                description={toggle.description}
-                checked={view.policy[toggle.key]}
-                onChange={(value) => void change(toggle.key, value)}
-              />
-            ))}
-          </div>
-          <div className="grid gap-4 md:grid-cols-2" data-testid="target-summary">
-            {[view.local, view.remote].map((report) => (
-              <div key={report.target} className="border border-edge p-3 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium">
-                    {report.target === "local" ? "This machine" : "Remote GPU"}
-                  </span>
-                  <span className="technical text-[10px] uppercase text-muted">{report.confidence}</span>
-                </div>
-                <div className="technical mt-1 break-all text-[10px] text-muted">{report.identity}</div>
-                {report.unavailable_reason ? (
-                  <div className="mt-2 text-warn">{report.unavailable_reason}</div>
-                ) : report.connected === false ? (
-                  <div className="mt-2 text-muted">
-                    Not connected · {report.configured_operations?.length ?? 0} operations configured
-                  </div>
-                ) : (
-                  <div className="mt-2 text-muted">
-                    {report.operations.length} operations · {report.models.length} models
-                    {report.models.some((m) => m.installed === false)
-                      ? ` · ${report.models.filter((m) => m.installed === false).length} not installed`
-                      : ""}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-          <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
-            <span className="technical">capability revision {view.capability_revision.slice(0, 12)}</span>
-            <Link className="text-accent underline hover:text-ink" to="/resources">
-              Manage models and adapters
-            </Link>
-          </div>
-        </>
-      )}
-    </SettingsSection>
-  );
-}
-
-function PrivacyToggle({
-  label,
-  description,
-  checked,
-  onChange,
-}: {
-  label: string;
-  description: string;
-  checked: boolean;
-  onChange: (value: boolean) => void;
-}) {
-  return (
-    <label className="flex cursor-pointer items-center justify-between gap-4 border-y border-edge py-3 select-none">
-      <span>
-        <span className="block text-sm text-ink/85">{label}</span>
-        <span className="mt-0.5 block text-[11px] leading-relaxed text-muted">{description}</span>
-      </span>
-      <input
-        type="checkbox"
-        className="peer sr-only"
-        checked={checked}
-        onChange={(event) => onChange(event.target.checked)}
-      />
-      <span
-        className={`h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-focus ${checked ? "bg-accent" : "bg-edge"}`}
-      >
-        <span
-          className={`block size-4 rounded-full bg-bg transition-transform ${checked ? "translate-x-4" : ""}`}
-        />
-      </span>
-    </label>
-  );
-}
-
-function SettingsSection({
-  id,
-  icon,
-  title,
-  description,
-  children,
-}: {
-  id: string;
-  icon: IconName;
-  title: string;
-  description: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <section id={id} className="scroll-mt-6 border-t border-edge pt-5">
-      <div className="mb-5 flex items-start gap-3">
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-[7px] bg-panel2 text-accent">
-          <Icon name={icon} size={18} />
-        </span>
-        <div>
-          <h2 className="text-lg font-semibold">{title}</h2>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted">{description}</p>
-        </div>
-      </div>
-      <div className="space-y-4">{children}</div>
-    </section>
-  );
-}
-
-function Row({ k, v }: { k: string; v: string }) {
-  return (
-    <div className="grid gap-1 py-2.5 text-sm sm:grid-cols-[140px_minmax(0,1fr)]">
-      <span className="text-muted">{k}</span>
-      <span className="technical break-all text-xs text-ink sm:text-right">{v}</span>
     </div>
   );
 }

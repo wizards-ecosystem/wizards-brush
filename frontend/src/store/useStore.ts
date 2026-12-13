@@ -27,7 +27,10 @@ interface State {
    *  reason previews are: it updates on a heartbeat, and merging it into the
    *  job row would re-render every consumer of that row twice a second. */
   loads: Record<number, LoadState>;
-  assets: Asset[]; // recent snapshot for pickers/dashboard/tools
+  /** The 300 newest assets: the dashboard, the queue and a generator's session
+   *  results read it, and id lookups try it before fetching. Pickers page the
+   *  whole library through useAssetFeed instead. */
+  assets: Asset[];
   /** Monotonic signal for pages with their own paginated asset query. The
    * recent-assets snapshot is data, not a reliable invalidation channel. */
   assetRevision: number;

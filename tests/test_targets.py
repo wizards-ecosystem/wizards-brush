@@ -192,7 +192,7 @@ def test_resolving_and_submitting_never_rent_hardware(client, enqueued, monkeypa
 def test_planned_jobs_use_their_runtime_identity_for_affinity_and_lane(
         client, enqueued, monkeypatch):
     from backend.app.backends import local
-    from backend.app.queue import lane_for_job
+    from backend.app.queue import lane_for
 
     monkeypatch.setattr(local, "unavailable_reason", lambda: "")
     doc = copy.deepcopy(FIXTURES["no_lora"])
@@ -204,7 +204,7 @@ def test_planned_jobs_use_their_runtime_identity_for_affinity_and_lane(
                                             "request_id": f"aff-{uuid.uuid4().hex}"}).json()["job_id"]
     job = db.get_job(job_id)
     assert job.model_key == settings.local_image_model and job.backend_id == "local"
-    assert lane_for_job(job) == "local"
+    assert lane_for(job.kind) == "local"
 
 
 def test_reading_targets_never_asks_a_provider(client, monkeypatch):

@@ -26,12 +26,14 @@ from PIL import Image
 
 from .. import log
 from ..config import settings
+from ..engine.families import Guidance, Operation, by_class
+from ..engine.identify import family_key, for_model, refusal
 from ..errors import is_oom, raise_non_oom
 from ..model_sources import revision_for
 from ..modelprobe import short_name
 from ..utils.io import fit_image
 from . import offload
-from .base import GPU_LOCK, LoadReporter, res_for, setup_hf_env
+from .base import GPU_LOCK, LoadReporter, dims_for_ratio, res_for, setup_hf_env
 
 logger = log.get("local_image")
 
@@ -155,8 +157,8 @@ def resident_model() -> str | None:
 
 
 def resolve_classes(model: str, *, local_files_only: bool = False):
-    """Return (base, img2img, inpaint) pipeline classes for the model by reading
-    its declared _class_name and substituting the task variants.
+    """Return (base, img2img, inpaint) pipeline classes for the model, from the
+    task classes its family declares. None means the family cannot do that task.
 
     Public because `quant.preflight` runs it in a subprocess: a kernel mismatch
     SIGABRTs the process, so the check happens somewhere expendable. Reaching
@@ -178,15 +180,27 @@ def resolve_classes(model: str, *, local_files_only: bool = False):
         idx = json.load(fh)
     base_name = idx.get("_class_name", "DiffusionPipeline")
     base = getattr(diffusers, base_name)
+    spec = by_class(base_name)
+    if spec is None:
+        return (base, *_derived_task_classes(diffusers, base_name))
+
+    def task(operation: Operation):
+        name = spec.class_for(operation)
+        return getattr(diffusers, name) if name else None
+
+    return base, task(Operation.IMAGE_TO_IMAGE), task(Operation.INPAINT)
+
+
+def _derived_task_classes(diffusers: Any, base_name: str) -> tuple[Any, Any]:
+    """Task classes guessed from a pipeline name the family registry does not know."""
     img2img = getattr(diffusers, base_name.replace("Pipeline", "Img2ImgPipeline"), None)
     inpaint_name = {
-        "Flux2KleinPipeline": "Flux2KleinInpaintPipeline",
         "Flux2Pipeline": "Flux2KleinInpaintPipeline",
     }.get(base_name, base_name.replace("Pipeline", "InpaintPipeline"))
     inpaint = getattr(diffusers, inpaint_name, None)
     if inpaint is None and "Klein" in base_name:
         inpaint = getattr(diffusers, "Flux2KleinInpaintPipeline", None)
-    return base, img2img, inpaint
+    return img2img, inpaint
 
 
 def _is_missing_checkpoint(e: BaseException) -> bool:
@@ -353,7 +367,7 @@ def _load_base(
     *,
     local_files_only: bool = False,
     force_base: bool = False,
-) -> tuple[dict, tuple]:
+) -> tuple[dict, tuple, dict[str, Any]]:
     from . import variants
 
     if (variant := variants.by_repo(model)) and (reason := variants.access_reason(variant.name)):
@@ -509,7 +523,39 @@ def _load_base(
 
     rep.stage("ready", f"{model} [{how}]")
     logger.info("loaded %s [%s] (%s)", model, how, base_cls.__name__)
-    return dict(pipe.components), (base_cls, img2img_cls, inpaint_cls)
+    return dict(pipe.components), (base_cls, img2img_cls, inpaint_cls), _init_config(pipe)
+
+
+def _init_config(pipe: Any) -> dict[str, Any]:
+    """Scalar constructor settings the checkpoint declared, which `components` omits.
+
+    `DiffusionPipeline.components` holds modules only, so `cls(**components)`
+    falls back to every optional argument's default. A step-distilled FLUX.2
+    klein rebuilt that way reports `is_distilled=False` and runs real CFG at
+    any guidance above 1, which the checkpoint was not distilled for.
+    """
+    try:
+        parameters = inspect.signature(type(pipe).__init__).parameters
+    except (TypeError, ValueError):
+        return {}
+    config = getattr(pipe, "config", None) or {}
+    return {
+        name: config[name] for name, param in parameters.items()
+        if param.default is not inspect.Parameter.empty and name in config
+        and isinstance(config[name], (bool, int, float, str))
+    }
+
+
+def _pipeline(cls: type, components: dict, model: str) -> Any:
+    """A pipeline of `cls` over the resident components: no weights are copied or cast."""
+    declared = (_STATE.get(model) or {}).get("init_config", {})
+    try:
+        accepted = set(inspect.signature(cls).parameters)
+    except (TypeError, ValueError):
+        accepted = set()
+    extra = {name: value for name, value in declared.items()
+             if name in accepted and name not in components}
+    return cls(**components, **extra)
 
 
 def _get(
@@ -534,13 +580,14 @@ def _get(
                     # VRAM on a model with which it can never be used.
                     _CONTROLNET.clear()
                 _free()
-                comp, classes = _load_base(
+                comp, classes, init_config = _load_base(
                     model,
                     report,
                     local_files_only=local_files_only,
                     force_base=force_base,
                 )
-                _STATE[model] = {"components": comp, "classes": classes}
+                _STATE[model] = {"components": comp, "classes": classes,
+                                 "init_config": init_config}
     entry = _STATE[model]
     return entry["components"], entry["classes"]
 
@@ -566,11 +613,8 @@ def _pipeline_policy(cls: type) -> dict[str, object]:
 
 def _quant_components(model: str) -> list[str]:
     """Architecture-specific component names understood by Diffusers."""
-    from ..modelprobe import family_of_model
-
-    if family_of_model(model) == "sdxl":
-        return ["unet", "text_encoder_2"]
-    return ["transformer", "text_encoder"]
+    spec = for_model(model).spec
+    return list(spec.quantizable) if spec else ["transformer", "text_encoder"]
 
 
 def _supported_call_kwargs(pipe: Any, values: dict[str, Any]) -> dict[str, Any]:
@@ -584,18 +628,22 @@ def _supported_call_kwargs(pipe: Any, values: dict[str, Any]) -> dict[str, Any]:
     return {name: value for name, value in values.items() if name in parameters}
 
 
-def _cfg_call_kwargs(pipe: Any, guidance: float, negative_prompt: str) -> dict[str, Any]:
-    """Wire CFG without silently discarding Flux-family negative prompts.
+def _cfg_call_kwargs(pipe: Any, guidance: float, negative_prompt: str,
+                     mode: Guidance | None = None) -> dict[str, Any]:
+    """Wire CFG as the model family takes it.
 
-    Recent Flux pipelines have two distinct controls: ``guidance_scale`` is the
+    Flux-style pipelines have two distinct controls: ``guidance_scale`` is the
     model's distilled guidance embedding, while ``true_cfg_scale`` enables the
     conditional/unconditional branch that actually encodes ``negative_prompt``.
-    Keep the former tuned value and add the latter only when the explicit
-    pipeline signature supports it. Conventional pipelines receive the one
-    guidance keyword they have always used.
+    A known family says which it is; for an unknown one the latter is added only
+    when the explicit pipeline signature supports it.
     """
     values: dict[str, Any] = {"guidance_scale": guidance}
     if not negative_prompt:
+        return values
+    if mode is not None:
+        if mode in (Guidance.EMBEDDED_WITH_TRUE_CFG, Guidance.TRUE_CFG):
+            values["true_cfg_scale"] = guidance
         return values
     try:
         parameters = inspect.signature(pipe.__call__).parameters
@@ -661,14 +709,14 @@ def _apply_loras(pipe, model: str, loras: list[dict]) -> LoraResult:
     cached per resident model; a model swap clears _STATE and takes them with it.
     """
     from .. import loras as lora_lib
-    from ..modelprobe import compatible, family_of_model
+    from ..modelprobe import compatible
     from . import loraconv, variants
 
     entry = _STATE.get(model)
     if entry is None or not _complete_entry(entry):
         raise RuntimeError("resident model state vanished before LoRAs could be applied")
     loaded: dict[str, tuple[str, int, int]] = entry.setdefault("loras", {})
-    target_family = family_of_model(model)
+    target_family = family_key(model)
 
     prepared = []
     for item in loras:
@@ -1116,14 +1164,20 @@ def effective_step_count(mode: str, steps: int, strength: float, model: str | No
     explicit so metadata, progress, and tests share one answer.
     """
     requested = max(1, int(steps))
-    if mode == "txt2img":
+    if mode in ("txt2img", "reference_edit"):
         return requested
     scaled = requested * max(0.0, min(float(strength), 1.0))
-    from ..modelprobe import family_of_model
-
-    if family_of_model(model or "") == "sdxl":
+    if family_key(model or "") == "sdxl":
         return max(1, min(requested, int(scaled)))
     return max(1, min(requested, math.ceil(scaled)))
+
+
+_MODE_OPERATION = {
+    "txt2img": Operation.TEXT_TO_IMAGE,
+    "img2img": Operation.IMAGE_TO_IMAGE,
+    "inpaint": Operation.INPAINT,
+    "reference_edit": Operation.REFERENCE_EDIT,
+}
 
 
 # What each mode cannot run without. Stated as data so the check and the message
@@ -1132,7 +1186,113 @@ _REQUIRED_INPUTS: dict[str, tuple[str, ...]] = {
     "txt2img": (),
     "img2img": ("image",),
     "inpaint": ("image", "mask"),
+    "reference_edit": ("references",),
 }
+
+QUALITY_TIERS = ("Draft", "Standard", "High", "Ultra")
+
+# Flux2KleinPipeline.__call__ resizes any reference above this area to it, keeping
+# its aspect, before flooring both sides to the latent patch multiple.
+REFERENCE_MAX_AREA = 1024 * 1024
+
+
+class ReferenceInput(NamedTuple):
+    """A reference as the pipeline will encode it."""
+
+    width: int
+    height: int
+    downscaled: bool
+
+    def tokens(self, multiple: int) -> int:
+        return (self.width // multiple) * (self.height // multiple)
+
+
+def reference_inputs(images: list[Image.Image], multiple: int) -> list[ReferenceInput]:
+    """The size each reference reaches the VAE at, and whether it was shrunk to get there."""
+    out = []
+    for image in images:
+        width, height = image.size
+        downscaled = width * height > REFERENCE_MAX_AREA
+        if downscaled:
+            scale = math.sqrt(REFERENCE_MAX_AREA / (width * height))
+            width, height = int(width * scale), int(height * scale)
+        out.append(ReferenceInput(width // multiple * multiple,
+                                  height // multiple * multiple, downscaled))
+    return out
+
+
+def _check_references(identified: Any, references: list[Image.Image]) -> None:
+    """Refuse what the family's reference-edit pipeline cannot take, before any load."""
+    spec = identified.spec
+    if spec is None or spec.class_for(Operation.REFERENCE_EDIT) is None:
+        raise ValueError(refusal(identified, Operation.REFERENCE_EDIT))
+    limit = spec.max_reference_images
+    if limit is not None and len(references) > limit:
+        raise ValueError(
+            f"{spec.label} takes at most {limit} reference images and {len(references)} "
+            f"were given. Remove {len(references) - limit}; none is dropped automatically.")
+
+
+def _reference_class(identified: Any, base_cls: type) -> type:
+    """The family's reference-edit class; the loaded base class itself when they match."""
+    name = identified.spec.class_for(Operation.REFERENCE_EDIT)
+    if base_cls.__name__ == name:
+        return base_cls
+    import diffusers
+
+    cls = getattr(diffusers, name, None)
+    if cls is None:
+        raise RuntimeError(f"{name} is not available in this diffusers build")
+    return cls
+
+
+def _prepare_reference_call(
+    pipe: Any, references: list[Image.Image], width: int, height: int,
+    warnings: list[str] | None, metrics: dict[str, float] | None,
+) -> tuple[int, int]:
+    """Check the pipeline takes references, and report what it will do to them.
+
+    Returns the output size the pipeline will actually render: it floors each
+    side to its latent patch multiple, so a size that is not one is floored here
+    and said so.
+    """
+    try:
+        parameters = inspect.signature(pipe.__call__).parameters
+    except (TypeError, ValueError) as e:
+        raise RuntimeError(f"cannot read {type(pipe).__name__}'s call signature") from e
+    if "image" not in parameters:
+        raise RuntimeError(f"{type(pipe).__name__} takes no reference images")
+    multiple = 2 * int(getattr(pipe, "vae_scale_factor", 8) or 8)
+    snapped = (max(multiple, width // multiple * multiple),
+               max(multiple, height // multiple * multiple))
+    if snapped != (width, height) and warnings is not None:
+        warnings.append(f"Output size {width}×{height} is not a multiple of {multiple}; "
+                        f"it was rounded down to {snapped[0]}×{snapped[1]}.")
+    planned = reference_inputs(references, multiple)
+    for number, (image, ref) in enumerate(zip(references, planned, strict=True), start=1):
+        if ref.downscaled and warnings is not None:
+            warnings.append(
+                f"Reference {number} ({image.width}×{image.height}) is above the model's "
+                f"{REFERENCE_MAX_AREA / 1e6:.2f} MP reference limit and was downscaled to "
+                f"{ref.width}×{ref.height}.")
+    _merge_metrics(metrics, {
+        "reference_images": float(len(references)),
+        "reference_tokens": float(sum(ref.tokens(multiple) for ref in planned)),
+        "output_tokens": float((snapped[0] // multiple) * (snapped[1] // multiple)),
+    })
+    return snapped
+
+
+def _reference_size(
+    references: list[Image.Image], width: int, height: int, quality: str, family: str,
+) -> tuple[int, int]:
+    """Explicit dimensions win; otherwise the base image's aspect at the tier's area."""
+    if width and height:
+        return width, height
+    if quality not in QUALITY_TIERS:
+        raise ValueError(f"unknown quality {quality!r}; expected one of {', '.join(QUALITY_TIERS)}")
+    base = references[0]
+    return dims_for_ratio(base.width, base.height, tier=quality, device="local", family=family)
 
 
 def _missing_message(mode: str, missing: list[str]) -> str:
@@ -1145,7 +1305,8 @@ def _missing_message(mode: str, missing: list[str]) -> str:
 
 
 def _require_inputs(mode: str, image: Image.Image | None,
-                    mask: Image.Image | None) -> None:
+                    mask: Image.Image | None,
+                    references: list[Image.Image] | None = None) -> None:
     """Refuse a request whose required inputs are missing, before anything costly.
 
     A real exception rather than an `assert`, for two reasons. `python -O` strips
@@ -1158,11 +1319,16 @@ def _require_inputs(mode: str, image: Image.Image | None,
     Checked before the GPU lock is taken, so a bad request never waits behind a
     90-second model load only to be told it was never going to run.
     """
-    have = {"image": image, "mask": mask}
+    have = {"image": image, "mask": mask, "references": references or None}
     missing = [name for name in _REQUIRED_INPUTS.get(mode, ())
                if have.get(name) is None]
     if missing:
         raise ValueError(_missing_message(mode, missing))
+    if mode == "reference_edit" and (image is not None or mask is not None):
+        raise ValueError("reference_edit takes its base image as the first of `references`; "
+                         "`image` and `mask` are not used by this mode.")
+    if references and mode != "reference_edit":
+        raise ValueError(f"{mode} does not use reference images; use mode reference_edit.")
 
 
 def _need(value: Image.Image | None, what: str, mode: str) -> Image.Image:
@@ -1184,6 +1350,7 @@ def generate(
     seed: int, width: int = 0, height: int = 0, resolution: str = "720p", orientation: str = "portrait",
     image: Image.Image | None = None, mask: Image.Image | None = None, strength: float = 0.6,
     model: str | None = None, loras: list[dict] | None = None, sampler: str = "default",
+    references: list[Image.Image] | None = None, quality: str = "Standard",
     progress_cb: Callable[..., None] | None = None,
     report: LoadReporter | None = None, warnings: list[str] | None = None,
     metrics: dict[str, float] | None = None,
@@ -1197,24 +1364,49 @@ def generate(
     job — an adapter that could not be applied, so far. The images still exist,
     which is exactly why this cannot be an exception, and exactly why it must
     not be only a log line either.
+
+    `mode="reference_edit"` runs the family's reference-edit pipeline with
+    `references` passed in order as its `image` argument. The first is the base:
+    without explicit `width`/`height` the output takes its aspect at `quality`'s
+    area. The output is denoised from noise with every reference as conditioning;
+    no source pixels are kept, and the pipeline has no strength or per-reference
+    weight, so neither is offered. A reference the pipeline will shrink is named
+    in `warnings`; reference and output token counts go to `metrics`.
     """
+    _require_inputs(mode, image, mask, references)
+    model = model or settings.local_image_model
+    identified = for_model(model)
+    if not identified.allows(_MODE_OPERATION[mode]):
+        raise ValueError(refusal(identified, _MODE_OPERATION[mode]))
+    refs = list(references or [])
+    if mode == "reference_edit":
+        _check_references(identified, refs)
+        width, height = _reference_size(refs, width, height, quality, identified.family)
+
     import torch
 
-    _require_inputs(mode, image, mask)
     if not width or not height:
         width, height = res_for(resolution, orientation)
-    model = model or settings.local_image_model
 
     if progress_cb:
         progress_cb(0.0, f"loading local model {model} (first run may download weights)")
     with (report or LoadReporter(None)) as rep, _model_locked(model, rep) as loaded:
         comp, (base_cls, img2img_cls, inpaint_cls) = loaded
-        cls = {"txt2img": base_cls, "img2img": img2img_cls, "inpaint": inpaint_cls}[mode]
+        if mode == "reference_edit":
+            cls = _reference_class(identified, base_cls)
+        else:
+            cls = {"txt2img": base_cls, "img2img": img2img_cls, "inpaint": inpaint_cls}[mode]
         if cls is None:
             raise RuntimeError(f"{model} has no pipeline for {mode}")
-        pipe = cls(**comp)
+        pipe = _pipeline(cls, comp, model)
+        if mode == "reference_edit":
+            width, height = _prepare_reference_call(pipe, refs, width, height, warnings, metrics)
+        if (guidance > 1 and warnings is not None
+                and getattr(getattr(pipe, "config", None), "is_distilled", False)):
+            warnings.append("This checkpoint is step-distilled and ignores Guidance; "
+                            f"{guidance:g} had no effect.")
         _warn_prompt_truncation(pipe, prompt, negative_prompt, warnings)
-        # Scheduler is per-call: _pipe_for builds a fresh pipeline object each
+        # Scheduler is per-call: _pipeline builds a fresh pipeline object each
         # time, so this cannot leak into the next generation the way an adapter
         # would. Raises on an unusable choice rather than silently ignoring it.
         from . import schedulers
@@ -1232,13 +1424,17 @@ def generate(
             "generator": gen,
             "callback_on_step_end": _callback(progress_cb, actual_steps, width, height, model),
         }
-        kwargs.update(_cfg_call_kwargs(pipe, guidance, negative_prompt))
+        guidance_mode = identified.spec.guidance if identified.spec else None
+        kwargs.update(_cfg_call_kwargs(pipe, guidance, negative_prompt, guidance_mode))
         from . import variants
 
         if ((variant := variants.by_repo(model))
                 and variant.cfg_truncation < 1.0 and guidance > 0):
             kwargs["cfg_truncation"] = variant.cfg_truncation
-        if negative_prompt:
+        if negative_prompt and guidance_mode is Guidance.CFG_EMPTY_NEGATIVE:
+            if warnings is not None:
+                warnings.append("This model takes no negative prompt; it was ignored.")
+        elif negative_prompt:
             kwargs["negative_prompt"] = negative_prompt
             if kwargs.get("true_cfg_scale", 2.0) <= 1.0 and warnings is not None:
                 warnings.append(
@@ -1247,6 +1443,8 @@ def generate(
                 )
         if mode == "txt2img":
             kwargs.update(width=width, height=height)
+        elif mode == "reference_edit":
+            kwargs.update(image=refs, width=width, height=height)
         elif mode == "img2img":
             # Cover-fit (scale + center-crop) — never stretch the input's aspect.
             kwargs.update(image=fit_image(_need(image, "image", mode), width, height),

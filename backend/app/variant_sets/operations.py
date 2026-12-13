@@ -6,10 +6,11 @@ are built by the same function the generate route uses (``images.build_params``)
 — so a child is indistinguishable from a job someone queued by hand, and lanes,
 model affinity, rerun, restart and asset replay treat it exactly the same.
 
-What this table adds is only what a set needs to know that the registry does
-not say: how many source images the operation consumes, whether it needs a
-mask, and so whether a later stage can feed it the previous stage's output.
-Controls, their options and their defaults still come from the registry.
+The executors a set may drive are the ones with a `set_note` in
+`app/operations.py`, which also says how many source images each consumes and
+whether it needs a mask, and so whether a later stage can feed it the previous
+stage's output. Controls, their options and their defaults come from the
+generator registry.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from ..models import JobKind
+from .. import operations
 
 # Controls a set supplies itself, so a recipe may not set them as plain params:
 # the prompt and negative come from templates, one combination is one image,
@@ -30,11 +31,27 @@ SET_CONTROLLED = frozenset({
 
 @dataclass(frozen=True)
 class Operation:
-    kind: str                           # persisted JobKind value
-    min_sources: int
-    max_sources: int
-    mask: Literal["none", "required"]
-    note: str
+    executor: operations.Executor
+
+    @property
+    def kind(self) -> str:
+        return self.executor.kind
+
+    @property
+    def min_sources(self) -> int:
+        return self.executor.inputs.min_images
+
+    @property
+    def max_sources(self) -> int:
+        return self.executor.inputs.max_images
+
+    @property
+    def mask(self) -> Literal["none", "required"]:
+        return self.executor.inputs.mask
+
+    @property
+    def note(self) -> str:
+        return self.executor.set_note
 
     @property
     def takes_source(self) -> bool:
@@ -48,32 +65,14 @@ class Operation:
         return build_params(self.kind, raw, source_paths, mask_path)
 
     def handler(self) -> Callable:
-        from ..routers.common import get_handler
-
-        handler = get_handler(self.kind)
-        if handler is None:  # images.py registers every kind here at import
+        handler = operations.handler(self.kind)
+        if handler is None:
             raise RuntimeError(f"no handler is registered for {self.kind}")
         return handler
 
 
-OPERATIONS: dict[str, Operation] = {op.kind: op for op in (
-    Operation(JobKind.image_edit.value, 1, 3, "none",
-              "Edits by instruction; every variant shares the same 1-3 reference images."),
-    Operation(JobKind.img2img.value, 1, 1, "none",
-              "Transforms the source; strength sets how far each variant departs."),
-    Operation(JobKind.inpaint.value, 1, 1, "required",
-              "Regenerates only a masked region; everything outside it is kept."),
-    Operation(JobKind.inpaint_remote.value, 1, 1, "required",
-              "Masked remote inpaint; unmasked pixels stay the source photograph."),
-    Operation(JobKind.outpaint.value, 1, 1, "none",
-              "Extends the canvas around the source."),
-    Operation(JobKind.control_local.value, 1, 1, "none",
-              "Keeps the source's structure (edges, depth or pose)."),
-    Operation(JobKind.image_local.value, 0, 0, "none",
-              "Generates from the prompt alone on the local GPU."),
-    Operation(JobKind.image_colab.value, 0, 0, "none",
-              "Generates from the prompt alone on the Remote GPU."),
-)}
+OPERATIONS: dict[str, Operation] = {
+    e.kind: Operation(e) for e in operations.executors(lambda e: bool(e.set_note))}
 
 
 def registry_specs() -> dict[str, dict[str, Any]]:

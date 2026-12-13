@@ -32,13 +32,13 @@ vi.mock("../api/client", () => ({
     jobKinds: mocks.jobKinds,
     tool: mocks.tool,
     asset: vi.fn(),
+    assets: () => Promise.resolve({ items: [asset], total: 1, limit: 60, offset: 0, next_cursor: null }),
   },
 }));
 
 vi.mock("../store/useStore", () => ({
   useStore: (select: (state: unknown) => unknown) =>
     select({
-      assets: [asset],
       jobs: {},
       toast: mocks.toast,
     }),

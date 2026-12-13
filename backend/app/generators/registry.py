@@ -17,8 +17,10 @@ Control schema fields the frontend understands:
 """
 from __future__ import annotations
 
-from .. import backends
+from .. import backends, operations
 from ..config import settings
+from ..engine.families import Operation, SchedulerKind
+from ..engine.identify import family_key, for_model, refusal
 from ..modelprobe import short_name
 from ..presets import ASPECT_OPTIONS, CAMERA_OPTIONS, QUALITY_TIERS
 from ..remote_gpu_client import remote_gpu_seen
@@ -72,6 +74,7 @@ SEARCH_ALIASES: dict[str, tuple[str, ...]] = {
     "inpaint_remote": ("masked edit", "region", "wand", "fidelity", "identity lock"),
     "outpaint": ("extend", "expand", "uncrop", "zoom out"),
     "image_edit": ("edit", "instruct", "modify"),
+    "image_edit_local": ("edit", "instruct", "reference", "character", "klein"),
     "control_local": ("controlnet", "canny", "depth", "pose", "scribble"),
     "upscale": ("enlarge", "hires", "super resolution", "esrgan"),
     "face_restore": ("gfpgan", "codeformer", "fix faces"),
@@ -117,6 +120,23 @@ _SEED = {"name": "seed", "label": "Seed (-1 random)", "type": "number", "default
 # Local lane only: the Remote GPU worker keeps the scheduler its model ships with.
 _SAMPLER = {"name": "sampler", "label": "Sampler", "type": "select", "default": "default",
             "options": SAMPLER_OPTIONS, "section": "Advanced", "hint_key": "sampler"}
+
+
+def _sampler() -> dict:
+    """The sampler picker, shown only for models whose scheduler kind it serves.
+
+    Every explicit sampler is flow-matching, so a noise-prediction model (SDXL)
+    keeps its own scheduler; the hidden default still ships.
+    """
+    configured = variants.available("local")
+    flow = [v.name for v in configured
+            if (spec := for_model(variants.repo_of(v)).spec) is None
+            or spec.scheduler_kind is SchedulerKind.FLOW]
+    if len(flow) == len(configured):
+        return _SAMPLER
+    return {**_SAMPLER, "show_if": {"field": "model_variant", "equals": flow}}
+
+
 _SEED_MODE = {"name": "seed_mode", "label": "Batch seed mode", "type": "select", "default": "increment",
               "options": ["increment", "fixed", "random"], "section": "Advanced", "hint_key": "seed_mode"}
 _COMBINATORIAL = {"name": "combinatorial", "label": "All {a|b|c} combos as separate jobs",
@@ -148,11 +168,36 @@ def _model_variant(lane: str = "local", configured=None) -> dict:
     names = [v.name for v in configured]
     return {"name": "model_variant", "label": "Model",
             "type": "segmented" if len(names) <= 4 else "select",
-            "default": variants.default(lane).name, "options": names,
+            "default": names[0] if names else variants.default(lane).name, "options": names,
             "option_labels": {v.name: _option_label(v) for v in configured},
             "option_hints": {v.name: v.note for v in configured},
             "hint_key": f"model_variant_{lane}" if lane != "local" else "model_variant",
             "tier": "basic"}
+
+
+def _local_variants_for(operation: Operation) -> list:
+    """Configured local variants whose model family can perform `operation`.
+
+    A family that cannot (FLUX.2 klein has no image-to-image pipeline) is not
+    offered, so neither the form nor the job API can name the combination.
+    """
+    return variants.capable(operation)
+
+
+def _operation_unavailable(operation: Operation, setting: str = "") -> dict:
+    """An entry's `unavailable_reason` when no configured model can do `operation`.
+
+    `setting` names the `.env` slot that would make it available.
+    """
+    if _local_variants_for(operation):
+        return {}
+    model = variants.repo_of(variants.default("local"))
+    reason = refusal(for_model(model), operation)
+    if setting:
+        reason += f" Set {setting} in .env to a model that can, then restart."
+    return {"unavailable_reason": reason}
+
+
 _SPEED = {"name": "speed_mode", "label": "⚡ Lightning (4-step)", "type": "toggle", "default": False,
           "hint_key": "speed_mode", "tier": "basic"}
 _BATCH = {"name": "batch", "label": "Batch count", "type": "slider", "default": 1,
@@ -191,6 +236,7 @@ def _loras() -> dict:
     return {**base, "show_if": {"field": "model_variant", "equals": usable}}
 _ASPECT = {"name": "aspect", "label": "Aspect ratio", "type": "aspect", "default": "1:1",
            "options": ASPECT_OPTIONS, "hint_key": "aspect", "tier": "basic"}
+_EDIT_ASPECT = {**_ASPECT, "hint_key": "aspect_edit"}
 _INPUT_ASPECT = {**_ASPECT, "default": "Match input",
                  "options": ["Match input", *ASPECT_OPTIONS], "hint_key": "aspect_input"}
 _WIDTH = {"name": "width", "label": "Width", "type": "number", "default": 1024, "section": "Advanced",
@@ -399,7 +445,7 @@ def _img_controls(
     advanced: list[dict] = [_PROMPT_SYNTAX, steps, *([_WIDTH, _HEIGHT] if aspect else []),
                             _SEED_MODE, _COMBINATORIAL]
     if group == "local":
-        advanced.insert(0, _SAMPLER)
+        advanced.insert(0, _sampler())
     if any(c.get("name") == "speed_mode" for c in (extra or [])):
         reason = "Lightning fixes this value to its distilled 4-step recipe."
         forced: dict[str, object] = {
@@ -462,10 +508,8 @@ def _guid_remote_image() -> dict:
 
     Only this lane — the edit generator is a separate (Qwen) model with no picker.
     """
-    from ..modelprobe import family_of_model
-
     configured = _available_remote_variants()
-    families = {family_of_model(variants.repo_of(v)) for v in configured}
+    families = {family_key(variants.repo_of(v)) for v in configured}
     group, top = ("a100_sdxl", 8.0) if "sdxl" in families else ("a100", 12.0)
     control = _guidance(group, variants.default("colab").guidance, top, 0.5)
     if len(configured) > 1:
@@ -616,8 +660,7 @@ def _controlnet_entries() -> list[dict]:
     return [{
         "id": "control_local", "kind": "control_local", "title": "ControlNet (Local)",
         "subtitle": "Z-Image Fun Union · canny / depth / pose",
-        "endpoint": "/api/generate/image/control", "output": "image",
-        "group": "local", "device": "local", "needs_image": True, "needs_remote": False,
+        "endpoint": "/api/generate/image/control", "group": "local",
         "image_inputs": [{"name": "image", "label": "Control source image", "required": True}],
         "controls": [
             _PROMPT, _NEGATIVE, _AUTO_NEG_IMAGE,
@@ -633,6 +676,34 @@ def _controlnet_entries() -> list[dict]:
     }]
 
 
+def _local_edit_entry() -> dict:
+    """Local editing with references, offered for the models that can reference-edit.
+
+    No negative prompt: FLUX.2 klein's pipeline takes none. Without such a
+    model the entry stays listed, unavailable, naming the setting to fill;
+    its controls then depend on no model picker.
+    """
+    editors = _local_variants_for(Operation.REFERENCE_EDIT)
+    loras = [_loras()] if _local_loras_usable() else []
+    if editors:
+        model: list[dict] = [_model_variant("local", editors)]
+        guidance, sampler = _GUID_LOCAL, _sampler()
+    else:
+        model, guidance, sampler = [], _GUID_CONTROL, _SAMPLER
+        loras = [{k: v for k, v in c.items() if k != "show_if"} for c in loras]
+    return {
+        "id": "image_edit_local", "kind": "image_edit_local", "title": "Image Edit (Local)",
+        "subtitle": "FLUX.2 klein · edit by instruction, with references by role",
+        "endpoint": "/api/generate/image/edit-local", "group": "local",
+        "image_inputs": [{"name": "image", "label": "Image to edit", "required": True}],
+        "controls": [
+            _PROMPT, *model, _quality(), _EDIT_ASPECT, guidance, _SEED, _BATCH, *loras,
+            *_POST, _PROMPT_SYNTAX, sampler, _STEPS_LOCAL, _WIDTH, _HEIGHT, _SEED_MODE,
+        ],
+        **_operation_unavailable(Operation.REFERENCE_EDIT, "LOCAL_IMAGE_MODEL_KLEIN"),
+    }
+
+
 def registry() -> list[dict]:
     """Every generator, with its controls, as the frontend renders them.
 
@@ -643,7 +714,19 @@ def registry() -> list[dict]:
     from ..finishing import describe
 
     processors = describe()
-    return [_with_aliases(entry, processors) for entry in _entries()]
+    return [_with_aliases(_with_executor(entry), processors) for entry in _entries()]
+
+
+def _with_executor(entry: dict) -> dict:
+    """The facts the operation registry owns, stated in the form the UI reads."""
+    row = operations.executor(str(entry["kind"]))
+    facts: dict = {"output": row.output, "needs_image": row.inputs.min_images > 0,
+                   "needs_remote": row.backend == "remote"}
+    if row.inputs.mask == "required":
+        facts["needs_mask"] = True
+    if row.profile is not None:
+        facts["device"] = row.profile.device
+    return {**entry, **facts}
 
 
 def _with_aliases(entry: dict, processors: list[dict] | None = None) -> dict:
@@ -675,16 +758,14 @@ def _entries() -> list[dict]:
         {
             "id": "image_local", "kind": "image_local", "title": "Local Image",
             "subtitle": _lane_subtitle("local", "local GPU"),
-            "endpoint": "/api/generate/image/local", "output": "image",
-            "group": "local", "device": "local", "needs_image": False, "needs_remote": False,
+            "endpoint": "/api/generate/image/local", "group": "local",
             "controls": _img_controls("local", guidance=_GUID_LOCAL, steps=_STEPS_LOCAL,
                                       extra=[_model_variant()]),
         },
         {
             "id": "image_colab", "kind": "image_colab", "title": "Remote GPU Image",
             "subtitle": _lane_subtitle("colab", "Remote GPU"),
-            "endpoint": "/api/generate/image/remote", "output": "image",
-            "group": "a100", "device": "a100", "needs_image": False, "needs_remote": True,
+            "endpoint": "/api/generate/image/remote", "group": "a100",
             "controls": _img_controls("a100", guidance=_guid_remote_image(), steps=_STEPS_A100,
                                       extra=[*_remote_model_picker(), *_image_speed("image"),
                                              _BACKGROUND]),
@@ -692,27 +773,28 @@ def _entries() -> list[dict]:
         {
             "id": "img2img", "kind": "img2img", "title": "Img2Img (Local)",
             "subtitle": f"{short_name(settings.local_image_model)} · transform an input image",
-            "endpoint": "/api/generate/image/img2img", "output": "image",
-            "group": "local", "device": "local", "needs_image": True, "needs_remote": False,
-            "controls": _img_controls("local", guidance=_GUID_LOCAL, steps=_STEPS_LOCAL,
-                                      extra=[_STRENGTH, _model_variant()], aspect=_INPUT_ASPECT),
+            "endpoint": "/api/generate/image/img2img", "group": "local",
+            "controls": _img_controls(
+                "local", guidance=_GUID_LOCAL, steps=_STEPS_LOCAL, aspect=_INPUT_ASPECT,
+                extra=[_STRENGTH, _model_variant(
+                    "local", _local_variants_for(Operation.IMAGE_TO_IMAGE))]),
+            **_operation_unavailable(Operation.IMAGE_TO_IMAGE),
         },
         {
             "id": "inpaint", "kind": "inpaint", "title": "Inpaint (Local)",
             "subtitle": f"{short_name(settings.local_image_model)} · paint a mask, regenerate",
-            "endpoint": "/api/generate/image/inpaint", "output": "image",
-            "group": "local", "device": "local", "needs_image": True, "needs_mask": True,
-            "needs_remote": False,
-            "controls": _img_controls("local", guidance=_GUID_LOCAL, steps=_STEPS_LOCAL,
-                                      extra=[_STRENGTH, _INPAINT_AREA, _model_variant(),
-                                             _MASK_GROW, _MASK_PADDING, _MASK_BLUR],
-                                      aspect=None),
+            "endpoint": "/api/generate/image/inpaint", "group": "local",
+            "controls": _img_controls(
+                "local", guidance=_GUID_LOCAL, steps=_STEPS_LOCAL, aspect=None,
+                extra=[_STRENGTH, _INPAINT_AREA,
+                       _model_variant("local", _local_variants_for(Operation.INPAINT)),
+                       _MASK_GROW, _MASK_PADDING, _MASK_BLUR]),
+            **_operation_unavailable(Operation.INPAINT),
         },
         {
             "id": "outpaint", "kind": "outpaint", "title": "Outpaint (Local)",
             "subtitle": f"{short_name(settings.local_image_model)} · extend past the frame",
-            "endpoint": "/api/generate/image/outpaint", "output": "image",
-            "group": "local", "device": "local", "needs_image": True, "needs_remote": False,
+            "endpoint": "/api/generate/image/outpaint", "group": "local",
             "image_inputs": [{"name": "image", "label": "Image to extend", "required": True}],
             # No aspect/size controls: the canvas is derived from the source plus
             # the requested growth, and the source is never scaled or cropped.
@@ -720,15 +802,15 @@ def _entries() -> list[dict]:
                 _PROMPT, _NEGATIVE, _AUTO_NEG_IMAGE, _DIRECTION, _EXPAND, _quality(),
                 _GUID_LOCAL, _SEED, _BATCH,
                 *([_loras()] if _local_loras_usable() else []),
-                _model_variant(), _OUT_STRENGTH,
-                *_POST, _PROMPT_SYNTAX, _SAMPLER, _STEPS_LOCAL, _SEED_MODE,
+                _model_variant("local", _local_variants_for(Operation.INPAINT)), _OUT_STRENGTH,
+                *_POST, _PROMPT_SYNTAX, _sampler(), _STEPS_LOCAL, _SEED_MODE,
             ],
+            **_operation_unavailable(Operation.INPAINT),
         },
         {
-            "id": "image_edit", "kind": "image_edit", "title": "Image Edit (A100)",
+            "id": "image_edit", "kind": "image_edit", "title": "Image Edit (Remote GPU)",
             "subtitle": f"{short_name(settings.qwen_edit_model)} · 1-3 input images",
-            "endpoint": "/api/generate/image/edit", "output": "image",
-            "group": "a100", "device": "a100", "needs_image": True, "needs_remote": True,
+            "endpoint": "/api/generate/image/edit", "group": "a100",
             "image_inputs": [
                 {"name": "image", "label": "Image 1", "required": True},
                 {"name": "image_2", "label": "Image 2", "required": False},
@@ -742,13 +824,12 @@ def _entries() -> list[dict]:
                 *_POST, _PROMPT_SYNTAX, _STEPS_A100, _SEED_MODE,
             ],
         },
+        _local_edit_entry(),
         *([{
             "id": "inpaint_remote", "kind": "inpaint_remote",
-            "title": "Inpaint (A100)",
+            "title": "Inpaint (Remote GPU)",
             "subtitle": f"{short_name(settings.qwen_edit_model)} · masked edit, unmasked pixels locked",
-            "endpoint": "/api/generate/image/inpaint-remote", "output": "image",
-            "group": "a100", "device": "a100", "needs_image": True, "needs_mask": True,
-            "needs_remote": True,
+            "endpoint": "/api/generate/image/inpaint-remote", "group": "a100",
             "image_inputs": [{"name": "image", "label": "Image", "required": True}],
             "controls": [
                 _PROMPT_PHOTO, _NEGATIVE, _AUTO_NEG_IMAGE, _quality(), _GUID_A100, _SEED,
@@ -761,8 +842,7 @@ def _entries() -> list[dict]:
         {
             "id": "t2v", "kind": "t2v", "title": "Text → Video",
             "subtitle": f"{short_name(settings.video_model)} · Remote GPU",
-            "endpoint": "/api/generate/video/t2v", "output": "video",
-            "group": "video", "needs_image": False, "needs_remote": True,
+            "endpoint": "/api/generate/video/t2v", "group": "video",
             "controls": [
                 _PROMPT, _NEGATIVE, _AUTO_NEG_VIDEO, _quality(), _CAMERA, _ORIENT, _RES,
                 _video_frames(video_extras),
@@ -773,8 +853,7 @@ def _entries() -> list[dict]:
         {
             "id": "i2v", "kind": "i2v", "title": "Image → Video",
             "subtitle": f"{short_name(settings.video_model)} · Remote GPU",
-            "endpoint": "/api/generate/video/i2v", "output": "video",
-            "group": "video", "needs_image": True, "needs_remote": True,
+            "endpoint": "/api/generate/video/i2v", "group": "video",
             "image_inputs": [
                 {"name": "image", "label": "First frame", "required": True},
                 # Offered only when the connected A100 actually supports it.
@@ -794,9 +873,8 @@ def _entries() -> list[dict]:
         },
         {
             "id": "long_video", "kind": "long_video", "title": "Long Video (Extend)",
-            "subtitle": "Chained shots on A100, stitched locally",
-            "endpoint": "/api/generate/video/long", "output": "video",
-            "group": "video", "needs_image": False, "needs_remote": True,
+            "subtitle": "Chained shots on the Remote GPU, stitched locally",
+            "endpoint": "/api/generate/video/long", "group": "video",
             "controls": [
                 _PROMPT, _NEGATIVE, _AUTO_NEG_VIDEO, _quality(), _CAMERA, _SHOTS, _ORIENT, _RES,
                 _video_frames([]), _GUID_VIDEO, _FPS, _SEED,

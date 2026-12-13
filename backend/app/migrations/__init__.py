@@ -53,6 +53,11 @@ from . import (
     m0017_reference_sets,
     m0018_artifacts,
     m0019_canvas_projects,
+    m0020_sessions,
+    m0021_profile_kinds,
+    m0022_evaluations,
+    m0024_turn_compiled,
+    m0025_autoincrement_ids,
 )
 
 logger = log.get("migrate")
@@ -80,6 +85,11 @@ MIGRATIONS: list[tuple[str, Migration]] = [
     ("0017_reference_sets", m0017_reference_sets.run),
     ("0018_artifacts", m0018_artifacts.run),
     ("0019_canvas_projects", m0019_canvas_projects.run),
+    ("0020_sessions", m0020_sessions.run),
+    ("0021_profile_kinds", m0021_profile_kinds.run),
+    ("0022_evaluations", m0022_evaluations.run),
+    ("0024_turn_compiled", m0024_turn_compiled.run),
+    ("0025_autoincrement_ids", m0025_autoincrement_ids.run),
 ]
 
 

@@ -18,10 +18,13 @@ would silently re-point every stored job that used it.
 """
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from .. import log
 from ..config import settings
+
+if TYPE_CHECKING:
+    from ..engine.families import Operation
 
 logger = log.get("variants")
 
@@ -185,6 +188,13 @@ def get(name: str | None, lane: str = "local") -> Variant:
 def resolve(name: str | None, lane: str = "local") -> str:
     """The model repo id for a variant name on `lane`."""
     return repo_of(get(name, lane))
+
+
+def capable(operation: Operation, lane: str = "local") -> list[Variant]:
+    """Configured variants on `lane` whose model family can perform `operation`."""
+    from ..engine.identify import for_model
+
+    return [v for v in available(lane) if for_model(repo_of(v)).allows(operation)]
 
 
 def options(lane: str = "local") -> list[str]:

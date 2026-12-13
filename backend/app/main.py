@@ -33,6 +33,7 @@ from .routers import (
     assets,
     canvas,
     collections,
+    evaluations,
     grid,
     images,
     job_api,
@@ -43,6 +44,7 @@ from .routers import (
     reference_sets,
     resource_imports,
     resources,
+    sessions,
     studio,
     system,
     targets,
@@ -188,6 +190,13 @@ async def lifespan(app: FastAPI):
     resumed = await resume_queued()
     if resumed:
         logger.info("resumed %d queued job(s)", resumed)
+    try:
+        from .sessions import complete_unsubmitted
+
+        if completed := await complete_unsubmitted():
+            logger.info("submitted %d conversation turn(s) left unsubmitted", completed)
+    except Exception as e:  # noqa: BLE001 — a turn that cannot recover must not stop startup
+        logger.warning("unsubmitted turn recovery skipped: %s", e)
     # Then Variant Sets: settle children that finished or were canceled while no
     # listener was running, and queue items that became runnable meanwhile.
     try:
@@ -421,11 +430,12 @@ app.add_middleware(BrowserSecurityMiddleware, settings=settings)
 # job_api precedes jobs: GET /jobs/kinds must match before GET /jobs/{job_id}.
 for r in (system.router, settings_router.router, remote_gpu_router.router,
           images.router, videos.router,
-          tools.router, job_api.router, jobs.router, assets.router, library.router,
+          tools.router, job_api.router, jobs.router, assets.router, evaluations.router,
+          library.router,
           wildcards.router, loras.router, collections.router, grid.router,
           variant_sets.router, recipes.router, studio.router, resources.router,
           resource_imports.router, targets.router, reference_sets.router,
-          artifacts.router, canvas.router, openai_router):
+          artifacts.router, canvas.router, sessions.router, openai_router):
     app.include_router(r, prefix="/api", responses=error_responses(401))
 
 # Streamable HTTP MCP. The mount matches /api/mcp/ and below. The exact route

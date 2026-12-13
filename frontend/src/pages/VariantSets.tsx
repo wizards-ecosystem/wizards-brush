@@ -6,6 +6,7 @@ import { Icon } from "../components/icons";
 import { Button, ConfirmDialog, EmptyState, PageHeader } from "../components/ui";
 import { countCombinations, settledFraction } from "../lib/variantSets";
 import { useStore } from "../store/useStore";
+import { paths } from "../routes/paths";
 
 const STATUS_TONE: Record<string, string> = {
   active: "text-accent2",
@@ -57,7 +58,7 @@ export function VariantSets() {
         title="Variant sets"
         description="One source, named axes, one instruction: every combination queued, tracked, validated and exported as a set."
         actions={
-          <Button variant="primary" icon="plus" onClick={() => navigate("/variants/new")}>
+          <Button variant="primary" icon="plus" onClick={() => navigate(paths.newVariantSet)}>
             New variant set
           </Button>
         }
@@ -71,7 +72,7 @@ export function VariantSets() {
               title="No variant sets yet"
               description="Start one from a gallery image: choose an operation, add axes such as material × finish × lighting, and every combination becomes its own tracked job."
               action={
-                <Button icon="plus" onClick={() => navigate("/variants/new")}>
+                <Button icon="plus" onClick={() => navigate(paths.newVariantSet)}>
                   New variant set
                 </Button>
               }
@@ -84,7 +85,7 @@ export function VariantSets() {
               return (
                 <Link
                   key={set.id}
-                  to={`/variants/${set.id}`}
+                  to={paths.variantSet(set.id)}
                   className="grid gap-2 px-2 py-3 hover:bg-panel2 sm:grid-cols-[minmax(0,1fr)_auto]"
                 >
                   <div className="min-w-0">
@@ -139,7 +140,11 @@ export function VariantSets() {
                   </div>
                 </div>
                 <div className="flex gap-1">
-                  <Button size="sm" icon="make" onClick={() => navigate(`/variants/new?recipe=${recipe.id}`)}>
+                  <Button
+                    size="sm"
+                    icon="make"
+                    onClick={() => navigate(`${paths.newVariantSet}?recipe=${recipe.id}`)}
+                  >
                     Use
                   </Button>
                   <Button size="sm" variant="quiet" icon="copy" onClick={() => clone(recipe)}>

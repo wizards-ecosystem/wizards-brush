@@ -68,7 +68,7 @@ function renderAt(path: string) {
     <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/presets/*" element={<PresetLibrary />} />
-        <Route path="/" element={<div>studio</div>} />
+        <Route path="/create/studio" element={<div>studio</div>} />
       </Routes>
     </MemoryRouter>,
   );

@@ -4,17 +4,73 @@ The Wizard's Brush is organized around a simple loop: choose a process, queue
 work, inspect the result, and reuse what worked. The Simple form shows the safe
 core controls; Full controls exposes the model-specific surface.
 
+## Finding your way
+
+The rail on the left (the bar at the bottom on a phone) has four places:
+
+- **Create** is where images are made. It opens on a conversation (below); its
+  tabs hold the preset-first **Studio**, **All processes** (every classic generator form, with X/Y grids, wildcards
+  and prompt history), **Tools** and **Canvas**.
+- **Library** holds everything you have made. Its **Trash** tab shows deleted
+  items, which you can restore or purge.
+- **Characters** holds the people and creatures you return to: their ordered
+  reference pictures, a description, their outfits, and a reference health
+  check that says which pictures agree with each other. Styles and scenes
+  live there too, and general reference sets have their own page under it.
+- **Collections** holds variant sets, saved recipes and Studio presets.
+
+Below them, **Activity** shows running and queued work with progress and
+cancel, and links to the full queue. **Models and hardware** shows whether the
+local GPU is ready and the Remote GPU is connected; its tabs are Overview,
+Queue, Models, Connection and Diagnosis. The gear opens **Settings**: file
+metadata, wildcards, saved prompt presets, API access, shortcuts and about.
+Old addresses such as `/gallery` or `/variants/12` still work and open the new
+place.
+
 ## Make a first image
 
-1. Open **Studio** and choose **New image** under **From a description**.
+1. Open **Create -> All processes** and choose **New image** under **From a
+   description**. The **Studio** tab of Create does the same from a preset,
+   and a conversation (below) does it from a sentence.
 2. Write what should be visible, including subject, setting, light, and medium.
 3. Keep the default size and quality for the first run.
-4. Submit the job, then follow its stage and preview in **Queue**.
-5. Open the result in **Gallery** to compare, favorite, tag, export, or reuse it.
+4. Submit the job, then follow its stage and preview in **Activity**.
+5. Open the result in **Library** to compare, favorite, tag, export, or reuse it.
 
 A seed makes a workflow repeatable only when the model and effective settings
 also match. Reuse from the asset inspector restores the recorded values; values
 that no longer exist are surfaced rather than silently substituted.
+
+## Conversations
+
+**Create** opens on your most recent conversation, with the list of
+conversations on the left (behind the clock button on a phone). Each one keeps
+every turn you made, and you can reopen it months later and carry on.
+
+- **Start from a character.** With no conversation open, your saved
+  characters are offered as starts; **Use in Create** on a character or outfit
+  does the same. The character and outfit then appear as chips above the text
+  box and stay with the conversation until you remove or replace them. **Add
+  reference** binds a character, outfit, style or scene you saved, or pictures
+  from the library, to a role.
+- **Describe and send.** Your words are the prompt. Enter sends; Shift+Enter
+  starts a new line. Before you send, one line under the box says what will
+  run (how many images, where, with which model and references), and anything
+  the app would refuse is shown beside the control it concerns.
+- **Edit and variations.** Every image has **Select**, **Edit this** and
+  **More like this**. Editing changes that image as your words say. More like
+  this makes new images that keep what you tick (character and outfit by
+  default) and choose how many; your words are kept with the turn but the
+  model is given the prompt that made the image, unless you write a new
+  description.
+- **Branching.** **Continue from here** on an earlier turn makes your next
+  message a new branch from it; nothing later is lost. Where a turn has other
+  versions, **1 of 2** switches between them. A failed turn has **Retry**,
+  which tries it again as another version.
+- **How this was made.** Every turn has this disclosure: where it ran and why,
+  the prompt and what the model was finally told, the pictures it saw in
+  order with their roles, each decision taken, and anything that was not used
+  and why.
 
 ## Start from an image
 
@@ -54,7 +110,7 @@ instead: one notice when the set settles, with its counts.
 
 ## Saved recipes
 
-**Recipes** in the navigation is a saved generation or edit: the settings you
+**Collections -> Recipes** is a saved generation or edit: the settings you
 have now, plus the few fields a later run should ask for. It is not a variant
 set. The **Save as recipe** button on a variant set still saves that set's
 axes and template; the button on a generator saves this kind of recipe.
@@ -78,7 +134,7 @@ the definition; jobs already queued stay in the queue.
 A variant set takes approved source material, varies it along named axes, and
 tracks every combination as its own job: one object in several materials, one
 layout in several locales, one scene under several lighting setups. Open it from
-**Variants** in the navigation. X/Y Grid is unchanged and remains the tool for a
+**Collections**. X/Y Grid is unchanged and remains the tool for a
 parameter study of one prompt; "variant" here is unrelated to the model picker.
 
 ### Recipes and sets
@@ -124,7 +180,7 @@ engine's own `{a|b}` choices and `__wildcard__` files keep their usual meaning.
 
 ### A one-stage reference-driven edit
 
-1. **Variants -> New variant set**, then choose **Image Edit**.
+1. **Collections -> New variant set**, then choose **Image Edit**.
 2. **From gallery** picks a reference image (up to three); **Upload** brings
    one in from this computer, keeping its transparency. Every variant uses the
    same references; only the instruction and settings vary.
@@ -210,7 +266,7 @@ and validation.
   successful one. Earlier attempts stay in its history. In a staged set a rerun
   leaves what later stages made from it as it is; **+ later stages** reruns the
   variant and then everything derived from it.
-- **Retry** on the Queue page for a failed child retries its variant, so the set
+- **Retry** in the queue (**Models and hardware -> Queue**) for a failed child retries its variant, so the set
   keeps tracking it.
 
 A derived stage shows what each variant was made from, and a long stage shows
@@ -242,10 +298,10 @@ running is canceled with "interrupted by restart" and can be retried. A variant
 that finished while the app was stopping is settled at startup, and a derived
 stage continues from it.
 
-## Gallery and files
+## Library and files
 
-The gallery supports text search, captions, tags, favorites, ratings,
-collections, comparisons, and soft deletion. Trash hides an asset everywhere
+The library supports text search, captions, tags, favorites, ratings,
+collections, comparisons, and soft deletion. Trash (a tab of Library) hides an asset everywhere
 else; permanent purge is the only operation that removes its file.
 
 Generated files can embed two independent records:
@@ -258,6 +314,38 @@ that will leave the private library. Disabling generation metadata also removes
 it from future ZIP manifests and suppresses video sidecars; the private database
 record remains available for library workflows. Existing PNG files are not
 rewritten or scrubbed.
+
+### Checks and fixes
+
+After an image is saved, the app checks it in the background on the CPU. Open
+an image to see its **Checks**: one line when nothing was flagged, and open
+when something was. A check that passed says only that its own measurement
+stayed within its bound. Checks are kept apart from your star rating and
+review, which stay yours.
+
+- **Measured**: faces (count, and any face that is small or touches the
+  edge), sharpness (soft faces or a soft whole image), exposure (clipped
+  pixels) and near duplicates among the outputs of the same job. Each result
+  shows its number and bound under **Numbers**. **Show on image** outlines a
+  flagged face.
+- **Estimated**: whether a face matches the character or reference face the
+  job kept. It is a learned similarity, not a measurement, and is never fixed
+  automatically.
+- **Not assessed**: hands, anatomy, skin texture and text legibility. No
+  validated detector exists for them, so a clean result says nothing about
+  them.
+
+In the Library a tile with a finding gets one small mark; hover or focus the
+tile to read it. **Has findings** limits the Library to those images. A near
+duplicate links to a comparison with its twin.
+
+Some measured findings have a fix: today a soft face, which the detail tool
+re-renders. **Try this fix** says what will run and on what, and how many
+attempts are left (two per finding, counted from the original). The fix makes
+a new image and keeps the original; the same check then measures the output
+and says whether the face now measures above the softness bound or the
+finding remains.
+Findings with no fix say why.
 
 ## Models and adapters
 
@@ -280,7 +368,7 @@ the workstation. Any image generation and every variant set stage can add
 further named steps, such as background removal to a real PNG alpha channel and
 resizing to an exact canvas; they are recorded in the same processing history.
 
-**Tools -> Background** runs the background matte (BiRefNet-lite, MIT) on an
+**Create -> Tools -> Background** runs the background matte (BiRefNet-lite, MIT) on an
 image you already have: **Cut out the subject** saves a transparent PNG, and
 **Mask the subject** or **Mask the background** saves a mask (white = change)
 for inpainting or a variant set. Viewers show transparency on a checkerboard.

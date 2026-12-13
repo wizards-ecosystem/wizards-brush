@@ -20,7 +20,7 @@ import json
 import math
 import re
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -29,45 +29,21 @@ PRESET_SCHEMA_VERSION = 2
 PLAN_SCHEMA = "wizards-brush/plan"
 PLAN_SCHEMA_VERSION = 1
 # Bumped whenever the resolver's output for an unchanged input could change.
-RESOLVER_VERSION = "1"
+RESOLVER_VERSION = "2"
 
-# Every persisted job kind. Rows on disk carry these strings forever, so the
-# set only grows; tests/test_studio_contracts.py fails if one disappears.
-PERSISTED_KINDS: frozenset[str] = frozenset({
-    "image_local", "image_colab", "image_edit", "img2img", "inpaint", "inpaint_remote",
-    "outpaint", "control_local", "t2v", "i2v", "long_video", "extend_video", "upscale",
-    "face_restore", "interpolate", "detail", "matte", "region_mask",
-})
-
-# Logical operations: what the caller wants done, independent of where. A plan
-# maps (operation, resolved target) onto one existing kind; see KIND_FOR.
+# Logical operations a preset may name: what the caller wants done,
+# independent of where. A plan maps (operation, resolved target) onto one
+# executor with `operations.executor_for`; a pair with none is not offered on
+# that target, and the resolver says so rather than borrowing the other
+# target's kind. A Literal because presets are validated against it;
+# tests/test_operations.py holds it equal to the registry's generator operations.
 Operation = Literal[
     "text_to_image", "image_to_image", "inpaint", "outpaint", "edit", "control",
     "text_to_video", "image_to_video", "long_video",
 ]
-OPERATIONS: tuple[str, ...] = (
-    "text_to_image", "image_to_image", "inpaint", "outpaint", "edit", "control",
-    "text_to_video", "image_to_video", "long_video",
-)
+OPERATIONS: tuple[str, ...] = get_args(Operation)
 Target = Literal["local", "remote", "auto"]
 ResolvedTarget = Literal["local", "remote"]
-
-# (operation, resolved target) -> the persisted kind that executes it. A pair
-# that is absent is not offered on that target today, and the resolver says so
-# rather than borrowing the other target's kind.
-KIND_FOR: dict[tuple[str, str], str] = {
-    ("text_to_image", "local"): "image_local",
-    ("text_to_image", "remote"): "image_colab",
-    ("image_to_image", "local"): "img2img",
-    ("inpaint", "local"): "inpaint",
-    ("inpaint", "remote"): "inpaint_remote",
-    ("outpaint", "local"): "outpaint",
-    ("edit", "remote"): "image_edit",
-    ("control", "local"): "control_local",
-    ("text_to_video", "remote"): "t2v",
-    ("image_to_video", "remote"): "i2v",
-    ("long_video", "remote"): "long_video",
-}
 
 # Where a value in a plan came from. Kept per field so a model change can move
 # only what was never chosen, and so "set equal to the default on purpose"

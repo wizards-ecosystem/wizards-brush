@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from .. import db, log, validators
+from .. import db, evaluations, log, validators
 from ..models import Job, JobStatus, VariantItem, VariantSet
 from ..prompt_engine import MAX_PROMPT_CHARS
 from ..utils.seeds import resolve_seed
@@ -135,6 +135,7 @@ def _referenced_axes(recipe: CompiledRecipe) -> set[str]:
 def preview(spec: RecipeSpec, *, limit: int = 100, context: Any = None) -> dict[str, Any]:
     """Everything a set would do, without creating anything. `context` is the
     resolver's, for preset stages; the live one by default."""
+    spec = pin_characters(spec)
     recipe, preset_reports = compile_with_presets(spec, context)
     base = spec.seed.value if spec.seed.value >= 0 else None
     try:
@@ -219,6 +220,28 @@ def check_assets(spec: RecipeSpec) -> None:
     _live_images(ids)
 
 
+def pin_characters(spec: RecipeSpec) -> RecipeSpec:
+    """Check every character a stage validates against, and pin its revision,
+    so the set's snapshot judges every output against the same references."""
+    from .. import profiles
+    from ..problems import RequestError
+
+    stages = []
+    for index, stage in enumerate(spec.stages):
+        ref = stage.validation.face_identity_character
+        if ref is not None:
+            try:
+                found = profiles.character(ref.id, ref.revision)
+            except RequestError as error:
+                raise VariantSetError(error.status_code, f"stages.{index}.validation."
+                                      f"face_identity_character: {error.detail}") from None
+            pinned = ref.model_copy(update={"revision": found["revision"]})
+            stage = stage.model_copy(update={"validation": stage.validation.model_copy(
+                update={"face_identity_character": pinned})})
+        stages.append(stage)
+    return spec.model_copy(update={"stages": stages})
+
+
 # ---- creation -------------------------------------------------------------------------------
 @dataclass
 class Created:
@@ -234,6 +257,7 @@ async def create_set(
     """Persist a set and queue its first stage. Idempotent on `request_id`."""
     if request_id and (existing := store.set_for_request(request_id)) is not None:
         return Created(existing, False)
+    spec = pin_characters(spec)
     recipe = compile_spec(spec)
     check_assets(spec)
     base_seed = spec.seed.value if spec.seed.value >= 0 else resolve_seed(None)
@@ -431,12 +455,17 @@ def _judge(recipe: RecipeSpec, item: VariantItem,
     stage = recipe.stages[item.stage]
     verdict, results = validators.run(
         asset.path, stage.validation, meta=asset.meta, asset_id=asset.id,
-        source_asset_ids=tuple(item.source_asset_ids))
+        source_asset_ids=tuple(item.source_asset_ids), params=item.params, job_id=item.job_id)
     finishing = _finishing_result(stage, asset.meta)
     if finishing is not None:
         results = validators.apply_policy([*results, finishing], stage.validation)
         verdict = validators.verdict(results)
     rows = [r.as_dict() for r in results]
+    if asset.id is not None:
+        try:
+            evaluations.record(int(asset.id), item.job_id, results, source="variant_set")
+        except Exception:
+            logger.warning("could not record evaluations of asset %s", asset.id, exc_info=True)
     if verdict == "failed":
         failed = next(r for r in results if r.status == "fail")
         return INVALID, failed.message, verdict, rows

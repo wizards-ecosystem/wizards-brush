@@ -15,6 +15,7 @@ import {
   type DocState,
 } from "../lib/canvasDoc";
 import { useStore } from "../store/useStore";
+import { paths } from "../routes/paths";
 
 const AUTOSAVE_MS = 800;
 
@@ -343,7 +344,7 @@ function Editor({ project, onSaved }: { project: CanvasRead; onSaved: (read: Can
           </Button>
           {dirty && <span className="text-[11px] text-muted">Flatten uses the saved revision.</span>}
           {flatAsset && (
-            <Link to="/gallery" className="flex items-center gap-2 text-[11px] text-accent underline">
+            <Link to={paths.library} className="flex items-center gap-2 text-[11px] text-accent underline">
               <img src={flatAsset.thumb_url ?? flatAsset.url} alt="" className="size-8 border border-edge" />
               Asset #{flatAsset.id}
             </Link>
@@ -507,7 +508,7 @@ function Editor({ project, onSaved }: { project: CanvasRead; onSaved: (read: Can
       {picking && (
         <GalleryPicker
           title={picking === "mask" ? "Choose a mask the size of this layer's image" : "Add a layer"}
-          filter={(a) => (picking === "mask" ? a.generator === "mask" : a.generator !== "mask")}
+          masks={picking === "mask"}
           onClose={() => setPicking(null)}
           onPick={(asset) => {
             if (picking === "mask" && layer) {
@@ -585,7 +586,7 @@ export function Canvas() {
       );
       setName("");
       void load();
-      navigate(`/canvas/${made.id}`);
+      navigate(paths.canvasProject(made.id));
     } catch (e) {
       toast(`Could not create: ${e}`, "error");
     }
@@ -596,7 +597,7 @@ export function Canvas() {
     try {
       await api.deleteCanvas(project.id);
       void load();
-      navigate("/canvas");
+      navigate(paths.canvas);
     } catch (e) {
       toast(`${e}`, "error");
     }
@@ -647,7 +648,7 @@ export function Canvas() {
               {projects.map((p) => (
                 <Link
                   key={p.id}
-                  to={`/canvas/${p.id}`}
+                  to={paths.canvasProject(p.id)}
                   className={`block px-3 py-2 text-sm ${String(p.id) === id ? "bg-accent/12" : "hover:bg-panel2"}`}
                 >
                   <span className="block truncate">{p.name}</span>

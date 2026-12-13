@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 8;
@@ -22,11 +22,14 @@ export function ZoomableImage({
   alt,
   pickMode = false,
   onPick,
+  overlay,
 }: {
   src: string;
   alt: string;
   pickMode?: boolean;
   onPick?: (x: number, y: number) => void;
+  /** Drawn over the painted pixels, zoomed and panned with them. */
+  overlay?: ReactNode;
 }) {
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -131,21 +134,28 @@ export function ZoomableImage({
         else reset();
       }}
     >
-      <img
-        ref={imgRef}
-        src={src}
-        alt={alt}
-        draggable={false}
-        className="transparency-grid max-h-[88vh] max-w-full object-contain select-none"
+      <div
+        className="relative"
         style={{
           transform: `translate(${offset.x}px, ${offset.y}px) scale(${zoom})`,
-          cursor,
           transition: dragging ? "none" : "transform 80ms linear",
-          // Nearest-neighbour past ~3x: at that point the interesting question is
-          // what the model actually produced, not a smoothed guess at it.
-          imageRendering: zoom >= 3 ? "pixelated" : "auto",
         }}
-      />
+      >
+        <img
+          ref={imgRef}
+          src={src}
+          alt={alt}
+          draggable={false}
+          className="transparency-grid block max-h-[88vh] max-w-full object-contain select-none"
+          style={{
+            cursor,
+            // Nearest-neighbour past ~3x: at that point the interesting question is
+            // what the model actually produced, not a smoothed guess at it.
+            imageRendering: zoom >= 3 ? "pixelated" : "auto",
+          }}
+        />
+        {overlay && <div className="pointer-events-none absolute inset-0">{overlay}</div>}
+      </div>
 
       {zoom > MIN_ZOOM && (
         <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-[6px] border border-white/12 bg-black/75 px-2 py-1 text-xs">

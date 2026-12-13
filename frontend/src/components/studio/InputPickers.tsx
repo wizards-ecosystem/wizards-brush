@@ -13,6 +13,7 @@ import { GalleryPicker } from "../GalleryPicker";
 import { Icon } from "../icons";
 import { MaskEditor } from "../MaskEditor";
 import { Button } from "../ui";
+import { paths } from "../../routes/paths";
 
 /** How many source images an operation takes before any reference roles. */
 export const SOURCE_IMAGES: Record<Operation, [number, number]> = {
@@ -113,7 +114,7 @@ function AddImage({
       {picking && (
         <GalleryPicker
           title={mask ? "Choose a mask" : "Choose an image"}
-          filter={(a) => (mask ? a.generator === "mask" : a.generator !== "mask")}
+          masks={mask}
           onClose={() => setPicking(false)}
           onPick={(asset) => {
             onAdd(asset.id);
@@ -440,7 +441,7 @@ export function InputPickers({
         />
       ))}
       {hasRoles && (
-        <Link to="/references" className="block text-[11px] text-accent underline hover:text-ink">
+        <Link to={paths.characters} className="block text-[11px] text-accent underline hover:text-ink">
           Manage reference sets
         </Link>
       )}

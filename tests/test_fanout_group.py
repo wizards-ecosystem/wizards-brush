@@ -42,7 +42,6 @@ def test_submit_group_creates_ordinary_jobs_with_verbatim_params(client, enqueue
     assert {j.group_id for j in jobs} == {"group-verbatim"}
     assert {j.kind for j in jobs} == {"image_local"}
     assert [job_id for _kind, job_id in enqueued] == [j.id for j in jobs]
-    assert common.get_handler("image_local") is not None  # rerun still works
 
 
 def test_per_child_request_ids_make_a_retried_group_idempotent(client, enqueued):

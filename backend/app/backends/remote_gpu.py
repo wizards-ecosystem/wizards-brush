@@ -18,7 +18,8 @@ from typing import Any
 
 from .. import remote_gpu_client
 from ..config import settings
-from ..modelprobe import family_of_model, short_name
+from ..engine.identify import family_key
+from ..modelprobe import short_name
 from .base import BackendKind, Health, ModelInfo, RemoteBackend
 
 
@@ -40,7 +41,7 @@ class RemoteGPUBackend(RemoteBackend):
         return Health(
             connected=connected,
             reason=str(raw.get("reason") or ""),
-            device=str(raw.get("gpu") or ("A100" if connected else "")),
+            device=str(raw.get("gpu") or ("Remote GPU" if connected else "")),
             build=str(raw.get("build") or ""),
             build_stale=bool(raw.get("build_stale")),
             queue_depth=int(raw.get("queue_depth") or 0),
@@ -66,7 +67,7 @@ class RemoteGPUBackend(RemoteBackend):
         reported = raw.get("models")
         loaded = set(raw.get("models_loaded") or ())
         if isinstance(reported, list) and reported:
-            return [_model_info(m, loaded, family_of_model) for m in reported]
+            return [_model_info(m, loaded, family_key) for m in reported]
         configured = [
             (settings.a100_image_model, "image"),
             (settings.a100_image_model_hidream, "image"),
@@ -79,7 +80,7 @@ class RemoteGPUBackend(RemoteBackend):
         return [
             ModelInfo(id=mid, label=short_name(mid), kind=kind,
                       ready=mid in loaded, status="ready" if mid in loaded else "unknown",
-                      family=family_of_model(mid))
+                      family=family_key(mid))
             for mid, kind in configured if mid
         ]
 
@@ -124,7 +125,7 @@ class RemoteGPUBackend(RemoteBackend):
             "Uploading a resource to the Remote GPU session needs a receiving endpoint "
             "in the worker, which does not exist yet. Until it does, a job whose "
             "inputs the session does not already hold is refused before it is "
-            "queued rather than failing on the A100."
+            "queued rather than failing on the Remote GPU."
         )
 
 

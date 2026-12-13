@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import pytest
 
+from backend.app import operations as op_registry
 from backend.app.config import settings
-from backend.app.routers import job_api, tools
 
 TOKEN = "discovery-test-token-0123456789abcdef"
 
@@ -56,7 +56,7 @@ def test_llms_txt_is_a_complete_first_read(client):
         assert needle in text, needle
     # The full guide follows, with every kind named and no link left relative.
     assert "## Variant Sets" in text
-    for kind in [*job_api.GENERATOR_INPUTS, *tools.TOOLS]:
+    for kind in op_registry.kinds():
         assert f"`{kind}`" in text, kind
     assert "](../" not in text and "](network-security.md)" not in text
     assert "blob/v" in text and "/scripts/api_example.py)" in text
