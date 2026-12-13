@@ -12,9 +12,12 @@ contributors know which user-facing changes need release notes.
   cannot parse its own graph under the protobuf 5 security override. Faces are
   now found by YuNet, the detector the identity checks already use, and
   `make optional-check` runs every optional detector on a blank image instead
-  of only importing it. ControlNet depth and pose preprocessing, which could
-  never pass the reviewed weights revision to controlnet_aux, now refuse with
-  that reason instead of a TypeError.
+  of only importing it.
+- ControlNet depth and pose preprocessing never worked in any release: every
+  attempt failed with a TypeError because controlnet_aux cannot take a pinned
+  revision. The app now fetches the reviewed `lllyasviel/Annotators` files
+  itself and builds the detectors from them; offline with nothing cached, it
+  refuses naming the files it needs.
 
 ## [0.3.1] - 2026-12-13
 

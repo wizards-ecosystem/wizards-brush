@@ -2,7 +2,9 @@
 
 An import proves nothing about a native graph: mediapipe 0.10.14 imported cleanly
 on protobuf 5.29.6 while its face detector could not parse its own graph. Weights
-are the app's own pinned ones (WEIGHTS_DIR), fetched at their SHA-256 if absent.
+are the app's own pinned ones (WEIGHTS_DIR at their SHA-256, the Hugging Face cache
+at the reviewed revision), fetched if absent; offline, a check whose files are not
+cached fails saying so and naming them.
 """
 
 from __future__ import annotations
@@ -14,6 +16,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+
+from backend.app.generators.control_pre import ANNOTATOR_FILES
 
 
 def _versions() -> str:
@@ -36,11 +40,23 @@ def _blank():
     return Image.new("RGB", (256, 256), (128, 128, 128))
 
 
+def _weights[T](name: str, load: Callable[[], T]) -> T:
+    try:
+        return load()
+    except OSError as e:
+        raise RuntimeError(f"{name} is not in WEIGHTS_DIR and could not be downloaded "
+                           f"({type(e).__name__}: {e})") from e
+
+
 def _detailer(target: str) -> Callable[[], str]:
     def run() -> str:
-        from backend.app.generators import detailer
+        from backend.app.generators import detailer, identity
 
-        return f"{len(detailer.detect_regions(_blank(), (target,)))} region(s) on a blank image"
+        def detect() -> list[tuple[int, int, int, int]]:
+            return detailer.detect_regions(_blank(), (target,))
+
+        found = _weights(identity.YUNET_FILE, detect) if target == "face" else detect()
+        return f"{len(found)} region(s) on a blank image"
     return run
 
 
@@ -49,7 +65,8 @@ def _sface() -> str:
 
     from backend.app.generators import identity
 
-    feature = identity._recognizer().feature(np.zeros((112, 112, 3), dtype=np.uint8))
+    recognizer = _weights(identity.SFACE_FILE, identity._recognizer)
+    feature = recognizer.feature(np.zeros((112, 112, 3), dtype=np.uint8))
     return f"{np.asarray(feature).size}-value embedding"
 
 
@@ -63,7 +80,9 @@ def _control(mode: str) -> Callable[[], str]:
     def run() -> str:
         from backend.app.generators import control_pre
 
-        return f"{control_pre.detector_class(mode).__name__} loadable at the reviewed revision"
+        control_pre._aux(_blank(), mode)
+        return (f"{control_pre.detector_class(mode).__name__} from "
+                f"{control_pre.annotator_dir(mode).name[:12]}")
     return run
 
 
@@ -73,8 +92,8 @@ CHECKS: list[tuple[str, Callable[[], str]]] = [
     ("detailer hand (mediapipe)", _detailer("hand")),
     ("identity embedding (SFace)", _sface),
     ("control canny (OpenCV)", _canny),
-    ("control depth (controlnet_aux)", _control("depth")),
-    ("control pose (controlnet_aux)", _control("pose")),
+    *((f"control {mode} (controlnet_aux; needs {', '.join(files)})", _control(mode))
+      for mode, files in ANNOTATOR_FILES.items()),
 ]
 
 

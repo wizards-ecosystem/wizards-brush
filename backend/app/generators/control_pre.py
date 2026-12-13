@@ -6,7 +6,7 @@ users who bring a ready-made control map.
 """
 from __future__ import annotations
 
-import inspect
+from pathlib import Path
 from typing import Any
 
 from PIL import Image
@@ -75,12 +75,15 @@ def _canny(img: Image.Image) -> Image.Image:
 
 
 ANNOTATORS = "lllyasviel/Annotators"
+# The files each controlnet_aux detector reads from a local Annotators folder.
+ANNOTATOR_FILES = {
+    "depth": ("dpt_hybrid-midas-501f0c75.pt",),
+    "pose": ("body_pose_model.pth", "hand_pose_model.pth", "facenet.pth"),
+}
 _AUX: dict[str, Any] = {"depth": None, "pose": None}
 
 
 def detector_class(mode: str) -> Any:
-    """The controlnet_aux detector for depth or pose, refused when it cannot be
-    loaded at the reviewed Annotators revision."""
     try:
         # Probe the exact classes used below — probing a different class would
         # pass on a controlnet_aux version that then fails at load time.
@@ -90,20 +93,34 @@ def detector_class(mode: str) -> Any:
             f"{mode} preprocessing needs the 'control' extra (controlnet_aux). "
             "Re-run `make setup` to install project-local optional processors."
         ) from e
-    cls = MidasDetector if mode == "depth" else OpenposeDetector
-    if "revision" not in inspect.signature(cls.from_pretrained).parameters:
+    return MidasDetector if mode == "depth" else OpenposeDetector
+
+
+def annotator_dir(mode: str) -> Path:
+    """The local folder holding `mode`'s Annotators files at the reviewed revision.
+
+    controlnet_aux's own `from_pretrained` cannot pin a revision, so the files
+    are fetched here and the detector is built from their folder.
+    """
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    revision = revision_for(ANNOTATORS)
+    files = ANNOTATOR_FILES[mode]
+    try:
+        paths = [Path(hf_hub_download(ANNOTATORS, name, revision=revision,
+                                      cache_dir=str(settings.hf_hub_path)))
+                 for name in files]
+    except LocalEntryNotFoundError as e:
         raise ToolUnavailable(
-            f"{mode} preprocessing is unavailable: the installed controlnet_aux "
-            f"{cls.__name__}.from_pretrained cannot pin a revision, and its weights "
-            f"({ANNOTATORS}) are only loaded at the reviewed one."
-        )
-    return cls
+            f"{mode} preprocessing needs {', '.join(files)} from {ANNOTATORS} at "
+            f"revision {revision}; they are not cached and could not be downloaded."
+        ) from e
+    return paths[0].parent
 
 
 def _aux(img: Image.Image, mode: str) -> Image.Image:
     if _AUX[mode] is None:
-        _AUX[mode] = detector_class(mode).from_pretrained(
-            ANNOTATORS, cache_dir=str(settings.hf_hub_path),
-            revision=revision_for(ANNOTATORS),
-        )
+        cls = detector_class(mode)
+        _AUX[mode] = cls.from_pretrained(str(annotator_dir(mode)))
     return _AUX[mode](img).convert("RGB")
