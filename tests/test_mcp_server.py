@@ -10,7 +10,9 @@ import base64
 import io
 import itertools
 import json
+import re
 import uuid
+from pathlib import Path
 
 import anyio
 from mcp import Client
@@ -43,6 +45,14 @@ _TOOLS = {
     "list_canvases", "get_canvas", "create_canvas", "save_canvas", "flatten_canvas",
     "add_canvas_layer",
 }
+
+
+def test_the_agents_guide_lists_every_tool_once():
+    guide = (Path(__file__).resolve().parent.parent / "docs" / "agents.md").read_text()
+    table = guide.split("\n## Tools\n", 1)[1].split("\n## ", 1)[0]
+    rows = re.findall(r"^\| `([a-z_]+)` \|", table, flags=re.MULTILINE)
+    assert sorted(rows) == sorted(_TOOLS), "docs/agents.md tool table and the registered tools disagree"
+    assert len(rows) == len(set(rows)), "docs/agents.md lists a tool twice"
 
 
 def _error_body(result) -> dict:

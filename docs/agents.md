@@ -50,7 +50,8 @@ then any Host that presents the token is accepted. See
 | `generate` | Queue a generation. `kind` defaults to `image_local`. |
 | `edit` | Edit images given as asset ids or `data:image/...;base64` URLs. |
 | `get_job` | The job and any outputs already saved. |
-| `wait_job` | Wait until the job settles, or up to 60 seconds. |
+| `wait_job` | Wait until the job settles or `timeout` elapses (default 30 seconds, at most 60). |
+| `cancel_job` | Cancel and report what actually happened. |
 | `search_library` | Gallery search. |
 | `list_recipes` | Saved recipes. Each entry includes `input_schema`. |
 | `get_recipe` | One recipe by id, slug, or name, including frozen params. |
@@ -58,17 +59,45 @@ then any Host that presents the token is accepted. See
 | `run_recipe` | Run one. `inputs` must match that recipe's `input_schema`. |
 | `list_targets` | Where work can run: capability reports, the routing policy, `capability_revision`. Read-only. |
 | `list_processors` | Finishing processors (options, availability) and validators. |
-| `list_presets`, `get_preset`, `preset_revisions` | The preset catalogue, one revision's full definition, and its history. |
-| `save_preset`, `update_preset`, `clone_preset`, `archive_preset` | Author presets. Every save is a new immutable revision. |
+| `list_presets` | The preset catalogue: head revisions by name. |
+| `get_preset` | One preset revision, with its full definition. |
+| `preset_revisions` | Every revision of a preset, oldest first. |
+| `save_preset` | Save a new custom preset. |
+| `update_preset` | Save an edit as the next revision. A stale `base_revision` is `revision_conflict`. |
+| `clone_preset` | Copy a revision into a new custom preset. |
+| `archive_preset` | Hide a preset from the catalogue, or return it. Revisions stay readable. |
 | `resolve_preset` | The execution plan for a preset request. No side effects. |
 | `run_preset` | Queue a plan as an ordinary job. |
 | `replay_job` | Replay a preset job exactly, or against the latest preset revision. |
 | `get_plan` | A stored execution plan and the request behind it. |
-| `cancel_job` | Cancel and report what actually happened. |
+| `list_resources` | Models and adapters by identity, with state, verification, licence and installs. |
+| `get_resource` | One resource. |
+| `rescan_resources` | Re-register configured models and hash new LoRA library files. |
+| `prepare_resource_on_remote` | Copy an imported adapter to the connected Remote GPU worker, in the background. |
+| `resource_preparation_status` | Progress of `prepare_resource_on_remote`. |
+| `list_reference_sets` | Reference sets: named, ordered references by role. |
+| `get_reference_set` | One revision of a reference set, with its entries and masks. |
+| `save_reference_set` | Create a reference set at revision 1. |
+| `update_reference_set` | Save the next revision. A stale `base_revision` is `revision_conflict`. |
+| `archive_reference_set` | Hide a reference set in pickers, or restore it. Revisions stay readable. |
+| `preview_variant_set` | Every variant a set would make, with readiness. No side effects. |
+| `create_variant_set` | Create a Variant Set and queue its first stage. |
+| `wait_variant_set` | The set's status, waiting up to `timeout` seconds (default 30, at most 60) for it to settle. |
+| `cancel_variant_set` | Cancel waiting variants and tell running ones to stop. |
+| `retry_variant_set` | Run failed, invalid and blocked variants again with their stored params. |
+| `rerun_variant_item` | Run one variant again from its stored params. |
+| `preview_sprite_export` | The pages, sizes and frame rectangles a sheet or atlas export would have. No side effects. |
+| `create_sprite_export` | Build, validate and publish a sprite sheet or atlas as an artifact. |
+| `get_artifact` | An export artifact's type, size, SHA-256, source and expiry. |
+| `fetch_artifact` | An artifact's bytes inline, up to 16 MB. |
+| `list_canvases` | Canvas projects: layered documents over gallery assets. |
+| `get_canvas` | One revision of a canvas document. `missing` lists assets no longer in the gallery. |
+| `create_canvas` | Create a canvas project at revision 1. |
+| `save_canvas` | Save the next revision. A stale `base_revision` is `revision_conflict`. |
+| `flatten_canvas` | Render a canvas revision into a new gallery PNG. The document is unchanged. |
+| `add_canvas_layer` | Put an asset, or a finished edit's output, on top as a new layer. |
 | `import_mask` | Store a mask (white = change) as a gallery asset. |
 | `fetch_asset` | Full-resolution image bytes, up to 16 MB. |
-| `list_resources`, `get_resource`, `rescan_resources` | Models and adapters by identity; rescan the library. |
-| `prepare_resource_on_remote`, `resource_preparation_status` | Copy an imported adapter to the Remote GPU worker. |
 
 Tools whose description begins "Side effect" change state: they save, queue,
 copy or import. The rest only read. None of them starts or rents hardware, and
