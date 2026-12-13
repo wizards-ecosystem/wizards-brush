@@ -7,10 +7,12 @@ to do it without torch.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import struct
+import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,11 +107,9 @@ def fingerprint(directory: Path, cache: Path | None = None, *,
     for a multi-gigabyte encoder, so the answer is kept in `cache`, keyed by each
     file's resolved path, size and mtime.
     """
-    stamp = json.dumps([layers_read] + [
-        [str(p.resolve()), p.stat().st_size, p.stat().st_mtime_ns] for p in files(directory)])
-    known = _read_cache(cache)
-    if stamp in known:
-        return known[stamp]
+    known = cached_fingerprint(directory, cache, layers_read=layers_read)
+    if known is not None:
+        return known
     located = sorted(
         ((name, t, path) for path in files(directory) for t in read_header(path)
          if not _beyond((name := t.name.removeprefix("model.")), layers_read)),
@@ -137,8 +137,19 @@ def fingerprint(directory: Path, cache: Path | None = None, *,
             fh.close()
     result = digest.hexdigest()[:16]
     if cache is not None:
-        _write_cache(cache, {**known, stamp: result})
+        _write_cache(cache, {**_read_cache(cache), _stamp(directory, layers_read): result})
     return result
+
+
+def cached_fingerprint(directory: Path, cache: Path | None, *,
+                       layers_read: int | None = None) -> str | None:
+    """The fingerprint `fingerprint` would return, if it is cached; never reads weights."""
+    return _read_cache(cache).get(_stamp(directory, layers_read))
+
+
+def _stamp(directory: Path, layers_read: int | None) -> str:
+    return json.dumps([layers_read] + [
+        [str(p.resolve()), p.stat().st_size, p.stat().st_mtime_ns] for p in files(directory)])
 
 
 def _beyond(name: str, layers_read: int | None) -> bool:
@@ -159,10 +170,15 @@ def _read_cache(cache: Path | None) -> dict[str, str]:
 
 
 def _write_cache(cache: Path, known: dict[str, str]) -> None:
+    partial: str | None = None
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
-        partial = cache.with_name(f".{cache.name}.{os.getpid()}")
-        partial.write_text(json.dumps(known, indent=1, sort_keys=True), encoding="utf-8")
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=cache.parent,
+                                         prefix=f".{cache.name}.", delete=False) as fh:
+            partial = fh.name
+            json.dump(known, fh, indent=1, sort_keys=True)
         os.replace(partial, cache)
     except OSError:
-        pass
+        if partial is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(partial)

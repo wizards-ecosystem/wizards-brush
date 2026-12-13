@@ -623,3 +623,129 @@ def test_a_controlnet_request_keeps_its_controlnet_and_makes_room_for_it(engine)
     engine.loads.clear()
     local_image._get("a/zimage", working=3 * GIB, extra={CONTROLNET: 4 * GIB})
     assert engine.loads == [], "the model is ready; the caller loads the ControlNet"
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_rehooked_run_evicts_its_controlnet_with_the_model(engine, monkeypatch, fails):
+    import contextlib
+    import sys
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from backend.app.generators import offload, vram
+
+    local_image._get("c/huge", working=2 * GIB)
+    engine.store.add(CONTROLNET, object(), 4 * GIB, Placement.OFFLOAD)
+
+    @contextlib.contextmanager
+    def locked(model, rep, **kwargs):
+        yield local_image._STORE.components(model), (_Pipe, None, None)
+
+    def pipe(**kwargs):
+        if fails:
+            raise RuntimeError("denoise failed")
+        return SimpleNamespace(images=["image"])
+
+    generator = SimpleNamespace(manual_seed=lambda seed: None)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(Generator=lambda device: generator))
+    monkeypatch.setitem(sys.modules, "diffusers", SimpleNamespace(ZImageControlNetPipeline=None))
+    monkeypatch.setattr(local_image, "_model_locked", locked)
+    monkeypatch.setattr(local_image, "_prefetch_controlnet", lambda rep: None)
+    monkeypatch.setattr(local_image, "_controlnet_bytes", lambda: 4 * GIB)
+    monkeypatch.setattr(local_image, "_controlnet_key", lambda: CONTROLNET)
+    monkeypatch.setattr(local_image, "_get_controlnet", lambda rep, local_files_only: None)
+    monkeypatch.setattr(local_image, "_soft_free_if_pressure", lambda: None)
+    monkeypatch.setattr(offload, "prepare_controlnet_pipeline",
+                        lambda comp, cn, cls, offload: (pipe, "rehooked"))
+    monkeypatch.setattr(vram, "reset_peak_vram", lambda: None)
+    monkeypatch.setattr(vram, "peak_vram", lambda: {})
+    monkeypatch.setattr(settings, "local_image_model", "c/huge")
+    monkeypatch.setattr(settings, "controlnet_offload", "rehook")
+    run = pytest.raises(RuntimeError, match="denoise") if fails else contextlib.nullcontext()
+    with run:
+        local_image.generate_control(prompt="x", seed=1, width=64, height=64,
+                                     control_image=Image.new("RGB", (64, 64)))
+    assert CONTROLNET not in engine.store.entries, "its hooks were stripped too"
+    assert "c/huge" not in engine.store.assemblies
+
+
+def test_a_reassembly_carries_its_adapter_record_or_drops_the_transformer(engine, lora_files):
+    from dataclasses import replace
+
+    local_image._get("a/zimage", working=2 * GIB)
+    local_image._apply_loras(LoraPipe(), "a/zimage", [{"path": "style.safetensors", "weight": 1.0}])
+    old = engine.store.assemblies["a/zimage"]
+    transformer = old.keys["transformer"]
+
+    same = replace(old, keys=dict(old.keys), lora={})
+    engine.store.assemble(same)
+    assert same.lora["roles"] == ["transformer"], "adapters on a kept transformer stay known"
+
+    retuned = ComponentKey("a/zimage", "transformer", "r2", "4bit")
+    engine.store.add(retuned, object(), GIB, Placement.GPU)
+    moved = replace(old, keys=dict(old.keys, transformer=retuned), lora={})
+    engine.store.assemble(moved)
+    assert transformer not in engine.store.entries, "an adapter-carrying orphan is not reused"
+    assert moved.lora == {}
+
+
+def test_a_shared_encoder_with_a_different_config_is_not_shared(tmp_path):
+    def snap(repo: str, config: dict) -> Path:
+        path = _snapshot(tmp_path, repo, "ZImagePipeline", "Qwen3Model")
+        (path / "text_encoder" / "config.json").write_text(json.dumps(config))
+        return path
+
+    def key(repo: str, path: Path) -> ComponentKey:
+        lay = components.layout(repo, path, frozenset({"text_encoder"}), "4bit")
+        return next(p.key for p in lay.parts if p.role == "text_encoder")
+
+    base = {"hidden_size": 4, "num_hidden_layers": 36, "rope_theta": 1000000}
+    stock = snap("Tongyi-MAI/Z-Image-Turbo", {**base, "torch_dtype": "bfloat16",
+                                              "transformers_version": "4.51.0"})
+    spelled = snap("black-forest-labs/FLUX.2-klein-4B", {
+        **base, "dtype": "bfloat16", "transformers_version": "4.56.1",
+        "layer_types": ["full_attention"] * 36})
+    other = snap("someone/z-image-rope", {**base, "rope_theta": 10000})
+    zimage = key("Tongyi-MAI/Z-Image-Turbo", stock)
+    assert zimage == key("black-forest-labs/FLUX.2-klein-4B", spelled)
+    assert zimage != key("someone/z-image-rope", other), "same weights, another architecture"
+
+
+def test_the_request_path_never_hashes_weights(tmp_path, monkeypatch):
+    path = _snapshot(tmp_path, "Tongyi-MAI/Z-Image-Turbo", "ZImagePipeline", "Qwen3Model")
+    cache = tmp_path / "fingerprints.json"
+    hashed = components.layout("Tongyi-MAI/Z-Image-Turbo", path, frozenset(), "none",
+                               fingerprints=cache)
+
+    def unhashed(*a, **k):
+        raise AssertionError("hashed on the request path")
+
+    monkeypatch.setattr(weights, "fingerprint", unhashed)
+    cached = components.layout("Tongyi-MAI/Z-Image-Turbo", path, frozenset(), "none",
+                               fingerprints=cache, cached_only=True)
+    assert cached.parts == hashed.parts
+    cache.unlink()
+    unknown = components.layout("Tongyi-MAI/Z-Image-Turbo", path, frozenset(), "none",
+                                fingerprints=cache, cached_only=True)
+    encoder = {p.key for p in unknown.parts if p.role == "text_encoder"}
+    assert encoder.isdisjoint(p.key for p in hashed.parts), "it matches nothing resident"
+
+
+def test_each_cache_write_uses_its_own_temporary_file(tmp_path, monkeypatch):
+    import os
+
+    cache = tmp_path / "fingerprints.json"
+    sources: list[str] = []
+    real = os.replace
+
+    def replace(src, dst):
+        sources.append(src)
+        real(src, dst)
+
+    monkeypatch.setattr(weights.os, "replace", replace)
+    weights._write_cache(cache, {"a": "1"})
+    weights._write_cache(cache, {"b": "2"})
+    assert len(set(sources)) == 2 and all(Path(s).parent == tmp_path for s in sources)
+    assert json.loads(cache.read_text()) == {"b": "2"}
+    assert [p.name for p in tmp_path.iterdir()] == ["fingerprints.json"]

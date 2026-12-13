@@ -240,7 +240,7 @@ def _host_need(lay: components.Layout, plan: residency.Plan) -> int:
     loading = [p for p in lay.parts if p.key in plan.load]
     if not loading:
         return 0
-    need = max(p.transit for p in loading)
+    need = max(_transit(p, plan.placement) for p in loading)
     if plan.placement is Placement.OFFLOAD:
         need += sum(p.estimate for p in lay.parts)
     from . import vram
@@ -248,12 +248,25 @@ def _host_need(lay: components.Layout, plan: residency.Plan) -> int:
     return int(need * vram.HOST_SAFETY)
 
 
+def _transit(part: components.Part, placement: Placement) -> int:
+    """Host bytes one part holds while it loads.
+
+    A quantised part streams to the device one shard at a time. An unquantised
+    one is built whole in host memory and then moved, so all of it is in transit.
+    """
+    if part.quant == "none" and placement is Placement.GPU:
+        return max(part.transit, part.estimate)
+    return part.transit
+
+
 def host_ram_shortfall(model: str) -> tuple[int, int] | None:
     """(needed, available) when the host could not back loading `model` onto the GPU now.
 
     Advisory and torch-free: it assumes the planned GPU placement and the
     configured quantisation, and answers None whenever either number is unknown
-    (a model not downloaded yet has no headers to read).
+    (a model not downloaded yet has no headers to read). It runs on the request
+    path, so it never hashes weights: a shared encoder whose fingerprint is not
+    cached yet counts as still to load.
     """
     from . import vram
 
@@ -261,14 +274,14 @@ def host_ram_shortfall(model: str) -> tuple[int, int] | None:
         snapshot = _snapshot(model, local_files_only=True)
         quant = "4bit" if settings.local_quant == "nunchaku" else settings.local_quant
         lay = components.layout(model, snapshot, _quantized_roles(model), quant,
-                                fingerprints=_fingerprints())
+                                fingerprints=_fingerprints(), cached_only=True)
     except Exception:  # noqa: BLE001 — an estimate must never raise
         return None
     loading = [p for p in lay.parts if p.key not in _STORE.entries]
     free = vram.free_host_ram_bytes()
     if not loading or free is None:
         return None
-    need = int(max(p.transit for p in loading) * vram.HOST_SAFETY)
+    need = int(max(_transit(p, Placement.GPU) for p in loading) * vram.HOST_SAFETY)
     return (need, free) if need > free else None
 
 
@@ -1218,14 +1231,15 @@ def generate_control(
                 # The rehook path stripped the borrowed components' accelerate
                 # hooks. Kept resident, they would hand the next generation a
                 # pipeline that believes it is offloaded and is not, so the model
-                # is evicted and reloads clean.
+                # and the ControlNet, hooked and on the CPU, are evicted and reload
+                # clean.
                 if offloaded:
-                    _STORE.evict(set(assembly.keys.values()))
+                    _STORE.evict({*assembly.keys.values(), _controlnet_key()})
                 _free()
                 raise
             _merge_metrics(metrics, vram.peak_vram())
             if offloaded:
-                _STORE.evict(set(assembly.keys.values()))
+                _STORE.evict({*assembly.keys.values(), _controlnet_key()})
             _soft_free_if_pressure()
             return out.images[0]
 

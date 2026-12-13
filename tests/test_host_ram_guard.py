@@ -19,10 +19,10 @@ from backend.app.generators import components, local_image, vram
 GIB = 1024 ** 3
 
 
-def _part(role: str, estimate: int, transit: int) -> components.Part:
-    key = ComponentKey("acme/model", role, "abc", "4bit")
+def _part(role: str, estimate: int, transit: int, quant: str = "4bit") -> components.Part:
+    key = ComponentKey("acme/model", role, "abc", quant)
     return components.Part(role=role, library="diffusers", class_name="X",
-                           directory=Path("/nowhere") / role, key=key, quant="4bit",
+                           directory=Path("/nowhere") / role, key=key, quant=quant,
                            estimate=estimate, transit=transit)
 
 
@@ -40,6 +40,14 @@ def test_a_gpu_load_holds_its_largest_shard_in_transit():
     lay = _layout(transformer, encoder)
     need = local_image._host_need(lay, _plan(Placement.GPU, (transformer.key, encoder.key)))
     assert need == int(5 * GIB * vram.HOST_SAFETY)
+
+
+def test_an_unquantised_gpu_load_holds_all_of_itself_in_transit():
+    transformer = _part("transformer", 3 * GIB, 5 * GIB)
+    vae = _part("vae", 8 * GIB, 2 * GIB, quant="none")
+    lay = _layout(transformer, vae)
+    need = local_image._host_need(lay, _plan(Placement.GPU, (transformer.key, vae.key)))
+    assert need == int(8 * GIB * vram.HOST_SAFETY)
 
 
 def test_only_components_still_to_load_count():

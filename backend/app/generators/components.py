@@ -11,6 +11,7 @@ store only holds whatever modules the loader hands it.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,14 +52,16 @@ class Layout:
 
 
 def layout(model: str, snapshot: Path, quantized: frozenset[str], quant: str,
-           *, fingerprints: Path | None = None) -> Layout:
+           *, fingerprints: Path | None = None, cached_only: bool = False) -> Layout:
     """How `model` (cached at `snapshot`) splits into components under `quant`.
 
     `quantized` names the roles the quantisation applies to; every other
     component loads at bf16. A family's shared text encoder is keyed by its
-    encoder model and weight fingerprint instead of the repository, so another
-    family's copy of the same weights resolves to the same key. `fingerprints`
-    is where those fingerprints are remembered between processes.
+    encoder model, weight fingerprint and architecture config instead of the
+    repository, so another family's copy of the same encoder resolves to the
+    same key. `fingerprints` is where fingerprints are remembered between
+    processes; `cached_only` never computes one, and keys an encoder not
+    fingerprinted yet as matching nothing resident.
     """
     index = json.loads((snapshot / "model_index.json").read_text(encoding="utf-8"))
     pipeline_class = str(index.get("_class_name", ""))
@@ -94,9 +97,15 @@ def layout(model: str, snapshot: Path, quantized: frozenset[str], quant: str,
         tensors = weights.tensors(directory)
         encoder = spec.shared_encoder if spec and role == spec.large_text_encoder else None
         if encoder is not None:
-            fingerprint = weights.fingerprint(directory, fingerprints,
-                                              layers_read=encoder.layers_read)
-            key = ComponentKey(encoder.id, role, fingerprint, role_quant)
+            if cached_only:
+                fingerprint = weights.cached_fingerprint(
+                    directory, fingerprints, layers_read=encoder.layers_read) or "unhashed"
+            else:
+                fingerprint = weights.fingerprint(directory, fingerprints,
+                                                  layers_read=encoder.layers_read)
+            revision = hashlib.sha256(
+                f"{fingerprint}|{_config_identity(directory)}".encode()).hexdigest()[:16]
+            key = ComponentKey(encoder.id, role, revision, role_quant)
             class_name = encoder.class_name
         else:
             key = ComponentKey(model, role, snapshot.name, role_quant)
@@ -105,6 +114,31 @@ def layout(model: str, snapshot: Path, quantized: frozenset[str], quant: str,
             quant=role_quant, estimate=weights.device_bytes(tensors, role_quant),
             transit=weights.largest_file_bytes(directory), shared=encoder is not None))
     return Layout(model, snapshot, pipeline_class, spec, tuple(parts), aux, init_config)
+
+
+# Recorded in a config.json but not part of the module it builds: the loader
+# sets the dtype, and the version is the writer's.
+_CONFIG_BOOKKEEPING = frozenset({"dtype", "torch_dtype", "transformers_version", "_name_or_path"})
+
+
+def _config_identity(directory: Path) -> str:
+    """The parts of a component's config.json that decide the module built from it.
+
+    A `layer_types` of nothing but full attention is what transformers derives
+    when no sliding window is configured, so it is the same as leaving it out:
+    Z-Image's encoder config omits it and klein's spells it out.
+    """
+    try:
+        config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(config, dict):
+        return ""
+    kept = {k: v for k, v in config.items() if k not in _CONFIG_BOOKKEEPING}
+    layer_types = kept.get("layer_types")
+    if isinstance(layer_types, list) and all(t == "full_attention" for t in layer_types):
+        del kept["layer_types"]
+    return json.dumps(kept, sort_keys=True)
 
 
 def _has_weights(directory: Path) -> bool:
@@ -157,9 +191,23 @@ class Store:
         self.measured[key] = int(size)
 
     def assemble(self, assembly: Assembly) -> None:
+        """Register `assembly`, replacing any earlier assembly of the same model.
+
+        A replaced assembly's adapters stay attached to its components, so its
+        LoRA record moves to the new one when they share a carrying component,
+        and a carrying component the new one does not use is dropped.
+        """
         missing = [k for k in assembly.keys.values() if k not in self.entries]
         if missing:
             raise RuntimeError(f"cannot assemble {assembly.model}: {missing[0]} is not resident")
+        old = self.assemblies.get(assembly.model)
+        if old is not None and old.lora.get("roles"):
+            carrying = {old.keys[r] for r in old.lora["roles"] if r in old.keys}
+            kept = set(assembly.keys.values())
+            if carrying & kept:
+                assembly.lora = old.lora
+            for key in carrying - kept:
+                self.entries.pop(key, None)
         self.assemblies[assembly.model] = assembly
         self.touch(assembly.model)
 
