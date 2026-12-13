@@ -123,3 +123,61 @@ def test_a_hand_is_prompted_as_a_hand(monkeypatch):
                                   targets=("face", "hand"))
     assert count == 2
     assert sorted(prompts) == ["highly detailed face, a knight", "highly detailed hand, a knight"]
+
+
+def _faces(monkeypatch, *found):
+    from backend.app.generators import identity
+
+    monkeypatch.setattr(identity, "detect", lambda img: list(found))
+
+
+def _yunet(x, y, w, h, score=0.95):
+    from backend.app.generators import identity
+
+    return identity.Face(box=(x, y, w, h), landmarks=((0.0, 0.0),) * 5, score=score)
+
+
+def test_faces_come_from_the_identity_detector_as_pixel_corners(monkeypatch):
+    from backend.app.generators.detailer import detect_regions
+
+    _faces(monkeypatch, _yunet(100.5, 120.2, 200.0, 240.0))
+    assert detect_regions(Image.new("RGB", (1024, 1024))) == [(100, 120, 300, 360)]
+
+
+def test_face_boxes_are_clamped_filtered_and_largest_first(monkeypatch):
+    from backend.app.generators.detailer import detect_regions
+
+    _faces(monkeypatch,
+           _yunet(-40, -30, 200, 200),
+           _yunet(500, 500, 400, 400),
+           _yunet(10, 900, 8, 8),
+           _yunet(600, 100, 300, 300, score=0.3))
+    assert detect_regions(Image.new("RGB", (1024, 1024)), ("face",)) == [
+        (500, 500, 900, 900), (0, 0, 160, 170)]
+
+
+def test_no_face_target_means_no_face_detection(monkeypatch):
+    from backend.app.generators import detailer, identity
+
+    def refuse(_img):
+        raise AssertionError("face detector ran")
+
+    monkeypatch.setattr(detailer, "_hand_boxes", lambda img: [(100, 100, 300, 300)])
+    monkeypatch.setattr(identity, "detect", refuse)
+    assert detailer.detect_regions(Image.new("RGB", (1024, 1024)), ("hand",)) == [
+        (100, 100, 300, 300)]
+
+
+def test_a_missing_opencv_is_a_refusal_not_a_crash(monkeypatch):
+    import pytest
+
+    from backend.app.generators import identity
+    from backend.app.generators.detailer import detect_regions
+    from backend.app.generators.postprocess import ToolUnavailable
+
+    def detect(_img):
+        raise ModuleNotFoundError("No module named 'cv2'")
+
+    monkeypatch.setattr(identity, "detect", detect)
+    with pytest.raises(ToolUnavailable, match="OpenCV"):
+        detect_regions(Image.new("RGB", (512, 512)))

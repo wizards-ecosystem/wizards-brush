@@ -360,7 +360,7 @@ def test_controlnet_entry_appears_only_when_enabled(monkeypatch):
 
 def test_mediapipe_stays_below_the_solutions_removal():
     """mediapipe dropped the legacy `mp.solutions` API between 0.10.21 and
-    0.10.30. That silently breaks TWO features: the auto-detailer's face/hand
+    0.10.30. That silently breaks TWO features: the auto-detailer's hand
     detection, and controlnet_aux — which imports mediapipe.solutions at package
     scope, so ControlNet depth/pose stops being importable at all.
 
@@ -779,3 +779,72 @@ def test_grid_sweepability_is_emitted_from_one_backend_vocabulary():
             elif control["name"] in GRID_SWEEPABLE:
                 raise AssertionError(f"{control['name']} lost its sweepable marker")
     assert {"seed", "steps", "guidance", "aspect", "model_variant"} <= seen
+
+
+def _fake_annotators(monkeypatch, tmp_path, *, cached: bool):
+    """A fake controlnet_aux and hf_hub_download; returns the download calls and
+    the folders detectors were built from."""
+    import sys
+    import types
+
+    import huggingface_hub
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    from backend.app.generators import control_pre
+
+    calls: list[dict] = []
+    built: list[str] = []
+
+    def download(repo_id, filename, *, revision=None, cache_dir=None):
+        calls.append({"repo": repo_id, "file": filename, "revision": revision})
+        if not cached:
+            raise LocalEntryNotFoundError("offline")
+        return str(tmp_path / "snapshots" / str(revision) / filename)
+
+    class Detector:
+        @classmethod
+        def from_pretrained(cls, pretrained_model_or_path):
+            built.append(pretrained_model_or_path)
+            return lambda img: img
+
+    fake = types.ModuleType("controlnet_aux")
+    fake.MidasDetector = fake.OpenposeDetector = Detector
+    monkeypatch.setitem(sys.modules, "controlnet_aux", fake)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    monkeypatch.setattr(control_pre, "_AUX", {"depth": None, "pose": None})
+    return calls, built
+
+
+def test_control_detectors_load_the_reviewed_annotators_revision(monkeypatch, tmp_path):
+    """controlnet_aux 0.0.10's from_pretrained takes no `revision`; passing one
+    raised a TypeError, so depth and pose never worked. The files are fetched
+    at the pin and the detector is built from their folder."""
+    from PIL import Image
+
+    from backend.app.generators import control_pre
+    from backend.app.model_sources import revision_for
+
+    calls, built = _fake_annotators(monkeypatch, tmp_path, cached=True)
+    pin = revision_for(control_pre.ANNOTATORS)
+    assert pin
+    for mode in ("depth", "pose"):
+        control_pre._aux(Image.new("RGB", (8, 8)), mode)
+    assert {(c["repo"], c["revision"]) for c in calls} == {(control_pre.ANNOTATORS, pin)}
+    assert [c["file"] for c in calls] == [
+        *control_pre.ANNOTATOR_FILES["depth"], *control_pre.ANNOTATOR_FILES["pose"]]
+    assert built == [str(tmp_path / "snapshots" / pin)] * 2
+
+
+def test_control_detectors_offline_without_weights_refuse_naming_the_files(
+        monkeypatch, tmp_path):
+    import pytest
+    from PIL import Image
+
+    from backend.app.generators import control_pre
+    from backend.app.generators.postprocess import ToolUnavailable
+
+    _calls, built = _fake_annotators(monkeypatch, tmp_path, cached=False)
+    with pytest.raises(ToolUnavailable,
+                       match=r"pose preprocessing needs body_pose_model\.pth.*not cached"):
+        control_pre._aux(Image.new("RGB", (8, 8)), "pose")
+    assert built == []

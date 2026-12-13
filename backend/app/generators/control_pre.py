@@ -1,11 +1,12 @@
 """Control-image preprocessors for the local ControlNet generator.
 
-canny uses cv2 (already present via mediapipe); depth/pose need the optional
+canny uses cv2 (installed with the optional processors); depth/pose need the optional
 [control] extra (controlnet_aux). mode="none" passes the input through — for
 users who bring a ready-made control map.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from PIL import Image
@@ -67,15 +68,22 @@ def _canny(img: Image.Image) -> Image.Image:
         import cv2
         import numpy as np
     except Exception as e:
-        raise ToolUnavailable("canny needs opencv (installed with the 'detailer' extra)") from e
+        raise ToolUnavailable("canny needs OpenCV. Re-run `make setup` to install "
+                              "project-local optional processors.") from e
     arr = cv2.Canny(np.asarray(img), 100, 200)
     return Image.fromarray(arr).convert("RGB")
 
 
+ANNOTATORS = "lllyasviel/Annotators"
+# The files each controlnet_aux detector reads from a local Annotators folder.
+ANNOTATOR_FILES = {
+    "depth": ("dpt_hybrid-midas-501f0c75.pt",),
+    "pose": ("body_pose_model.pth", "hand_pose_model.pth", "facenet.pth"),
+}
 _AUX: dict[str, Any] = {"depth": None, "pose": None}
 
 
-def _aux(img: Image.Image, mode: str) -> Image.Image:
+def detector_class(mode: str) -> Any:
     try:
         # Probe the exact classes used below — probing a different class would
         # pass on a controlnet_aux version that then fails at load time.
@@ -85,10 +93,34 @@ def _aux(img: Image.Image, mode: str) -> Image.Image:
             f"{mode} preprocessing needs the 'control' extra (controlnet_aux). "
             "Re-run `make setup` to install project-local optional processors."
         ) from e
+    return MidasDetector if mode == "depth" else OpenposeDetector
+
+
+def annotator_dir(mode: str) -> Path:
+    """The local folder holding `mode`'s Annotators files at the reviewed revision.
+
+    controlnet_aux's own `from_pretrained` cannot pin a revision, so the files
+    are fetched here and the detector is built from their folder.
+    """
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    revision = revision_for(ANNOTATORS)
+    files = ANNOTATOR_FILES[mode]
+    try:
+        paths = [Path(hf_hub_download(ANNOTATORS, name, revision=revision,
+                                      cache_dir=str(settings.hf_hub_path)))
+                 for name in files]
+    except LocalEntryNotFoundError as e:
+        raise ToolUnavailable(
+            f"{mode} preprocessing needs {', '.join(files)} from {ANNOTATORS} at "
+            f"revision {revision}; they are not cached and could not be downloaded."
+        ) from e
+    return paths[0].parent
+
+
+def _aux(img: Image.Image, mode: str) -> Image.Image:
     if _AUX[mode] is None:
-        cls = MidasDetector if mode == "depth" else OpenposeDetector
-        _AUX[mode] = cls.from_pretrained(
-            "lllyasviel/Annotators", cache_dir=str(settings.hf_hub_path),
-            revision=revision_for("lllyasviel/Annotators"),
-        )
+        cls = detector_class(mode)
+        _AUX[mode] = cls.from_pretrained(str(annotator_dir(mode)))
     return _AUX[mode](img).convert("RGB")
