@@ -527,6 +527,8 @@ _EFFECTS: dict[str, dict[str | None, str]] = {
                "fetch": "read"},
     "canvas": {"list": "read", "get": "read", "create": "additive", "save": "additive",
                "flatten": "additive", "add_layer": "additive"},
+    "training": {"plan": "read", "start": "additive", "list": "read", "get": "read",
+                 "cancel": "destructive", "delete": "destructive"},
 }
 
 
@@ -633,6 +635,8 @@ def test_a_read_action_writes_nothing(client, enqueued, local_ready, monkeypatch
                                        "profile": {"mode": "grid", "columns": 2}},
                    "artifact": {"artifact": 10**9}, "fetch": {"artifact": 10**9}},
         "canvas": {"list": {}, "get": {"canvas": poster["id"]}},
+        "training": {"plan": {"character": character["id"]}, "list": {},
+                     "get": {"run_id": 10**9}},
     }
     expected = {(name, action) for name, actions in _EFFECTS.items()
                 for action, effect in actions.items() if effect == "read"}

@@ -602,7 +602,7 @@ async def references(
                                          include_archived=include_archived, full=full))
 
 
-@_tool
+@_tool("Train a character adapter", "destructive")
 async def training(
     action: Literal["plan", "start", "list", "get", "cancel", "delete"],
     character: Annotated[int | None, Field(description="A character's reference set id.")]
