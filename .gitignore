@@ -87,6 +87,3 @@ Thumbs.db
 
 # ---- Claude Code local ----
 .claude/settings.local.json
-
-# runtime model caches
-gfpgan/
