@@ -134,8 +134,9 @@
   (refuses to start without `API_TOKEN`) runs local kinds sent with `device: "remote"`.
   The one Remote GPU URL is probed at `/api/host/health` (with `X-API-Token`); anything
   else is "not a Brush session host", which is what a 0.3.x worker gets. Health reports
-  device, VRAM, host RAM, disk, resident models, features and `build`, and gates remote
-  kinds and controls (`registry._device_has`, `backends/remote_gpu`). `files.py` is the one rule for params that carry files (names
+  device, VRAM, host RAM, disk, resident models, features, the variants that merge
+  adapters (`lora_variants`) and `build`, and gates remote kinds and controls
+  (`registry._device_has`, `backends/remote_gpu`). `files.py` is the one rule for params that carry files (names
   ending `_path`/`_paths`, adapters in `loras` and `src_meta.loras`). `host.py` +
   `routers/host.py` take content-addressed uploads, rewrite exactly those params to host
   copies, refuse any other absolute path, refuse a different resolved model (409), and run
@@ -468,7 +469,9 @@ on a file inside it. The retained decisions and evidence live in
 - **Adapters are a property of the selected model, not the app.** The LoRA picker carries
   `show_if` on `model_variant` listing the variants whose resolved backend can merge, because
   `resolve_backend` degrades to bitsandbytes per model - one global answer meant enabling
-  nunchaku for Z-Image-Turbo also hid the picker for Chroma, Flux and SDXL.
+  nunchaku for Z-Image-Turbo also hid the picker for Chroma, Flux and SDXL. Its
+  `equals_by` swaps in the session host's list when `device` is `remote`; `controls.visible`
+  and `DynamicControls` read the rule, and the resolver blocks adapters it hides.
 - **A model family can override a device's sizing.** `dims_for(..., family=)` prefers a
   `"<device>_<family>"` row over the plain device row. That is how SDXL gets its ~1.05 MP
   bucket on the A100 lane instead of Qwen-Image's 1.60 MP: SDXL is area-bucketed, and past

@@ -528,7 +528,8 @@ def test_host_health_reports_its_memory_and_relays_the_load_stage(hosted):
     from backend.app import queue
 
     health = host.health()
-    for key in ("host_ram_total_gb", "host_ram_available_gb", "disk_free_gb", "device"):
+    for key in ("host_ram_total_gb", "host_ram_available_gb", "disk_free_gb", "device",
+                "lora_variants"):
         assert key in health
     asset = _image("stage.png")
     png = Path(asset.path).read_bytes()

@@ -1,6 +1,9 @@
 export interface ShowIf {
   field: string;
   equals: any | any[]; // array = "any of these values"
+  /** Replaces `equals` when another field's value has an entry: the LoRA
+   *  picker's variants on the device the job runs on. */
+  equals_by?: { field: string; values: Record<string, any | any[]> };
 }
 
 export interface Control {

@@ -103,6 +103,40 @@ describe("DynamicControls", () => {
     expect(screen.queryByText("Detail prompt")).toBeNull();
   });
 
+  it("scopes show_if to the job's device through equals_by", () => {
+    const byDevice: Control[] = [
+      { name: "model_variant", label: "Model", type: "select", default: "turbo", options: ["turbo", "flux"] },
+      { name: "device", label: "Run on", type: "segmented", default: "local", options: ["local", "remote"] },
+      {
+        name: "strength_extra",
+        label: "Adapter strength",
+        type: "slider",
+        default: 1,
+        min: 0,
+        max: 2,
+        step: 0.1,
+        show_if: {
+          field: "model_variant",
+          equals: ["flux"],
+          equals_by: { field: "device", values: { remote: ["turbo"] } },
+        },
+      },
+    ];
+    const shown = (values: Record<string, unknown>) => {
+      const { unmount } = render(
+        <DynamicControls controls={byDevice} values={values} onChange={() => {}} presets={null} />,
+      );
+      const found = screen.queryByText("Adapter strength") !== null;
+      unmount();
+      return found;
+    };
+    expect(shown({ model_variant: "turbo", device: "local" })).toBe(false);
+    expect(shown({ model_variant: "flux", device: "local" })).toBe(true);
+    expect(shown({ model_variant: "turbo", device: "remote" })).toBe(true);
+    expect(shown({ model_variant: "flux", device: "remote" })).toBe(false);
+    expect(shown({ model_variant: "flux" })).toBe(true);
+  });
+
   it("emits changes from a segmented control", () => {
     const onChange = vi.fn();
     render(

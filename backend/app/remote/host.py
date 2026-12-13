@@ -125,6 +125,7 @@ def health() -> dict[str, Any]:
     from ..backends.local import gpu_state
     from ..generators import pipelines
     from ..generators.local_image import resident_models
+    from ..generators.registry import lora_variants
     from ..utils.hostmem import probe
     from ..version import build_id, get_version
 
@@ -142,6 +143,7 @@ def health() -> dict[str, Any]:
                    "vram_free_gb": gpu.get("free_vram_gb")},
         "kinds": runnable_kinds(),
         "features": pipelines.features(),
+        "lora_variants": lora_variants(),
         "models": model_slots(),
         "resident_models": [*resident_models(), *pipelines.resident_models()],
         "image_variant": pipelines.resident_image_variant(),

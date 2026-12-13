@@ -73,6 +73,30 @@ def effective(control: Mapping[str, Any], params: Mapping[str, Any],
     return {**control, **patch} if isinstance(patch, Mapping) else control
 
 
+def visible(control: Mapping[str, Any], params: Mapping[str, Any],
+            controls: Mapping[str, Mapping[str, Any]]) -> bool:
+    """Whether the form shows `control` for these values.
+
+    `show_if` holds when its field's value is `equals` (or one of a list).
+    `equals_by` replaces that list by another field's value: the LoRA picker
+    takes the variants that merge adapters on the device the job runs on. A
+    field left out has its control's default, as in the form.
+    """
+    rule = control.get("show_if")
+    if not isinstance(rule, Mapping):
+        return True
+
+    def value_of(field: Any) -> Any:
+        return params.get(str(field), (controls.get(str(field)) or {}).get("default"))
+
+    want = rule.get("equals")
+    by = rule.get("equals_by")
+    if isinstance(by, Mapping):
+        want = (by.get("values") or {}).get(str(value_of(by.get("field"))), want)
+    got = value_of(rule.get("field"))
+    return got in want if isinstance(want, list) else got == want
+
+
 def check_value(control: Mapping[str, Any], value: Any) -> Any:
     """Validate one value against its control; returns it. Raises ControlError."""
     name, kind = control.get("name"), control.get("type")

@@ -222,18 +222,34 @@ _LORAS = {"name": "loras", "label": "LoRAs", "type": "lora", "default": [],
           "hint_key": "loras"}
 
 
-def _loras() -> dict:
+def _loras() -> list[dict]:
+    """The picker, scoped to the variants that merge adapters on the job's device.
+
+    Absent when no variant can on either device. With a connected session host
+    its own answer (`lora_variants` in its health) applies when `device` is
+    `remote`; a host that does not report one is judged as this machine.
+    """
+    from ..remote import client
+
     # Basic tier once there is actually a library to pick from. Hiding it by
     # default is right on a fresh install (an empty picker is noise) and wrong
     # the moment adapters exist, because then it is a primary creative control
     # that Simple mode was silently withholding.
     base = {**_LORAS, "tier": "basic"} if _has_loras() else _LORAS
-    usable = _lora_variants()
+    usable = lora_variants()
+    reported = (client.last_host() or {}).get("lora_variants")
+    remote = [str(v) for v in reported] if isinstance(reported, list) else usable
+    if not usable and not remote:
+        return []
+    everything = [v.name for v in variants.available("local")]
     # Only constrain when it would actually hide something; an unconditional
     # show_if would wrongly hide the picker on generators with no model picker.
-    if len(usable) == len(variants.available("local")):
-        return base
-    return {**base, "show_if": {"field": "model_variant", "equals": usable}}
+    if set(everything) <= set(usable) and set(everything) <= set(remote):
+        return [base]
+    rule: dict = {"field": "model_variant", "equals": usable}
+    if remote != usable:
+        rule["equals_by"] = {"field": "device", "values": {"remote": remote}}
+    return [{**base, "show_if": rule}]
 _ASPECT = {"name": "aspect", "label": "Aspect ratio", "type": "aspect", "default": "1:1",
            "options": ASPECT_OPTIONS, "hint_key": "aspect", "tier": "basic"}
 _EDIT_ASPECT = {**_ASPECT, "hint_key": "aspect_edit"}
@@ -414,7 +430,7 @@ def probe_lora_support() -> dict[str, bool]:
     return _LORAS_USABLE
 
 
-def _lora_variants() -> list[str]:
+def lora_variants() -> list[str]:
     """Variants whose selected model can actually take a merged adapter.
 
     Adapters are merged into the transformer, which the INT4 SVDQuant backend
@@ -428,11 +444,6 @@ def _lora_variants() -> list[str]:
     return [v.name for v in variants.available() if _LORAS_USABLE.get(v.name, True)]
 
 
-def _local_loras_usable() -> bool:
-    """Whether to offer the picker at all — true if ANY variant can merge."""
-    return bool(_lora_variants())
-
-
 def _img_controls(
     group: str, *, guidance: dict, steps: dict, extra: list | None = None,
     aspect: dict | None = _ASPECT,
@@ -441,8 +452,8 @@ def _img_controls(
         (_PROMPT_PHOTO if group == "a100" else _PROMPT), _NEGATIVE, _AUTO_NEG_IMAGE, _quality(),
         *([aspect] if aspect else []), guidance, _SEED, _BATCH,
     ]
-    if group == "local" and _local_loras_usable():
-        main.append(_loras())
+    if group == "local":
+        main.extend(_loras())
     advanced: list[dict] = [_PROMPT_SYNTAX, steps, *([_WIDTH, _HEIGHT] if aspect else []),
                             _SEED_MODE, _COMBINATORIAL]
     if group == "local":
@@ -660,7 +671,7 @@ def _controlnet_entries() -> list[dict]:
             {"name": "control_weight", "label": "Control weight", "type": "slider", "default": 0.7,
              "min": 0.0, "max": 1.0, "step": 0.05, "hint_key": "control_weight"},
             _quality(), _ASPECT, _GUID_CONTROL, _SEED, _BATCH,
-                    *([_loras()] if _local_loras_usable() else []),
+                    *_loras(),
             *_POST, _PROMPT_SYNTAX, _SAMPLER, _STEPS_LOCAL, _WIDTH, _HEIGHT, _SEED_MODE,
         ],
     }]
@@ -674,7 +685,7 @@ def _local_edit_entry() -> dict:
     its controls then depend on no model picker.
     """
     editors = _local_variants_for(Operation.REFERENCE_EDIT)
-    loras = [_loras()] if _local_loras_usable() else []
+    loras = _loras()
     if editors:
         model: list[dict] = [_model_variant("local", editors)]
         guidance, sampler = _GUID_LOCAL, _sampler()
@@ -819,7 +830,7 @@ def _entries() -> list[dict]:
             "controls": [
                 _PROMPT, _NEGATIVE, _AUTO_NEG_IMAGE, _DIRECTION, _EXPAND, _quality(),
                 _GUID_LOCAL, _SEED, _BATCH,
-                *([_loras()] if _local_loras_usable() else []),
+                *_loras(),
                 _model_variant("local", _local_variants_for(Operation.INPAINT)), _OUT_STRENGTH,
                 *_POST, _PROMPT_SYNTAX, _sampler(), _STEPS_LOCAL, _SEED_MODE,
             ],

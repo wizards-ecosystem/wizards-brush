@@ -284,6 +284,20 @@ def test_adapters_on_a_pipeline_that_takes_none_are_blocked_never_silently_dropp
     assert "Remote" not in blockers[0]["message"]
 
 
+def test_adapters_are_judged_on_the_device_the_job_runs_on(ctx, monkeypatch):
+    from backend.app.remote import client
+
+    monkeypatch.setattr(client, "last_host", lambda: {
+        "kinds": ["image_local"], "features": [], "lora_variants": []})
+    here = run(ctx, preset_id="fixture/ink-detail", prompt="x")
+    assert not any(b["code"] == "adapters_unsupported_for_model"
+                   for b in here["readiness"]["blockers"])
+    there = run(ctx, preset_id="fixture/ink-detail", prompt="x", settings={"device": "remote"})
+    blockers = [b for b in there["readiness"]["blockers"]
+                if b["code"] == "adapters_unsupported_for_model"]
+    assert blockers and "on the session host" in blockers[0]["message"]
+
+
 def test_auto_prefers_a_ready_local_target_and_never_routes_remote_unasked(ctx):
     local = run(ctx, preset_id="fixture/fast-general", prompt="x")
     assert local["target"]["resolved"] == "local" and "this machine can run it" in local["target"]["reason"]

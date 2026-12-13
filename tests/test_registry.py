@@ -721,6 +721,53 @@ def test_lora_picker_is_scoped_to_the_models_that_can_merge():
         reg._LORAS_USABLE.update(saved)
 
 
+def test_lora_picker_follows_the_session_host_when_the_job_runs_there(monkeypatch):
+    """The host reports which of its variants merge adapters; a job sent there
+    is judged by that answer, one run here by this machine's."""
+    from backend.app.generators import registry as reg
+    from backend.app.generators import variants
+    from backend.app.remote import client
+
+    names = [v.name for v in variants.available()]
+    assert len(names) > 1, "needs more than one configured model to be meaningful"
+    monkeypatch.setattr(reg, "_LORAS_USABLE", dict.fromkeys(names, True))
+    host = {"kinds": ["image_local"], "features": [], "lora_variants": names[1:]}
+    monkeypatch.setattr(client, "last_host", lambda: dict(host))
+
+    def picker():
+        spec = next(s for s in reg.registry() if s["id"] == "image_local")
+        return next((c for c in spec["controls"] if c["name"] == "loras"), None)
+
+    assert picker()["show_if"] == {
+        "field": "model_variant", "equals": names,
+        "equals_by": {"field": "device", "values": {"remote": names[1:]}}}
+
+    # Nothing merges here, but the host can: the picker stays, for the host.
+    reg._LORAS_USABLE.update(dict.fromkeys(names, False))
+    rule = picker()["show_if"]
+    assert rule["equals"] == [] and rule["equals_by"]["values"]["remote"] == names[1:]
+
+    # A host that does not say is judged as this machine.
+    host.pop("lora_variants")
+    assert picker() is None
+
+
+def test_show_if_equals_by_picks_the_list_for_the_other_fields_value():
+    from backend.app.controls import visible
+
+    controls = {"model_variant": {"name": "model_variant", "default": "turbo"},
+                "device": {"name": "device", "default": "local"}}
+    picker = {"name": "loras", "show_if": {
+        "field": "model_variant", "equals": ["flux"],
+        "equals_by": {"field": "device", "values": {"remote": ["turbo"]}}}}
+    assert not visible(picker, {}, controls)
+    assert visible(picker, {"model_variant": "flux"}, controls)
+    assert visible(picker, {"device": "remote"}, controls)
+    assert not visible(picker, {"device": "remote", "model_variant": "flux"}, controls)
+    assert visible(picker, {"model_variant": "flux"}, {})
+    assert visible({"name": "x"}, {}, controls)
+
+
 def test_model_picker_labels_name_the_configured_model():
     """The option VALUE is the variant name — persisted and replayed on rerun,
     so it is API. The LABEL is the model that name currently resolves to, which
