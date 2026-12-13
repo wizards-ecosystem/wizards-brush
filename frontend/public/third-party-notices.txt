@@ -16,7 +16,7 @@ Copyright (c) Remix Software Inc. 2020-2021
 Copyright (c) Shopify Inc. 2022-2023
 https://github.com/remix-run/react-router
 
-Zustand 5.0.16
+Zustand 5.1.0
 Copyright (c) 2019 Paul Henschel
 https://github.com/pmndrs/zustand
 
