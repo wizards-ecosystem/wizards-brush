@@ -16,6 +16,10 @@ contributors know which user-facing changes need release notes.
 
 ### Changed
 
+- Compiled turns expose the prepared execution plan, including the resolved
+  model, dimensions, sampling and finishing settings. MCP dry-run estimates
+  use every expanded job's prepared settings; stored plans remain unchanged
+  when a turn is read or retried.
 - The agent guide separates character consistency from overall image
   quality and describes reviewing a new character foundation before training.
   MCP instructions ask agents to inspect both before exporting a result.

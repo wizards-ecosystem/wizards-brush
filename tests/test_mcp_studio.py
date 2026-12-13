@@ -136,7 +136,8 @@ def test_a_character_and_outfit_then_six_more_in_two_calls(client, no_queue):
     assert stored.params["batch"] == 6 and stored.client == "mcp"
     read = _ok("session", {"action": "read_turn", "session_id": first["session_id"],
                            "turn_id": second["id"]})
-    assert read["compiled"] == {k: v for k, v in second["compiled"].items() if k != "jobs"}
+    assert read["compiled"] == {k: v for k, v in second["compiled"].items()
+                                if k not in {"jobs", "execution"}}
     assert read["jobs"][0]["id"] == six["id"]
     implied = _ok("turn", {"wait": False, "body": {"parent_id": first["id"], "text": "x",
                                                    "intent": {"operation": "generate"}}})
@@ -155,6 +156,88 @@ def test_a_turn_dry_run_stores_and_queues_nothing(client, no_queue):
     assert _ok("session", {"action": "get", "session_id": sid})["head_turn_id"] is None
     listed = _ok("session", {"action": "list"})["sessions"]
     assert sid in [row["id"] for row in listed]
+
+
+def test_character_turn_previews_effective_execution_and_preserves_it_on_replay(
+        client, enqueued, monkeypatch):
+    from backend.app.redaction import redact
+
+    faces = [_image((30 + n, 7, 9)) for n in range(4)]
+    character = _set("character", "identity", faces, "dark curly hair")
+    sid = _ok("session", {"action": "start", "body": {"title": "Preview"}})["id"]
+    body = {"text": "walking through a bookshop", "compile": True, "dry_run": True,
+            "intent": {"operation": "generate", "references": {
+                "identity": {"reference_set": character["id"], "revision": 1}}},
+            "state": {"settings": {"backend": "local", "seed": 123,
+                                    "width": 768, "height": 1152, "finish": "none"}}}
+    before = len(db.list_jobs(limit=100_000))
+    preview = _ok("turn", {"session_id": sid, "body": body, "full": True})
+    [execution] = preview["compiled"]["execution"]
+    assert execution["kind"] == "image_edit_local" and execution["device"] == "local"
+    assert execution["model"] == settings.local_image_model_klein
+    params = execution["params"]
+    assert (params["width"], params["height"], params["steps"], params["guidance"]) == (
+        768, 1152, 4, 1.0)
+    assert params["seed"] == 123 and params["model_variant"] == "klein"
+    assert params["loras"] == []
+    assert not any(params[k] for k in ("post_detail", "post_face", "post_upscale"))
+    assert [e["asset_id"] for e in params["reference_plan"]] == faces
+    assert params["model_prompt"] == preview["compiled"]["model_prompt"]
+    assert params["identity_ref"] == {"reference_set": character["id"], "revision": 1}
+    assert str(ROOT) not in json.dumps(execution)
+    assert all(not Path(path).is_absolute() for path in params["image_paths"])
+    assert "steps" not in preview["compiled"]["jobs"][0]["params"]
+    http = client.post(f"/api/sessions/{sid}/turns", json=body)
+    assert http.status_code == 200, http.text
+    assert http.json()["compiled"] == preview["compiled"]
+    assert len(db.list_jobs(limit=100_000)) == before and enqueued == []
+    assert _ok("session", {"action": "get", "session_id": sid})["head_turn_id"] is None
+
+    request = {**body, "dry_run": False, "request_id": f"preview-{uuid.uuid4().hex}"}
+    made = _ok("turn", {"session_id": sid, "body": request, "wait": False, "full": True})
+    [job] = made["jobs"]
+    stored = db.get_job(job["id"])
+    assert stored is not None
+    assert made["compiled"]["execution"] == [execution]
+    assert execution["params"] == redact({k: v for k, v in stored.params.items()
+                                           if k not in {"request_id", "_v"}})
+    monkeypatch.setattr(settings, "local_image_model_klein", "different/model")
+    read = _ok("session", {"action": "read_turn", "session_id": sid,
+                           "turn_id": made["id"], "full": True})
+    again = _ok("turn", {"session_id": sid, "body": request, "wait": False, "full": True})
+    assert read["compiled"] == again["compiled"] == made["compiled"]
+    assert again["duplicate"] is True and enqueued == [job["id"]]
+
+
+def test_dry_turn_estimates_each_prepared_fanout_child(client, no_queue, monkeypatch):
+    estimated = []
+
+    def estimate(kind, params):
+        estimated.append((kind, params))
+        return {"estimate": {"seconds": 7, "confidence": "estimated"}}
+
+    monkeypatch.setattr(core, "estimate", estimate)
+    preview = _ok("turn", {"body": {"dry_run": True, "text": "a {red|blue} cup",
+        "intent": {"operation": "generate"}, "state": {"settings": {
+            "backend": "remote", "combinatorial": True, "seed": 42}}}})
+    execution = preview["compiled"]["execution"]
+    assert len(preview["compiled"]["jobs"]) == 1
+    assert len(execution) == preview["compiled"]["job_count"] == 2
+    assert preview["estimate"]["seconds"] == 14
+    assert estimated == [(job["kind"], job["params"]) for job in execution]
+    assert {params["prompt"] for _kind, params in estimated} == {"a red cup", "a blue cup"}
+    assert all(params["width"] > 0 and params["steps"] > 0 for _kind, params in estimated)
+
+
+def test_dry_turn_execution_shows_unwritten_mask_as_shape(client, no_queue):
+    target = _image(size=(64, 64))
+    shape = {"box": [0.1, 0.2, 0.8, 0.9]}
+    preview = _ok("turn", {"body": {"dry_run": True, "text": "a red scarf",
+        "intent": {"operation": "inpaint", "target": target, "mask": shape}}})
+    [execution] = preview["compiled"]["execution"]
+    assert "mask_path" not in execution["params"]
+    assert execution["mask_shape"] == {**shape, "feather": 0.01, "invert": False}
+    assert preview["compiled"]["jobs"][0]["inputs"]["mask"] == execution["mask_shape"]
 
 
 def test_a_first_turn_that_is_refused_or_previewed_leaves_no_session(client, no_queue):

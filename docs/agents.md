@@ -213,10 +213,18 @@ A `run` dry run and a job answer that has not settled carry
 `estimate: {seconds, confidence}` when past runs of the kind allow one: the
 run time, or the time left once running, never the wait in the queue. It is
 absent when there is too little history.
-`full: true` returns whole records (params, metadata, plans). A compact turn
-leaves out `compiled.jobs` once its jobs exist and says a warning every output
-carries once, as `warnings`; a dry-run turn lists identical compiled jobs
-once (`compiled.job_count` says how many) and sums their `estimate`.
+`full: true` returns whole records (params, metadata, plans).
+`compiled.jobs` holds the request-shaped jobs; newly compiled turns also record
+`compiled.execution`, each expanded child's kind, device, resolved model and prepared params,
+including dimensions, seed, steps, guidance, finishing and reference allocation.
+These prepared params describe execution and are not a request body to resubmit.
+A shaped-mask dry run shows `mask_shape` instead of a path to an unwritten mask.
+A dry run reserves nothing: pin a seed in the request to reuse it, and check
+the submitted job and output metadata for what actually ran.
+A compact turn leaves out `compiled.jobs` and `compiled.execution` once its
+jobs exist and says a warning every output carries once, as `warnings`;
+a dry-run turn lists identical entries once (`compiled.job_count` says how
+many) and sums the estimates of the prepared children.
 `full: true` keeps all of it as it was. Pictures come
 from `view_assets`, or from `inline_images: true` on `turn`, `run`, `job` and
 `session`, which attaches the same view of the outputs. Files go to disk with

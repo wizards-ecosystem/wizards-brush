@@ -715,6 +715,10 @@ def _blamed(error: RequestError, compiled: Any) -> RequestError:
 
 
 def _compiled_view(compiled: Any, planned: list[dict[str, Any]]) -> dict[str, Any]:
+    from . import operations
+    from .redaction import redact
+    from .remote.host import resolved_model
+
     view: dict[str, Any] = compiled.view()
     first = (planned[0].get("children") or [{}])[0] if planned else {}
     if "reference_plan" in first:
@@ -723,6 +727,10 @@ def _compiled_view(compiled: Any, planned: list[dict[str, Any]]) -> dict[str, An
     if "reference_skipped" in first:
         view["reference_skipped"] = first["reference_skipped"]
     children = [child for job in planned for child in job.get("children") or []]
+    view["execution"] = [
+        redact({"kind": job["kind"], "device": operations.device(job["kind"], child),
+                "model": resolved_model(job["kind"], child), "params": child})
+        for job in planned for child in job.get("children") or []]
     view["job_count"] = len(children)
     view["images"] = sum(max(1, int(child.get("batch") or 1)) for child in children)
     return view
@@ -746,6 +754,10 @@ def _show_shape(view: dict[str, Any], shape: dict[str, Any]) -> None:
         inputs = job.get("inputs") or {}
         if "mask" in inputs:
             job["inputs"] = {**inputs, "mask": shape}
+    for job in view.get("execution") or []:
+        if "mask_path" in job["params"]:
+            job["params"].pop("mask_path")
+            job["mask_shape"] = shape
 
 
 async def create_turn(session_id: int, *, parent_id: int | None, text: str, intent: Intent,

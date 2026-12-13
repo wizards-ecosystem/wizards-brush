@@ -855,7 +855,7 @@ def turn_view(view: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
     if "compiled" in view:
         compiled = view["compiled"]
         if not full and jobs and isinstance(compiled, dict):
-            compiled = {k: v for k, v in compiled.items() if k != "jobs"}
+            compiled = {k: v for k, v in compiled.items() if k not in {"jobs", "execution"}}
         out["compiled"] = compiled
     if "duplicate" in view:
         out["duplicate"] = view["duplicate"]
@@ -876,19 +876,24 @@ def dry_turn_view(sent: dict[str, Any], *, full: bool = False) -> dict[str, Any]
     if not isinstance(compiled, dict):
         return sent
     jobs = list(compiled.get("jobs") or [])
+    execution = list(compiled.get("execution", jobs) or [])
     seconds, confidence = 0.0, "estimated"
-    for job in jobs:
+    for job in execution:
         found = estimate(str(job.get("kind")), dict(job.get("params") or {})).get("estimate")
         if found is None:
             break
         seconds += found["seconds"]
     else:
-        if jobs:
+        if execution:
             sent = {**sent, "estimate": {"seconds": round(seconds), "confidence": confidence,
                                          "excludes": "time waiting in the queue"}}
     if not full:
         unique = [job for n, job in enumerate(jobs) if job not in jobs[:n]]
-        sent = {**sent, "compiled": {**compiled, "jobs": unique}}
+        compact = {**compiled, "jobs": unique}
+        if "execution" in compiled:
+            compact["execution"] = [job for n, job in enumerate(execution)
+                                    if job not in execution[:n]]
+        sent = {**sent, "compiled": compact}
     return sent
 
 
