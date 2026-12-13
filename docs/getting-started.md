@@ -117,7 +117,7 @@ make start
 ```
 
 Open <http://127.0.0.1:8000>. The first model load can take several minutes even
-after the model is cached. Open **Diagnosis** to see the active hardware profile,
+after the model is cached. Open **Models and hardware -> Diagnosis** to see the active hardware profile,
 model readiness, and any actionable warning.
 
 For a single command after reviewing `.env`, `make setup` performs both

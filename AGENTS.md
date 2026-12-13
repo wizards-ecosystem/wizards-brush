@@ -245,6 +245,20 @@
   The store's 300-newest `assets` snapshot is only for the dashboard, the queue,
   session results and id lookups - never a picker
 - `frontend/src/lib/generators.ts` - GEN_TO_SPEC / laneOf / HIDE_KEYS shared maps; `lib/jobEvents.ts` - pure WS reducer (previews kept OUT of the jobs map)
+- **The shell.** `components/shell/navigation.ts` `NAVIGATION` is the one list of
+  destinations (Create, Library, Characters, Collections, Models and hardware, Settings);
+  the desktop rail and the mobile bar both render it, and each section's tabs live beside
+  it. URLs are built only through `routes/paths.ts` `paths`. A moved page adds a
+  `LEGACY_REDIRECTS` row (query, hash and navigation state ride through; a classic form's
+  prefill is state) and `App.test.tsx` lists every old URL by hand. Pages load through
+  `routes/lazyPage`; the Characters route is one `lazyPage` line in `App.tsx`
+- **Subscribe narrowly.** A component that draws one job or one preview uses
+  `store/selectors.ts` (`useJob`, `usePreview`, `useActiveJobIds`, `useJobsById`), never
+  the whole `jobs` or `previews` map: both are replaced on every event and preview frame.
+  `store/selectors.test.tsx` counts row renders while another job progresses
+- Theme tokens are in `index.css` `@theme`: `fg`/`fg-muted`/`fg-subtle`/`fg-faint`,
+  `on-accent`, `text-2xs`/`text-3xs`, `rounded-control`/`panel`/`sheet`, `rail`/`bar`/`tabs`
+  spacing. New code uses them instead of arbitrary sizes and `white/NN` colours
 
 ## Licence boundary
 

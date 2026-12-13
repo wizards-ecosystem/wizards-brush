@@ -79,7 +79,7 @@ torch, torchvision and numpy are deliberately **not** in the lock: they come fro
 your CUDA runtime, so the lock can never replace a working build. Python 3.12 on
 Linux x86-64 is required — the lock is a set of cp312 manylinux wheel hashes.
 
-The worker prints the address it is reachable at. Copy that into **Settings → Remote GPU** in the
+The worker prints the address it is reachable at. Copy that into **Models and hardware -> Connection** in the
 local app. Enter the same shared secret; the Settings API requires it again any
 time the URL host changes so a stale credential cannot be forwarded to a new
 authority. The app checks `/health`; its Diagnosis page reports the connected GPU,
