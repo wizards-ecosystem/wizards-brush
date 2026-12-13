@@ -150,7 +150,9 @@ export function SystemConnection() {
                 k="Local quant"
                 v={`${data.local?.quant} · offload ${data.local?.offload ?? "auto"}`}
               />
-              {data.local?.offload === "on" && <p className="py-2 text-xs text-warn">{FORCED_OFFLOAD_NOTE}</p>}
+              {data.local?.offload === "on" && (
+                <p className="py-2 text-xs text-warn">{FORCED_OFFLOAD_NOTE}</p>
+              )}
               <SettingsRow k="HF token" v={data.hf_token_hint || "(not set)"} />
               <SettingsRow k="Model cache" v={data.storage?.huggingface || "models/huggingface"} />
               <SettingsRow k="Tool weights" v={data.storage?.weights || "models/weights"} />
