@@ -6,7 +6,6 @@ import {
   formJobRequest,
   jobRequestFor,
   mcpCallText,
-  openaiCallText,
   refusedControl,
   rememberAsset,
 } from "./jobApi";
@@ -107,60 +106,6 @@ describe("mcpCallText", () => {
         }
       }"
     `);
-  });
-});
-
-describe("openaiCallText", () => {
-  const local = {
-    id: "image_local",
-    kind: "image_local",
-    title: "Local",
-    subtitle: "",
-    output: "image",
-    needs_image: false,
-    needs_remote: false,
-    controls: [
-      { name: "prompt", label: "Prompt", type: "textarea", default: "" },
-      { name: "model_variant", label: "Model", type: "select", default: "turbo" },
-      { name: "aspect", label: "Aspect", type: "select", default: "1:1" },
-      { name: "batch", label: "Batch", type: "number", default: 1 },
-      { name: "width", label: "Width", type: "number", default: 1024 },
-      { name: "height", label: "Height", type: "number", default: 1024 },
-    ],
-  } as GeneratorSpec;
-
-  it("snapshots a generate snippet with the ratio the server accepts", () => {
-    expect(openaiCallText(local, { model_variant: "klein", aspect: "16:9", batch: 2 }, "a ceramic cup"))
-      .toMatchInlineSnapshot(`
-      "import os
-
-      from openai import OpenAI
-
-      client = OpenAI(
-          base_url="http://127.0.0.1:8000/api/openai/v1",
-          api_key=os.environ["BRUSH_API_TOKEN"],
-      )
-      image = client.images.generate(
-          model="local/klein",
-          prompt="a ceramic cup",
-          size="16:9",
-          n=2,
-      )"
-    `);
-  });
-
-  it("omits size for match-input edits and refuses unmapped kinds", () => {
-    const edit = {
-      ...local,
-      kind: "img2img",
-      needs_image: true,
-    } as GeneratorSpec;
-    const text = openaiCallText(edit, { aspect: "Match input", model_variant: "quality" }, "warmer light");
-    expect(text).toContain("client.images.edit(");
-    expect(text).toContain('model="local/quality"');
-    expect(text).toContain("http URLs are refused");
-    expect(text).not.toContain("size=");
-    expect(openaiCallText({ ...local, kind: "t2v" }, {}, "a pan")).toBeNull();
   });
 });
 

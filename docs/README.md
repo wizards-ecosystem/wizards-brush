@@ -8,7 +8,7 @@ Use the shortest guide that answers the question in front of you.
 | [User guide](user-guide.md) | First render, editing workflows, saved recipes, variant sets, queue, gallery, exports, and privacy |
 | [HTTP API](api.md) | Scripting generation, tools, saved recipes and variant sets: import, queue, wait, download, export |
 | [Parity matrix](parity-matrix.md) | What the UI, HTTP API and MCP each support, row by row |
-| [Agents](agents.md) | MCP tools (including saved recipes), the OpenAI image API, Cursor and Claude Desktop, dry runs, and structured errors |
+| [Agents](agents.md) | MCP tools (including saved recipes), Cursor and Claude Desktop, dry runs, and structured errors |
 | [Architecture](architecture.md) | Components, data flow, trust boundaries, and extension points |
 | [Studio contracts](studio-contracts.md) | Preset, resource and execution-plan vocabulary; hashes; migration ids |
 | [Distribution](distribution.md) | Standalone bundle contract, reproducible build, checksums, and publishing flow |

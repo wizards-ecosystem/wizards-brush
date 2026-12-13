@@ -235,7 +235,7 @@
 - `backend/app/exports.py` - the single ZIP writer for gallery and Variant Set exports; the
   `embed_metadata` privacy setting governs manifests, and server paths never enter one
 - `backend/app/routers/job_api.py` - **the one submission path** (guide: `docs/api.md`).
-  The UI forms, tools, MCP, recipes, corrections and the OpenAI adapter all submit through it;
+  The UI forms, tools, MCP, recipes and corrections all submit through it;
   a browser upload is imported as a gallery asset first. `POST /api/jobs` takes `{kind, params,
   inputs: {images, mask, last_frame}, request_id}` with gallery asset ids, validates params
   **strictly** via `controls.py` (unknown name or out-of-range value = 400 naming it), refuses
@@ -273,7 +273,7 @@
   nothing. Every refusal,
   including the SDK's own argument errors, is the API's problem object as structured
   content. No tool rents hardware, changes routing, secrets or exposure, or returns an
-  embedding or an absolute path. The OpenAI image routes reuse `core` for image inputs
+  embedding or an absolute path.
 - `backend/app/recipes.py` + `routers/recipes.py` - a saved generation recipe
   (table `recipe`, migration `0010_recipes`, `defaulted_json` in `0011`): frozen
   kind settings plus the exposed fields as one JSON Schema. Values left at the

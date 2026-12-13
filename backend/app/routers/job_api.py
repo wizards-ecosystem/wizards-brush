@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import controls, db, edit_references, operations
 from ..edit_references import Binding, EditRequest
-from ..models import Asset, AssetKind, AssetRead, JobKind, JobRead, JobStatus
+from ..models import AssetKind, AssetRead, JobKind, JobRead, JobStatus
 from ..operations import Inputs
 from ..problems import RequestError, as_request_error, close_suggestions
 from . import images, tools, videos
@@ -772,11 +772,8 @@ async def _plan_job(body: JobCreate) -> PreparedPlan | JobSubmission:
 
 
 async def require_runnable(kind: str) -> None:
-    """503 when ``kind`` cannot run here now.
-
-    A dry run judges the request without asking this. Callers that store
-    uploads only after ``dry_run_unsaved`` still ask here before writing.
-    """
+    """503 when ``kind`` cannot run here now. A dry run judges the request
+    without asking this."""
     await _require_runnable(_require_known(kind))
 
 
@@ -819,16 +816,6 @@ def _would_queue(kind: str, params: dict[str, Any]) -> int:
     from ..prompt_engine import count_variants
 
     return max(1, count_variants(str(params.get("prompt") or "")))
-
-
-@dataclass(frozen=True)
-class MemoryImage:
-    """An edit input that may exist only as decoded pixels."""
-
-    asset_id: int | None
-    width: int
-    height: int
-    image: Any = None
 
 
 def duplicate_of(
@@ -919,53 +906,6 @@ def _image_settings(kind: str, raw: dict[str, Any]) -> dict[str, Any]:
     return params
 
 
-def _measure(image: MemoryImage, asset_kind: str, role: str) -> tuple[int, int]:
-    if image.asset_id is None:
-        return image.width, image.height
-    row = _asset(image.asset_id, asset_kind, role)
-    return int(row.width or 0), int(row.height or 0)
-
-
-def _expect_memory(kind: str, spec: Inputs, given: list[MemoryImage],
-                   mask: MemoryImage | None) -> None:
-    """The same input rules as `_resolve`, for images that were not stored."""
-    count = len(given)
-    if not spec.min_images <= count <= spec.max_images:
-        want = (f"{spec.min_images}" if spec.min_images == spec.max_images
-                else f"{spec.min_images}-{spec.max_images}")
-        hint = (f"Pass {want} {spec.image_kind} asset id(s) in inputs.images."
-                if spec.min_images else "This kind takes no images; use generate, not edit.")
-        raise RequestError(
-            400, f"{kind} takes {want} input {spec.image_kind}(s); got {count}",
-            code="invalid_request", field="inputs.images",
-            suggestions=[hint],
-        )
-    sources = [_measure(image, spec.image_kind, f"inputs.images[{n}]")
-               for n, image in enumerate(given)]
-    if mask is not None and spec.mask == "none":
-        raise RequestError(
-            400, f"{kind} does not take a mask",
-            code="invalid_request", field="inputs.mask",
-            suggestions=["Omit inputs.mask for this kind."],
-        )
-    if spec.mask == "required" and mask is None:
-        raise RequestError(
-            400, f"{kind} needs inputs.mask: white = change, black = keep",
-            code="invalid_request", field="inputs.mask",
-            suggestions=["Add inputs.mask: white marks what should change, same size as the image."],
-        )
-    if mask is not None:
-        mask_size = _measure(mask, AssetKind.image.value, "inputs.mask")
-        if mask_size != sources[0]:
-            raise RequestError(
-                400,
-                f"inputs.mask is {mask_size[0]}x{mask_size[1]} but the image is "
-                f"{sources[0][0]}x{sources[0][1]}; a mask must match its image",
-                code="invalid_request", field="inputs.mask",
-                suggestions=["Use a mask the same width and height as the image."],
-            )
-
-
 def _refine_known() -> dict[str, dict[str, Any]]:
     from ..generators import parsing
     from ..variant_sets.operations import registry_specs
@@ -1031,83 +971,6 @@ def _refine_params(kind: str, raw: dict[str, Any], paths: list[str]) -> dict[str
     if not paths:
         return _image_settings(kind, raw)
     return images.build_params(kind, raw, paths)
-
-
-async def dry_run_unsaved(
-    kind: str,
-    params: dict[str, Any],
-    images_in: list[MemoryImage],
-    mask: MemoryImage | None,
-    *,
-    request_id: str | None = None,
-) -> DryRunResult:
-    """Validate an edit whose data URLs were checked in memory and not stored.
-
-    Asset ids in the list are still looked up. Nothing here creates a job,
-    an asset, or a mask file, and a remote kind does not need its worker.
-    """
-    _require_known(kind)
-    normalized = normalize_request_id(request_id)
-    if kind in tools.TOOLS:
-        tool = tools.TOOLS[kind]
-        clean = _validated(kind, params, {str(c["name"]): c for c in tool.controls})
-        taken = inputs_for(kind)
-        _expect_memory(kind, taken, images_in, mask)
-        stand_in = Asset(
-            kind=taken.image_kind, path="", filename="dry-run",
-            width=images_in[0].width, height=images_in[0].height,
-        )
-        built = tool.build(stand_in, clean)
-        for key in ("src_path", "src_meta", "source_asset_id"):
-            built.pop(key, None)
-        return _dry(kind, built, 1)
-    if kind == "refine":
-        from ..refine import refine_defaults
-
-        clean = _validated("refine", params, _refine_known())
-        _expect_memory("refine", Inputs(1, 1), images_in, mask)
-        source = images_in[0].image
-        if source is None:
-            raise RequestError(
-                400, "refine needs the image bytes to judge the region",
-                code="invalid_request", field="images",
-                suggestions=["Pass a data URL, or an asset id of an image already in the gallery."],
-            )
-        prompt = str(clean.get("prompt") or "")
-        raw = refine_defaults(prompt, {**clean, "request_id": normalized})
-        if images_in[0].asset_id is not None:
-            raw["parent_asset_id"] = images_in[0].asset_id
-        planned, built = _plan_refine(source.convert("RGB"), raw, [], dry_run=True)
-        return _dry(planned, built, 1)
-
-    from ..variant_sets.operations import registry_specs
-
-    spec = registry_specs().get(kind)
-    taken = inputs_for(kind, spec)
-    clean = _validated(kind, params, _controls_of(spec or {}))
-    _expect_memory(kind, taken, images_in, mask)
-    raw = {**clean, "request_id": normalized}
-    row = operations.executor(kind)
-    if row.loads_local_model:
-        images.require_local_gpu()
-    if row.category == "image":
-        built = _image_settings(kind, raw)
-        images.refuse_adjusted(clean, built)
-    elif kind == JobKind.i2v.value:
-        built = videos.build_params(kind, raw, ["."])
-        built.pop("image_path", None)
-        built.pop("last_image_path", None)
-    elif row.category == "video":
-        built = videos.build_params(kind, raw)
-    else:
-        raise RequestError(
-            400, f"{kind} cannot be checked from an image that is not in the gallery",
-            code="invalid_request", field="kind",
-            suggestions=["Import the file, then pass its asset id."],
-        )
-    if row.model_access:
-        images.require_model_access(built)
-    return _dry(kind, built, _would_queue(kind, built))
 
 
 def _prepare_refine(body: JobCreate, info: JobKindInfo,

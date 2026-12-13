@@ -141,13 +141,15 @@ contributors know which user-facing changes need release notes.
   dropped. The refusal names the field and suggests the value that would run.
   Seeds are checked against 0..2^32-1, with -1 meaning random. Speed mode
   still sets its steps, guidance and quality, and the stored params record them.
-- The OpenAI-compatible adapter runs a requested size or `n` at the nearest
-  size and count the model and card accept, and says so in `X-Brush-Warning`.
 - Corrections run their tool through `POST /api/jobs`, so a proposal is
   validated like any other request.
 
 ### Removed
 
+- The OpenAI-compatible image routes (`/api/openai/v1`), the
+  `OPENAI_COMPAT_TIMEOUT` setting and the "OpenAI SDK" entry under **Copy as**.
+  Agents use MCP or `POST /api/jobs`. Jobs those routes created keep their
+  `openai` client label.
 - The multipart generate routes and the per-tool routes. Import a file with
   `POST /api/assets/import`, then queue the kind below with
   `POST /api/jobs` and the asset id in `inputs`. Jobs stored by the removed

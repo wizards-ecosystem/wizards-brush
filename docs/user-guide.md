@@ -390,8 +390,7 @@ generator or tool, waiting for results and running variant sets from a script.
 
 To see the request for what is on screen, use **Copy as** (the copy icon at
 the top of any generator's panel). It offers the job API `curl` command, an
-MCP `generate` or `edit` call, and, for image kinds the OpenAI API can run,
-a Python SDK snippet. **Copy API request** in the variant set editor copies
+MCP `generate` or `edit` call. **Copy API request** in the variant set editor copies
 the set as `curl`.
 
 ## Remote GPU

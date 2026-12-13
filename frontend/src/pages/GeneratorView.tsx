@@ -24,8 +24,6 @@ import {
   formJobRequest,
   jobRequestFor,
   mcpCallText,
-  openaiCallText,
-  openaiMapped,
   refusedControl,
   rememberAsset,
 } from "../lib/jobApi";
@@ -402,8 +400,8 @@ export function GeneratorView() {
     }
   };
 
-  // The same generation as a script: the job API, an MCP call, or the OpenAI SDK.
-  const copyAs = async (which: "api" | "mcp" | "openai") => {
+  // The same generation as a script: the job API or an MCP call.
+  const copyAs = async (which: "api" | "mcp") => {
     if (!spec) return;
     setShowCopy(false);
     const prompt = composedPrompt();
@@ -413,14 +411,11 @@ export function GeneratorView() {
       const { body, notes } = jobRequestFor(spec, values, prompt);
       text = apiRequestText("/api/jobs", body, window.location.origin, notes);
       label = "Copied as an API request";
-    } else if (which === "mcp") {
+    } else {
       const call = mcpCallText(spec, values, prompt);
       const comments = call.notes.map((note) => `# ${note}`);
       text = [...comments, call.text].filter(Boolean).join("\n");
       label = "Copied as an MCP call";
-    } else {
-      text = openaiCallText(spec, values, prompt) ?? "";
-      label = "Copied as an OpenAI SDK snippet";
     }
     try {
       await navigator.clipboard.writeText(text);
@@ -684,16 +679,6 @@ export function GeneratorView() {
                         >
                           MCP call
                         </button>
-                        {openaiMapped(spec.kind) && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="block w-full px-3 py-2 text-left text-xs text-muted hover:bg-panel2 hover:text-ink"
-                            onClick={() => void copyAs("openai")}
-                          >
-                            OpenAI SDK
-                          </button>
-                        )}
                       </div>
                     )}
                   </div>

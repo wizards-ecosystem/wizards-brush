@@ -80,10 +80,6 @@ Authorization: Bearer <token>
 A present header is checked on its own. A wrong bearer token does not fall
 through to the browser session cookie.
 
-`/api/openai/v1` is the OpenAI image API (`GET /models`, `POST /images/generations`,
-`POST /images/edits`). It uses this same token and the same Host, Origin and
-Fetch-Metadata checks. A refused image call returns
-`{"error": {"message", "type", "param", "code"}}` instead of `detail`.
 A missing token is still `{"detail": "unauthorized"}`, because that check
 runs before the route. See [Agents](agents.md).
 
@@ -1714,7 +1710,6 @@ tag:
 | `recipes` | Saved generation recipes |
 | `assets` | Import, search, download, export |
 | `tools` | Library maintenance (`/api/tools/enrich-all`); tools are job kinds |
-| `openai` | OpenAI-compatible image generation and edits (`/api/openai/v1`) |
 | `evaluations` | Evaluations and corrections of assets |
 | `references` | Reference sets |
 | `training` | Character adapter training runs |

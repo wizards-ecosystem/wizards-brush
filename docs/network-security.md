@@ -35,9 +35,7 @@ because a tokenless wildcard would make arbitrary web pages callers of a local
 API. Command-line clients may omit `Origin`; browser API requests and every
 WebSocket connection are checked against the served or configured origin.
 
-`/api/mcp` and `/api/openai/v1` use those same Host and token checks. There is
-no bare `/v1`. That path is outside `/api`, so it would miss the token, Origin
-and Fetch-Metadata checks.
+`/api/mcp` uses those same Host and token checks.
 
 The MCP SDK can also keep a host allow-list, but the list is fixed when the
 session starts and would disagree with a token set later, or with a LAN Host

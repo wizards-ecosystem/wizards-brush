@@ -31,7 +31,7 @@ The local browser, API, database, and files are one deployment boundary. By
 default the server binds to localhost and rejects non-loopback Host headers. A
 non-loopback listener requires `API_TOKEN`; unsafe browser requests and every
 WebSocket handshake also pass exact Origin checks before routing. `/api/mcp`
-and `/api/openai/v1` stay on that same middleware. The MCP SDK's own host
+stays on that same middleware. The MCP SDK's own host
 allow-list is off, because it is fixed at session start and cannot follow
 `API_TOKEN`. See the [network security guide](network-security.md).
 
@@ -72,7 +72,7 @@ whose loop has closed rather than trusting it.
 ## The job API
 
 `routers/job_api.py` is the one submission path. The browser forms, tools,
-MCP, saved recipes, corrections and the OpenAI adapter all go through it. A
+MCP, saved recipes and corrections all go through it. A
 file the browser holds is imported as a gallery asset first
 (`POST /api/assets/import`), and the job names its id:
 

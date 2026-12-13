@@ -55,7 +55,7 @@ job WebSocket), saved generators (`/recipes`), Variant Sets (`/variant-recipes`,
 `/variant-sets/*`), X/Y grids (`/generate/grid`), assets and library, system and
 registry (`/system`, `/models`, `/presets`, `/backends`), settings, LoRAs,
 wildcards, collections, Remote GPU sessions (`/remote-gpu/session`), MCP
-(`/api/mcp`) and the OpenAI image API (`/api/openai/v1`).
+(`/api/mcp`).
 
 **MCP tools.** `list_kinds`, `describe_kind`, `generate`, `edit`, `get_job`,
 `wait_job`, `search_library`, `list_recipes`, `get_recipe`, `save_recipe`,

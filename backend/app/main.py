@@ -13,8 +13,6 @@ from . import client_tag, discovery, enrichment, log, notify
 from .agent.mcp_server import exact_route as mcp_exact_route
 from .agent.mcp_server import http_app as mcp_http_app
 from .agent.mcp_server import open_sessions
-from .agent.openai_compat import error_response as openai_error_response
-from .agent.openai_compat import router as openai_router
 from .config import ROOT, settings
 from .db import (
     acquire_process_lock,
@@ -300,8 +298,7 @@ of named axes: `POST /api/variant-sets`, then `GET /api/variant-sets/{id}/wait`.
 Every submission accepts a `request_id`; resubmitting it returns the original work
 instead of queuing it twice, so a client can retry blindly after a network error.
 The full guide with examples is `docs/api.md` in the repository.
-Agents use the same API through MCP at `/api/mcp`, or the OpenAI image API at
-`/api/openai/v1`; see `docs/agents.md`.
+Agents use the same API through MCP at `/api/mcp`; see `docs/agents.md`.
 """
 
 _API_TAGS = [
@@ -316,7 +313,6 @@ _API_TAGS = [
                                        "routing policy."},
     {"name": "assets", "description": "The gallery: import, search, download, export."},
     {"name": "tools", "description": "Library maintenance; tool jobs are `POST /api/jobs` kinds."},
-    {"name": "openai", "description": "OpenAI-compatible image generation and edits."},
 ]
 
 # The OpenAPI document and its explorers are served by `discovery`, which adds
@@ -328,12 +324,7 @@ app = FastAPI(title="The Wizard's Brush", version=get_version(), lifespan=lifesp
 
 @app.exception_handler(RequestError)
 async def request_error(request, exc: RequestError):
-    """Job refusals keep `detail` as a string and add the fields an agent can fix.
-
-    The OpenAI image routes use that API's error envelope instead.
-    """
-    if request.url.path.startswith("/api/openai/"):
-        return openai_error_response(exc)
+    """Job refusals keep `detail` as a string and add the fields an agent can fix."""
     return JSONResponse(error_body(exc), status_code=exc.status_code)
 
 # CORS is deliberately NOT "*".
@@ -412,7 +403,7 @@ async def api_auth(request, call_next):
 async def tag_client(request, call_next):
     """Record UI vs token-named API on jobs created during this request.
 
-    MCP tools and the OpenAI image routes override this for the jobs they submit.
+    MCP tools override this for the jobs they submit.
     """
     token = client_tag.bind_request(request)
     try:
@@ -430,8 +421,7 @@ for r in (system.router, settings_router.router, remote_gpu_router.router,
           wildcards.router, loras.router, collections.router, grid.router,
           variant_sets.router, recipes.router, studio.router, resources.router,
           resource_imports.router, targets.router, reference_sets.router,
-          artifacts.router, canvas.router, sessions.router, training.router,
-          openai_router):
+          artifacts.router, canvas.router, sessions.router, training.router):
     app.include_router(r, prefix="/api", responses=error_responses(401))
 
 # Streamable HTTP MCP. The mount matches /api/mcp/ and below. The exact route
