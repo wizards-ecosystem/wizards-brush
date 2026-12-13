@@ -68,8 +68,7 @@ export function HowMade({ view }: { view: TurnView }) {
                 )}
                 <dt className="text-fg-subtle">Images</dt>
                 <dd className="text-fg">
-                  {imageCount(compiled)} in {jobCount}{" "}
-                  {jobCount === 1 ? "job" : "jobs"}
+                  {imageCount(compiled)} in {jobCount} {jobCount === 1 ? "job" : "jobs"}
                   {compiled.jobs.length > 0 && (
                     <span className="text-fg-muted">
                       {" "}

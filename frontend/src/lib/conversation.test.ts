@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { CompiledTurn, TurnSummary } from "../api/types";
-import { branchLeaf, describePlan, imageCount, jobProblem, pathTo, relativeTime, siblingsOf } from "./conversation";
+import {
+  branchLeaf,
+  describePlan,
+  imageCount,
+  jobProblem,
+  pathTo,
+  relativeTime,
+  siblingsOf,
+} from "./conversation";
 
 const turn = (id: number, parent_id: number | null, children: number[] = []): TurnSummary => ({
   id,
@@ -88,7 +96,9 @@ describe("describePlan", () => {
 
   it("counts what the server says will be made when a prompt fans out", () => {
     const fanned = compiled({
-      jobs: [{ kind: "image_colab", params: { prompt: "a {red|blue} cup", combinatorial: true }, inputs: {} }],
+      jobs: [
+        { kind: "image_colab", params: { prompt: "a {red|blue} cup", combinatorial: true }, inputs: {} },
+      ],
       backend: "remote",
       images: 2,
       job_count: 2,
