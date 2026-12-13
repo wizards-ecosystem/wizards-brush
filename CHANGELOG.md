@@ -8,6 +8,8 @@ contributors know which user-facing changes need release notes.
 
 ### Fixed
 
+- Qwen edit and inpaint preserve multimodal positional information with
+  Transformers 5, including when the installed pipeline omits token type IDs.
 - Qwen's requested guidance stays active with an empty negative prompt. Cached
   Qwen edit checkpoints retain their family-specific reference labels.
 - Colab connection setup retries a stale SSH slot after a forced reconnect is

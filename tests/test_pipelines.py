@@ -33,6 +33,64 @@ def _auto_offload(monkeypatch):
                             edit_quantization="none")
 
 
+@pytest.mark.parametrize("supports_types, has_processor", [(True, True), (False, True), (True, False)])
+def test_edit_multimodal_type_bridge_is_guarded_shared_and_preserves_upstream_values(
+        supports_types, has_processor):
+    from types import SimpleNamespace
+
+    class Tokens:
+        def new_tensor(self, values):
+            return values
+
+    class Encoder:
+        def __init__(self):
+            self.hooks: list = []
+            self.forward = self.current if supports_types else self.legacy
+
+        def current(self, input_ids=None, mm_token_type_ids=None):
+            pass
+
+        def legacy(self, input_ids=None):
+            pass
+
+        def register_forward_pre_hook(self, hook, *, with_kwargs):
+            assert with_kwargs
+            self.hooks.append(hook)
+            return object()
+
+    reconstructed = [[0, 1, 1, 0]]
+    seen = []
+
+    def create_types(ids):
+        seen.append(ids)
+        return reconstructed
+
+    encoder = Encoder()
+    processor = (SimpleNamespace(create_mm_token_type_ids=create_types)
+                 if has_processor else SimpleNamespace())
+    plus = SimpleNamespace(text_encoder=encoder, processor=processor)
+    inpaint = SimpleNamespace(text_encoder=encoder, processor=processor)
+    pipelines._forward_multimodal_types(plus)
+    pipelines._forward_multimodal_types(inpaint)
+    if not supports_types or not has_processor:
+        assert encoder.hooks == []
+        return
+    assert len(encoder.hooks) == 1
+    hook = encoder.hooks[0]
+    ids = Tokens()
+    args, forwarded = hook(encoder, (), {"input_ids": ids, "image_grid_thw": object()})
+    assert args == () and forwarded["mm_token_type_ids"] is reconstructed
+    assert seen == [ids]
+    supplied = object()
+    _, forwarded = hook(encoder, (), {"input_ids": ids, "image_grid_thw": object(),
+                                     "mm_token_type_ids": supplied})
+    assert forwarded["mm_token_type_ids"] is supplied and seen == [ids]
+    _, text_only = hook(encoder, (), {"input_ids": ids})
+    assert "mm_token_type_ids" not in text_only and seen == [ids]
+    _, video = hook(encoder, (), {"input_ids": ids, "video_grid_thw": object()})
+    assert video["mm_token_type_ids"] is reconstructed
+
+
 # ---- fit ------------------------------------------------------------------------------
 def test_qwen_image_is_refused_on_a_16_gb_card_with_20_gb_of_ram_naming_both():
     with pytest.raises(DoesNotFit) as refused:
@@ -180,6 +238,8 @@ def test_edit_loader_forwards_component_quantization_and_repeats_provenance(
         return True
 
     monkeypatch.setattr(pipelines, "_try_lightning", lightning)
+    monkeypatch.setattr(pipelines, "_forward_multimodal_types",
+                        lambda pipe: calls.append(("multimodal_types",)))
     monkeypatch.setattr(pipelines, "_try_fbcache", lambda pipe: None)
     monkeypatch.setattr(pipelines, "_try_sage", lambda pipe: None)
     monkeypatch.setattr(local_image, "_bnb_config",
@@ -207,6 +267,10 @@ def test_edit_loader_forwards_component_quantization_and_repeats_provenance(
         assert pipelines.get_edit_pipe(working=2 * GIB, warnings=later) is pipe
     assert warnings == later == notes
     assert [item[0] for item in calls].count("load") == 1
+    stages = [item[0] for item in calls]
+    assert stages.count("multimodal_types") == 1
+    assert stages.index("load") < stages.index("multimodal_types") < stages.index(
+        "offload" if quantization == "4bit" else "to")
     kwargs = next(item[1] for item in calls if item[0] == "load")
     assert kwargs["torch_dtype"] == "bf16" and "device_map" not in kwargs
     if quantization == "4bit":

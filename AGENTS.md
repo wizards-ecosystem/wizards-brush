@@ -228,6 +228,10 @@
   headers size the loading peaks and resident weights, with full download bytes
   retained. NF4 skips Lightning and refuses speed mode before loading. Qwen true
   CFG requires an explicitly supplied negative prompt, including an empty one.
+  The shared edit/inpaint encoder fills missing multimodal token types through
+  its processor's public helper: diffusers 0.43 drops them, but Transformers 5
+  needs them for image positions ([upstream issue](https://github.com/huggingface/diffusers/issues/14194)).
+  The scoped hook preserves any IDs already supplied by the pipeline.
   Config comes from `Settings`
 - `backend/app/version.py` `build_id()` - hashes `backend/app/**/*.py`, `uv.lock`, the
   image's requirement scripts and the Dockerfile; host health reports it and the client compares it with its own,

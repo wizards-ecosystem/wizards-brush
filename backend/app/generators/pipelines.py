@@ -855,6 +855,27 @@ def get_image_pipe(variant: str, *, working: int, warnings: list[str] | None = N
     return pipe
 
 
+def _forward_multimodal_types(pipe: Any) -> None:
+    encoder = getattr(pipe, "text_encoder", None)
+    processor = getattr(pipe, "processor", None)
+    create_types = getattr(processor, "create_mm_token_type_ids", None)
+    if (encoder is None or not callable(create_types)
+            or getattr(encoder, "_brush_multimodal_types_hook", None) is not None
+            or "mm_token_type_ids" not in inspect.signature(encoder.forward).parameters):
+        return
+
+    def forward_types(_module: Any, args: tuple, kwargs: dict[str, Any]):
+        input_ids = kwargs.get("input_ids")
+        if (kwargs.get("mm_token_type_ids") is None and input_ids is not None
+                and (kwargs.get("image_grid_thw") is not None
+                     or kwargs.get("video_grid_thw") is not None)):
+            kwargs["mm_token_type_ids"] = input_ids.new_tensor(create_types(input_ids))
+        return args, kwargs
+
+    encoder._brush_multimodal_types_hook = encoder.register_forward_pre_hook(
+        forward_types, with_kwargs=True)
+
+
 def get_edit_pipe(*, working: int, warnings: list[str] | None = None,
                   report: LoadReporter | None = None, speed: bool = False) -> Any:
     if _PIPES["edit"] is not None:
@@ -891,6 +912,7 @@ def get_edit_pipe(*, working: int, warnings: list[str] | None = None,
            or getattr(diffusers, "QwenImageEditPipeline", None) or diffusers.DiffusionPipeline)
     pipe = cls.from_pretrained(model, torch_dtype=torch.bfloat16, add_watermarker=False,
                                **extra, **_hub(model))
+    _forward_multimodal_types(pipe)
     _place(pipe, placement)
     _vram_line("edit model on device")
     _PIPES["edit_speed"] = (decided.quantization == "none" and
