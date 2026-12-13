@@ -91,6 +91,50 @@ def test_semantic_search_falls_back_when_embeddings_are_unavailable(client, monk
     assert "ranked_by" not in r.json(), "fell back to the ordinary text search"
 
 
+def test_a_ranked_page_honours_every_filter_the_keyword_page_does(client, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from backend.app import gallery
+    from backend.app.models import Evaluation
+
+    settings.images_dir.mkdir(parents=True, exist_ok=True)
+    made = []
+    for n, generator in enumerate(("ranked-a", "ranked-b", "ranked-a", "ranked-a", "import")):
+        path = settings.images_dir / f"ranked_{n}.png"
+        path.write_bytes(f"ranked {n}".encode())
+        made.append(db.add_asset("image", path, generator=generator).id)
+    db.update_asset(made[0], favorite=True, rating=4)
+    db.update_asset(made[2], rating=2)
+    db.update_asset(made[3], created_at=datetime.now(UTC) - timedelta(days=30))
+    collection = db.create_collection("ranked")
+    db.add_to_collection(collection.id, [made[1], made[2]])
+    with db.session() as s:
+        s.add(Evaluation(asset_id=made[2], check="sharpness", status="warn"))
+        s.commit()
+    ranked = list(reversed(made))
+    monkeypatch.setattr(gallery, "_semantic_ids", lambda q, kind: list(ranked))
+    try:
+        def ids(**query) -> list[int]:
+            r = client.get("/api/assets", params={"q": "x", "semantic": "true", **query})
+            assert r.status_code == 200 and r.json()["ranked_by"] == "meaning", r.text
+            body = r.json()
+            assert body["total"] == len(body["items"])
+            return [a["id"] for a in body["items"]]
+
+        assert ids() == ranked
+        assert ids(exclude_generator="import") == ranked[1:]
+        assert ids(has_findings="true") == [made[2]]
+        assert ids(generator="ranked-a") == [made[3], made[2], made[0]]
+        assert ids(favorite="true") == [made[0]]
+        assert ids(min_rating=2) == [made[2], made[0]]
+        assert ids(since_days=7) == [i for i in ranked if i != made[3]]
+        assert ids(collection_id=collection.id) == [made[2], made[1]]
+    finally:
+        db.delete_collection(collection.id)
+        db.delete_assets(made)
+        db.purge_deleted(made)
+
+
 def test_semantic_search_is_opt_in(client):
     """Without the flag the gallery does the ordinary text search, so the heavy
     embedding stack is never touched by an ordinary browse."""

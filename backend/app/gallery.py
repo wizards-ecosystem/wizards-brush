@@ -8,7 +8,8 @@ client scrolling page after page has no use for.
 contain the search word. It falls back to the ordinary text search when
 embeddings are unavailable: keyword matches are far better than an error. A
 ranked page has no cursor, so a request carrying one continues the keyword
-order it came from. Only asset ids leave this module; vectors never do.
+order it came from. It honours every filter the keyword page does except `q`,
+which is what it ranks by. Only asset ids leave this module; vectors never do.
 """
 from __future__ import annotations
 
@@ -57,6 +58,10 @@ def search(*, limit: int = 120, offset: int = 0, kind: str | None = None,
     if semantic and q and not cursor:
         ranked = _semantic_ids(q, kind)
         if ranked is not None:
+            ranked = db.matching_ids(ranked, db.AssetFilter(
+                kind=kind, generator=generator, exclude_generator=exclude_generator,
+                favorite=favorite, min_rating=min_rating, since_days=since_days,
+                collection_id=collection_id, has_findings=has_findings))
             page = ranked[offset:offset + limit]
             rows = db.get_assets(page)
             by_id = {a.id: a for a in rows}

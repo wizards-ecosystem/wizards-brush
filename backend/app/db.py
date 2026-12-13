@@ -697,6 +697,70 @@ def set_asset_grade(asset_id: int, grade: dict[str, Any], rating: int) -> Asset 
 
 
 @dataclass(frozen=True)
+class AssetFilter:
+    """The gallery's filters, applied to any query over `asset`.
+
+    The trash is a separate view, so every normal query hides it; `deleted`
+    opts in, rather than leaking soft-deleted rows into search, stats, exports
+    and the "more like this" pickers.
+    """
+    kind: str | None = None
+    generator: str | None = None
+    exclude_generator: str | None = None
+    favorite: bool | None = None
+    min_rating: int = 0
+    q: str | None = None
+    since_days: int | None = None
+    deleted: bool = False
+    collection_id: int | None = None
+    has_findings: bool = False
+
+    def apply(self, stmt, live=Asset.deleted_at.is_(None)):  # type: ignore[union-attr]
+        stmt = stmt.where(Asset.deleted_at.is_not(None) if self.deleted  # type: ignore[union-attr]
+                          else live)
+        if self.kind:
+            stmt = stmt.where(Asset.kind == self.kind)
+        if self.generator:
+            stmt = stmt.where(Asset.generator.like(f"{self.generator}%"))  # type: ignore[attr-defined]
+        if self.exclude_generator:
+            stmt = stmt.where(Asset.generator != self.exclude_generator)
+        if self.favorite is not None:
+            stmt = stmt.where(Asset.favorite == self.favorite)
+        if self.min_rating:
+            stmt = stmt.where(Asset.rating >= self.min_rating)
+        if self.q:
+            like = f"%{self.q}%"
+            stmt = stmt.where(
+                (Asset.meta_json.ilike(like)) | (Asset.tags_json.ilike(like))  # type: ignore[attr-defined]
+                | (Asset.caption.ilike(like))  # type: ignore[attr-defined]  # Florence-2 captions are searchable
+            )
+        if self.has_findings:
+            # The latest row of some check is a warning or a failure.
+            latest = select(func.max(Evaluation.id)).group_by(col(Evaluation.asset_id),
+                                                              col(Evaluation.check))
+            stmt = stmt.where(col(Asset.id).in_(
+                select(Evaluation.asset_id).where(col(Evaluation.id).in_(latest),
+                                                  col(Evaluation.status).in_(("warn", "fail")))))
+        if self.collection_id is not None:
+            member_ids = select(CollectionItem.asset_id).where(
+                CollectionItem.collection_id == self.collection_id)
+            stmt = stmt.where(Asset.id.in_(member_ids))  # type: ignore[union-attr]
+        if self.since_days:
+            cutoff = datetime.now(UTC) - timedelta(days=self.since_days)
+            stmt = stmt.where(Asset.created_at >= cutoff)
+        return stmt
+
+
+def matching_ids(ids: list[int], where: AssetFilter) -> list[int]:
+    """`ids` that pass `where`, in the order given, from one query."""
+    if not ids:
+        return []
+    with session() as s:
+        found = set(s.exec(where.apply(select(Asset.id).where(col(Asset.id).in_(ids)))))
+    return [i for i in ids if i in found]
+
+
+@dataclass(frozen=True)
 class AssetPage:
     rows: list[Asset]
     total: int | None
@@ -733,47 +797,12 @@ def page_assets(
     """
     sort = asset_paging.canonical_sort(sort)
     position = asset_paging.decode(cursor, sort) if cursor else None
-
-    def _filtered(stmt, live=Asset.deleted_at.is_(None)):  # type: ignore[union-attr]
-        # The trash is a separate view, so every normal query hides it. Opt in
-        # with deleted=True rather than leaking soft-deleted rows into search,
-        # stats, exports and the "more like this" pickers.
-        stmt = stmt.where(Asset.deleted_at.is_not(None) if deleted  # type: ignore[union-attr]
-                          else live)
-        if kind:
-            stmt = stmt.where(Asset.kind == kind)
-        if generator:
-            stmt = stmt.where(Asset.generator.like(f"{generator}%"))  # type: ignore[attr-defined]
-        if exclude_generator:
-            stmt = stmt.where(Asset.generator != exclude_generator)
-        if favorite is not None:
-            stmt = stmt.where(Asset.favorite == favorite)
-        if min_rating:
-            stmt = stmt.where(Asset.rating >= min_rating)
-        if q:
-            like = f"%{q}%"
-            stmt = stmt.where(
-                (Asset.meta_json.ilike(like)) | (Asset.tags_json.ilike(like))  # type: ignore[attr-defined]
-                | (Asset.caption.ilike(like))  # type: ignore[attr-defined]  # Florence-2 captions are searchable
-            )
-        if has_findings:
-            # The latest row of some check is a warning or a failure.
-            latest = select(func.max(Evaluation.id)).group_by(col(Evaluation.asset_id),
-                                                              col(Evaluation.check))
-            stmt = stmt.where(col(Asset.id).in_(
-                select(Evaluation.asset_id).where(col(Evaluation.id).in_(latest),
-                                                  col(Evaluation.status).in_(("warn", "fail")))))
-        if collection_id is not None:
-            member_ids = select(CollectionItem.asset_id).where(
-                CollectionItem.collection_id == collection_id)
-            stmt = stmt.where(Asset.id.in_(member_ids))  # type: ignore[union-attr]
-        if since_days:
-            cutoff = datetime.now(UTC) - timedelta(days=since_days)
-            stmt = stmt.where(Asset.created_at >= cutoff)
-        return stmt
+    where = AssetFilter(kind=kind, generator=generator, exclude_generator=exclude_generator,
+                        favorite=favorite, min_rating=min_rating, q=q, since_days=since_days,
+                        deleted=deleted, collection_id=collection_id, has_findings=has_findings)
 
     with session() as s:
-        total = (int(s.exec(_filtered(select(func.count()).select_from(Asset))).one())
+        total = (int(s.exec(where.apply(select(func.count()).select_from(Asset))).one())
                  if with_total else None)
         # Every sort ends in a unique column (asset_paging.order_by).
         #
@@ -784,8 +813,8 @@ def page_assets(
         # OFFSET/LIMIT that means an asset can appear on two consecutive pages
         # while another never appears at all. `id DESC` breaks every tie and is
         # the second half of every cursor.
-        stmt = _filtered(select(Asset, asset_paging.SORTS[sort].raw().label("sort_value")),
-                         live=asset_paging.LIVE)
+        stmt = where.apply(select(Asset, asset_paging.SORTS[sort].raw().label("sort_value")),
+                           live=asset_paging.LIVE)
         if position is not None:
             stmt = stmt.where(asset_paging.after(sort, *position))
         # A negative limit has always meant "no limit" to SQLite; keep it so.
