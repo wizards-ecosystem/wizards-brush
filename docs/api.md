@@ -462,6 +462,8 @@ The other asset routes:
 | `GET /api/assets?q=&kind=&generator=&collection_id=&sort=newest&limit=&cursor=` | Search the gallery, as above (`semantic=true` ranks by meaning when embeddings are available) |
 | `GET /api/assets/{id}` | One asset, with its generation metadata (`meta`) |
 | `POST /api/assets/export` | `{"ids": [...]}` returns a ZIP with a library manifest; privacy settings apply |
+| `GET /api/assets/view?ids=907,908&max_px=768` | One image downsized (JPEG, or PNG when transparent), or 2 to 24 as a contact sheet labelled by asset id; `X-Brush-Cells` maps each cell's box to its asset id. The MCP `view_assets` tool returns the same picture |
+| `POST /api/assets/{id}/transform` | `{crop: [x0, y0, x1, y1] fractions, rotate: 0/90/180/270 clockwise, flip: horizontal/vertical, resize: {max_px} or {width, height}}`, applied in that order, writes a new asset whose `meta.post` names the source; returns `{asset, source_asset_id, applied}`. A no-op is a 400 |
 | `DELETE /api/assets/{id}` | Move to trash |
 | `POST /api/assets/bulk-delete` | Move many to trash |
 | `POST /api/assets/restore` | Restore from trash |
@@ -1266,7 +1268,11 @@ The rules:
 - **Inpaint** needs `intent.mask`, the asset id of a mask the size of the
   target, white where it should change (`400 missing_input` names it
   otherwise; make one with `region_mask` or `matte` in `mask` mode, or import
-  one). Other operations list a mask under `unused`.
+  one), or a shape such as `{"box": [0.2, 0.1, 0.8, 0.6]}` in fractions of
+  the target (also `ellipse`, `polygon`, `feather`, `invert`). A shape is drawn
+  at the target's size and stored as a `mask` asset whose id the turn records;
+  `compiled.mask_shape` accounts for it, and a dry run stores nothing. Other
+  operations list a mask under `unused`.
 - **Refusals** from the job API are renamed to the field behind them:
   `inputs.images` to `intent.target`, `inputs.mask` to `intent.mask`, a
   role's references to `intent.references.<role>`, `state.references.<role>`

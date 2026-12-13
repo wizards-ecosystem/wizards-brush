@@ -11,10 +11,15 @@ The app has to be running (`make dev` or `make start`) before a client connects.
 
 1. `capabilities` once. It lists what can run where, the saved characters,
    outfits, styles and scenes by id, the intent vocabulary and the limits.
-2. `turn` with an intent. The server compiles it into jobs, queues them and
+2. `import_asset` with `paths` for any image you start from, such as a
+   reference or a picture to edit. The answer gives each one's asset id.
+3. `turn` with an intent. The server compiles it into jobs, queues them and
    waits up to 55 seconds.
-3. `session` `read_turn` (or `job` `wait`) until `settled` is true, then
-   `fetch_asset`, `annotate_assets` or `evaluate` the outputs.
+4. `session` `read_turn` (or `job` `wait`) until `settled` is true.
+   `view_assets` shows the outputs as one labelled contact sheet to choose
+   from; `annotate_assets` and `evaluate` record and check them.
+5. `export` `files` writes the chosen images into the folder you are working
+   in, such as `assets/hero.png`.
 
 A saved character and outfit, then six more of the same, is two calls after
 discovery:
@@ -125,8 +130,10 @@ then any Host that presents the token is accepted. See
 | `run` | One job a turn cannot express: a kind with exact settings, a preset, or a saved recipe. |
 | `job` | A job by id: get, wait, cancel, retry or replay. |
 | `search_assets` | Find gallery assets by text, rating, favourite, collection or meaning; list the trash. |
-| `fetch_asset` | An image's full-resolution bytes, up to 16 MB. |
-| `import_asset` | Add an image or a mask from a data URL and get its asset id. |
+| `view_assets` | Look at one image downsized, or several as one contact sheet labelled by asset id. |
+| `fetch_asset` | An image's full-resolution bytes, up to 16 MB, for clients that need them inline. |
+| `import_asset` | Add images from file paths (or one from a data URL), or a mask, and get their asset ids. |
+| `transform_asset` | Crop, rotate, flip or resize an image into a new asset with its lineage. |
 | `annotate_assets` | Rate, favourite, tag, file into collections, trash or restore. |
 | `evaluate` | What the checks found on an image; run them again; list and run proposed fixes. |
 | `references` | Saved characters, outfits, styles and scenes: list, get, save, archive, identity summary, score. |
@@ -134,7 +141,7 @@ then any Host that presents the token is accepted. See
 | `presets` | Versioned studio presets: list, get, revisions, save, update, clone, archive. |
 | `recipes` | Saved recipes: list, get, save. Run one with `run`. |
 | `variant_set` | Batches over named axes: preview, create, status, cancel, retry, rerun one item. |
-| `export` | Sprite sheets and atlases from a variant set as artifacts; read or fetch an artifact. |
+| `export` | Save images into a folder on this machine; sprite sheets and atlases from a variant set as artifacts. |
 | `canvas` | Layered canvas documents: list, get, create, save, flatten, add a layer. |
 
 A tool with an `action` argument does what that action names. `body` is the
@@ -159,8 +166,10 @@ answer `next_offset`, which is null on the last page. `search_assets` pages
 with `cursor` and `next_cursor` instead, at most 50 a page.
 
 Results are compact: ids, status, sizes, `file_url` and evaluation summaries.
-`full: true` returns whole records (params, metadata, plans). Image bytes come
-only from `fetch_asset`, or as 512 px previews with `inline_images: true`.
+`full: true` returns whole records (params, metadata, plans). Pictures come
+from `view_assets`, or from `inline_images: true` on `turn`, `run`, `job` and
+`session`, which attaches the same view of the outputs. Files go to disk with
+`export` `files`; `fetch_asset` is the full-resolution fallback.
 
 ### capabilities
 
@@ -203,6 +212,29 @@ names the `model_variant` setting that would use it. Setting
 `state.settings.character_adapters` to `false` leaves adapters out while
 the reference images are still sent; `null` clears it. The stored job carries the adapter as an
 ordinary `loras` entry, so a rerun replays it.
+
+#### A region without painting
+
+`intent.mask` takes a mask asset id or a shape, in fractions 0 to 1 of the
+target from its top-left:
+
+```json
+{"body": {"text": "a red front door", "intent": {"operation": "inpaint",
+ "target": 907, "mask": {"box": [0.35, 0.4, 0.65, 1.0], "feather": 0.02}}}}
+```
+
+`{box: [x0, y0, x1, y1]}`, `{ellipse: [x0, y0, x1, y1]}` (its bounding box) or
+`{polygon: [[x, y], ...]}` (3 to 64 points). `feather` softens the edge as a
+fraction of the shorter side (default 0.01, at most 0.25); `invert: true`
+changes everything outside the shape. The server draws it at the target's size
+and stores it as an ordinary `mask` asset whose source is the target, so the
+turn records that asset id and a rerun replays it. `compiled.mask_shape`
+gives the shape, the mask's `asset_id`, its size and the fraction that is
+white. A dry run draws the shape to check it and stores nothing: `asset_id` is
+null and the compiled job shows the shape in place of the id. A shape that is
+missing a coordinate, out of range or encloses no area is refused naming the
+field, such as `intent.mask.box`. `run` takes the same shape as
+`inputs.mask`, drawn on `inputs.images[0]`, and answers with `mask`.
 
 ### session
 
@@ -264,27 +296,74 @@ settles, `settled` is false. `timeout` waits for that. Saved outputs are kept.
 `semantic: true` ranks by meaning. At most 50 a page; pass `next_cursor` as
 `cursor`. `trashed: true` lists the trash.
 
+### view_assets
+
+```json
+{"asset_ids": [907, 908, 909, 910], "max_px": 768}
+```
+
+One id: that image shrunk so its longest side is at most `max_px` (128 to
+2048, default 768), as JPEG, or PNG when it has transparency. Two to 24 ids:
+one contact sheet in the order given, a grid of square cells with each asset
+id in a label in the cell's top-left corner, at most twice `max_px` on its
+longest side. The text answer is
+`{view, width, height, mime_type, bytes, cells}`, where each cell has its
+`asset_id`, its `box` `[x, y, width, height]` in the picture, the asset's own
+`width` and `height`, and the first 100 characters of its `prompt`. Videos are
+refused; fetch them from `file_url`.
+
 ### fetch_asset
 
 ```json
 {"asset_id": 907}
 ```
 
-For clients that cannot send the API token to `file_url`. Images over 16 MB
-and videos are refused with the `file_url` to use; credentials never go into
-a URL.
+The original bytes inline, for clients that need them. To look at a result,
+`view_assets` is smaller; to put it in a project, `export` `files` writes it
+there. Images over 16 MB and videos are refused with the `file_url` to use;
+credentials never go into a URL.
 
 ### import_asset
 
 ```json
-{"data_url": "data:image/png;base64,iVBOR...", "tags": ["ref"], "collection": "Courier"}
+{"paths": ["~/project/refs/face.png", "C:\\Users\\me\\Pictures\\coat.jpg"], "tags": ["ref"]}
 ```
 
-Only `data:image/...;base64` URLs: an `http` URL is refused, so a call cannot
-make the server fetch a remote file or read a local one. `role: "mask"`
-stores a mask (white = change); with `source_asset_id` its size must match
-that image or it is `invalid_mask` and nothing is stored. A collection given
-by a new name is created.
+`paths` takes 1 to 50 image files on the machine Brush runs on. `~` is
+expanded, and under WSL a Windows path (`C:\...` or `C:/...`) is read from
+`/mnt/c/...`. Each file takes the upload's checks: a regular file, at most
+40 MB, that decodes as an image. The answer lists `assets` in the order sent,
+each with its `path`, and `failed` with the index, path, code and reason of any
+file that was not imported; the others are kept. Only when every file fails is
+the call refused, with the list in `state.failed`. A file's contents are never
+echoed.
+
+```json
+{"data_url": "data:image/png;base64,iVBOR...", "collection": "Courier"}
+```
+
+`data_url` is the other form, exactly one of the two. Only
+`data:image/...;base64` URLs: an `http` URL is refused, so a call cannot make
+the server fetch a remote file. `role: "mask"` stores a mask (white = change)
+from one file or data URL; with `source_asset_id` its size must match that
+image or it is `invalid_mask` and nothing is stored. A collection given by a
+new name is created.
+
+### transform_asset
+
+```json
+{"asset_id": 907, "crop": [0.1, 0.0, 0.9, 0.8], "rotate": 90, "resize": {"max_px": 1024}}
+```
+
+Writes a new gallery image and leaves the source as it was. `crop` is
+`[x0, y0, x1, y1]` in fractions of the source; then `rotate` (0, 90, 180 or
+270, clockwise) and `flip` (`horizontal` or `vertical`); then `resize`, either
+`{max_px}` for the longest side or `{width, height}` (one of them keeps the
+aspect ratio). The new asset's generator is `transform` (`mask` when the
+source is a mask), and its `meta.post` records the source asset id and each
+step. A request that would change nothing is refused. The answer is
+`{asset, source_asset_id, applied}`. Over HTTP it is
+`POST /api/assets/{id}/transform` with the same fields.
 
 ### annotate_assets
 
@@ -390,6 +469,29 @@ with `item`. See [Variant Sets](api.md#variant-sets).
 ### export
 
 ```json
+{"action": "files", "asset_ids": [907, 908], "dir": "~/site/assets", "format": "webp",
+ "max_px": 1600, "names": ["hero", "hero-alt"]}
+```
+
+`files` writes 1 to 100 assets into a folder on this machine, made if missing,
+and answers with each file's absolute `path`, `bytes`, `width` and `height`.
+`dir` takes `~` and, under WSL, Windows paths, but not the app's own output
+folder. `format` is `original` (the default: the stored file as it is),
+`png`, `jpg` or `webp`; `max_px` shrinks the longest side and never enlarges.
+A JPEG has no transparency, so a cut-out is laid on white. Default names are
+the asset id and a few words of its prompt (`asset-907-red-lighthouse.png`);
+`names` gives one bare file name per asset, with or without its extension.
+Each file is written to a temporary file in the same folder and renamed, so it
+is whole or absent. An existing file is never replaced unless
+`overwrite: true`: the refusal names it, and nothing is written. Every name is
+checked before the first file is written.
+
+The `embed_metadata` setting that governs the gallery ZIP export applies: with
+it off, a re-encoded file carries no prompt or settings, and an original that
+carries them is re-encoded without them. `embed_provenance` governs the
+machine-generated XMP mark the same way.
+
+```json
 {"action": "sprites", "variant_set": 5, "profile": {"mode": "grid", "columns": 4}}
 ```
 
@@ -412,8 +514,9 @@ and `add_layer {base_revision, asset_id | job_id, from_layer}`.
 Results carry resource links (`brush://assets/{id}`) and `file_url`. The
 bytes stay on this machine until the client fetches them.
 `brush://assets/{id}` is a JSON resource (the asset record and `file_url`),
-not the image. `inline_images: true` attaches one PNG preview per image,
-at most 512 px on the long side.
+not the image. `inline_images: true` attaches the `view_assets` view of the
+answer's images at 768 px: the image itself when there is one, one contact
+sheet when there are several (up to 24), followed by its cell map as text.
 
 ### Errors
 

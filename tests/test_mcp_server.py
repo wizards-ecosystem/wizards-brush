@@ -26,10 +26,11 @@ from backend.app.routers.common import persist_image
 
 _TOOLS = {
     "capabilities", "turn", "session", "run", "job",
-    "search_assets", "fetch_asset", "import_asset", "annotate_assets", "evaluate",
+    "search_assets", "view_assets", "fetch_asset", "import_asset", "transform_asset",
+    "annotate_assets", "evaluate",
     "references", "training", "presets", "recipes", "variant_set", "export", "canvas",
 }
-_PAYLOAD_CEILING = 13_000
+_PAYLOAD_CEILING = 14_556
 
 
 def _call(name: str, args: dict[str, Any]):
@@ -120,6 +121,8 @@ _BAD: dict[str, tuple[dict[str, Any], str]] = {
     "run": ({"request": {"kind": "image_local", "params": {"promt": "x"}}}, "unknown_setting"),
     "job": ({"job_id": "not a number"}, "invalid_request"),
     "search_assets": ({"kind": "audio"}, "invalid_request"),
+    "view_assets": ({"asset_ids": [10**9]}, "not_found"),
+    "transform_asset": ({"asset_id": 10**9, "rotate": 90}, "not_found"),
     "fetch_asset": ({"asset_id": 10**9}, "not_found"),
     "import_asset": ({"data_url": "https://example.test/a.png"}, "invalid_request"),
     "annotate_assets": ({"asset_ids": [1], "rating": 9}, "out_of_range"),

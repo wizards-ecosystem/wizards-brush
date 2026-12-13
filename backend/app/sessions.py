@@ -38,7 +38,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 
-from . import db, log
+from . import db, log, mask_shapes
+from .mask_shapes import MaskShape, Resolved
 from .models import Asset, AssetRead, Job, JobRead, JobStatus, Turn, WorkSession
 from .problems import RequestError, as_request_error
 
@@ -80,9 +81,11 @@ class Intent(BaseModel):
 
     operation: Operation
     target: int | None = Field(default=None, ge=1, description="The asset the turn acts on.")
-    mask: int | None = Field(default=None, ge=1,
-                             description="inpaint: a mask asset the size of the target, white "
-                                         "where it should change.")
+    mask: Annotated[int, Field(ge=1)] | MaskShape | None = Field(
+        default=None,
+        description="inpaint: a mask asset the size of the target, white where it should "
+                    "change, or a shape in fractions of the target ({box | ellipse | polygon, "
+                    "feather, invert}) that is stored as one.")
     count: int = Field(default=1, ge=1, le=8)
     keep: list[KeepRole] = Field(default_factory=list,
                                  description="Roles carried unchanged from the parent turn.")
@@ -715,6 +718,26 @@ def _compiled_view(compiled: Any, planned: list[dict[str, Any]]) -> dict[str, An
     return view
 
 
+def _shaped_mask(intent: Intent, *, persist: bool) -> Resolved:
+    """intent.mask as an asset id, a shape drawn at the target's size first. A
+    dry run draws the shape to check it and stores nothing."""
+    shaped = mask_shapes.resolve(intent.mask, intent.target, field="intent.mask",
+                                 target_field="intent.target", persist=persist)
+    if shaped.account is None and shaped.asset_id is not None \
+            and db.get_asset(shaped.asset_id) is None:
+        raise RequestError(404, f"intent.mask: asset {shaped.asset_id} does not exist or is in "
+                                "the trash", code="not_found", field="intent.mask")
+    return shaped
+
+
+def _show_shape(view: dict[str, Any], shape: dict[str, Any]) -> None:
+    """A dry run stores no mask, so its jobs show the shape that would become one."""
+    for job in view.get("jobs") or []:
+        inputs = job.get("inputs") or {}
+        if "mask" in inputs:
+            job["inputs"] = {**inputs, "mask": shape}
+
+
 async def create_turn(session_id: int, *, parent_id: int | None, text: str, intent: Intent,
                       state: StateChange | None, jobs: Sequence[TurnJob],
                       request_id: str | None, client: str = "", compile: bool = False,
@@ -749,25 +772,41 @@ async def create_turn(session_id: int, *, parent_id: int | None, text: str, inte
                                field="session_id",
                                suggestions=["Unarchive it with PATCH {\"archived\": false}."])
         parent = _turn_in(s, session_id, parent_id, "parent_id") if parent_id else None
-    for name, asset_id in (("target", intent.target), ("mask", intent.mask)):
-        if asset_id is not None and db.get_asset(asset_id) is None:
-            raise RequestError(404, f"intent.{name}: asset {asset_id} does not exist or is in "
-                                    "the trash", code="not_found", field=f"intent.{name}")
+    if intent.target is not None and db.get_asset(intent.target) is None:
+        raise RequestError(404, f"intent.target: asset {intent.target} does not exist or is in "
+                                "the trash", code="not_found", field="intent.target")
+    shaped = _shaped_mask(intent, persist=not dry_run)
+    if shaped.account is not None:
+        intent = intent.model_copy(update={"mask": shaped.asset_id or intent.target})
     change = state or StateChange()
     carried = derive_state(_parent_state(parent), intent, change)
     compiled_view: dict[str, Any] | None = None
     if compile:
-        compiled, jobs = await _compile(intent, change, carried, parent, text)
         try:
-            planned, handlers = await prepare_jobs(jobs)
-        except RequestError as error:
-            raise _blamed(error, compiled) from None
+            compiled, jobs = await _compile(intent, change, carried, parent, text)
+            try:
+                planned, handlers = await prepare_jobs(jobs)
+            except RequestError as error:
+                raise _blamed(error, compiled) from None
+        except BaseException:
+            if shaped.account is not None and shaped.asset_id is not None:
+                mask_shapes.discard(shaped.asset_id)
+            raise
         compiled_view = _compiled_view(compiled, planned)
+        if shaped.account is not None:
+            compiled_view["mask_shape"] = shaped.account
+            if dry_run:
+                _show_shape(compiled_view, shaped.account["shape"])
         if dry_run:
             return {"dry_run": True, "state": carried.model_dump(mode="json"),
                     "compiled": compiled_view}
     else:
-        planned, handlers = await prepare_jobs(jobs)
+        try:
+            planned, handlers = await prepare_jobs(jobs)
+        except BaseException:
+            if shaped.account is not None and shaped.asset_id is not None:
+                mask_shapes.discard(shaped.asset_id)
+            raise
     group_id = f"{GROUP_PREFIX}{uuid.uuid4().hex}"
     now = _now()
     with db.session() as s:

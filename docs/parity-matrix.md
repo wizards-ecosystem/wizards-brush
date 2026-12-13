@@ -11,7 +11,7 @@ named in the last column pin the MCP side.
 | Text to image | Supported (generator form, submitted as `POST /api/jobs`) | Supported (`POST /api/jobs` kind or preset form) | Supported (`turn` with a generate intent; `run` with a kind or preset request) | `test_mcp_server.py`, `test_mcp_studio.py` |
 | Reference / image editing | Supported (Image Edit, Studio reference roles) | Supported (`image_edit`, preset `references`, `inputs.reference_sets`) | Supported (`turn` with references by role; `run` with `inputs.images`, `inputs.references` or `inputs.reference_sets`) | `test_mcp_studio.py`, `test_reference_sets.py` |
 | Inpaint / outpaint | Supported | Supported | Supported (`turn` with `mask`; `run` with kinds `inpaint`, `inpaint_remote`, `outpaint` and `inputs.mask`) | `test_job_api.py` |
-| Mask import / creation | Supported (mask painter and mask upload, imported as `mask` assets; set mask upload) | Supported (`POST /api/assets/import` role `mask`, `POST /api/variant-sets/masks`) | Supported (`import_asset` with `role: "mask"`; `region_mask` and `matte` kinds through `run`) | `test_mcp_studio.py` |
+| Mask import / creation | Supported (mask painter and mask upload, imported as `mask` assets; set mask upload) | Supported (`POST /api/assets/import` role `mask`, `POST /api/variant-sets/masks`) | Supported (`import_asset` with `role: "mask"` from a path or data URL; `region_mask` and `matte` kinds through `run`) | `test_mcp_studio.py` |
 | Refine | Supported (asset viewer) | Supported (kind `refine`) | Supported (`run` with kind `refine`) | `test_job_api.py` |
 | Ordered finishing, upscale, background removal | Supported (finishing editor, Tools) | Supported (`finish_steps`, preset `finish`, tool kinds) | Supported (`finish_steps` in `params`, preset `finish`, tool kinds through `run`) | `test_resolver.py` |
 | Video generation and video tools | Supported | Supported | Supported (`run` with the video kinds; `inputs.last_frame` for FLF2V) | `test_api.py` |
@@ -32,8 +32,8 @@ named in the last column pin the MCP side.
 
 | Client | Supplies images | Retrieves results |
 | --- | --- | --- |
-| A local coding client with a shell (Claude Code, Cursor) | Asset ids from `POST /api/assets/import`, or `data:` URLs to `import_asset` | `GET /api/assets/{id}/file` with the `X-API-Token` header |
-| A no-shell, browser-style MCP client | `data:` URLs to `import_asset` | `fetch_asset` (images up to 16 MB), or `inline_images` for a 512 px preview |
+| A local coding client with a shell (Claude Code, Cursor) | File paths to `import_asset`, or asset ids from `POST /api/assets/import` | `export` `files` into its project folder, `view_assets` to look, or `GET /api/assets/{id}/file` with the `X-API-Token` header |
+| A no-shell, browser-style MCP client | `data:` URLs to `import_asset` | `view_assets` or `inline_images` to look, `fetch_asset` for full resolution (images up to 16 MB) |
 
 Network reachability and the API token are installation requirements: an
 unreachable server or a 401 is not a failed generation. Body size, host and
