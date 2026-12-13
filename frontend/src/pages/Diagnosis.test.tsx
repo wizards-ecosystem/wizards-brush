@@ -95,6 +95,26 @@ describe("Diagnosis", () => {
     expect(screen.getByText(/Public models still work/)).toBeInTheDocument();
   });
 
+  it("says when LOCAL_OFFLOAD forces CPU offload, and only then", async () => {
+    const { unmount } = render(
+      <MemoryRouter>
+        <Diagnosis />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("Only when a model does not fit")).toBeInTheDocument();
+    expect(screen.queryByText(/forced on by LOCAL_OFFLOAD/)).not.toBeInTheDocument();
+    unmount();
+
+    mocks.backends.mockResolvedValue({ ...report, hardware: { ...report.hardware, offload: "on" as const } });
+    render(
+      <MemoryRouter>
+        <Diagnosis />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/forced on by LOCAL_OFFLOAD/)).toBeInTheDocument();
+    expect(screen.getByText("Always")).toBeInTheDocument();
+  });
+
   it("shows what a remote worker holds in VRAM, and how to replace a stale one", async () => {
     mocks.backends.mockResolvedValue({
       ...report,

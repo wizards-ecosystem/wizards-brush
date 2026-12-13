@@ -4,15 +4,10 @@ import { api } from "../api/client";
 import type { BackendInfo, BackendModel, BackendReport } from "../api/types";
 import { Icon } from "../components/icons";
 import { Button, EmptyState, PageHeader, Spinner, StatusIndicator } from "../components/ui";
+import { FORCED_OFFLOAD_NOTE, OFFLOAD_LABEL } from "../lib/offload";
 import { paths } from "../routes/paths";
 
 type ModelState = NonNullable<BackendModel["status"]>;
-
-const OFFLOAD_LABEL: Record<"auto" | "on" | "off", string> = {
-  auto: "Only when a model does not fit",
-  on: "Always",
-  off: "Never",
-};
 
 const MODEL_STATE: Record<ModelState, { label: string; className: string; explanation: string }> = {
   ready: {
@@ -301,6 +296,9 @@ export function Diagnosis() {
               <Metric label="Longest side" value={`${report.hardware.max_side} px`} />
               <Metric label="Maximum batch" value={String(report.hardware.max_batch)} />
             </dl>
+            {report.hardware.offload === "on" && (
+              <p className="mt-3 text-xs text-warn">{FORCED_OFFLOAD_NOTE}</p>
+            )}
             <details className="mt-3 text-xs text-muted">
               <summary className="cursor-pointer py-2 text-ink/75">Resolution budgets by quality</summary>
               <div className="flex flex-wrap gap-2 pb-2">
