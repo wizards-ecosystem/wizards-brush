@@ -403,8 +403,10 @@ def compile(intent: Intent, state: State, context: Context, *, text: str = "",
                    "where it should change", "intent.mask", "missing_input",
                    ["Pass a shape in fractions of the target, such as intent.mask = "
                     "{box: [0.2, 0.1, 0.8, 0.6]}, or an ellipse or polygon.",
-                    "Or pass a mask asset id from the region_mask tool, the matte tool's "
-                    "mask mode, or import_asset with role mask."])
+                    "Or pass a mask asset id: run {kind: \"region_mask\", inputs: {images: "
+                    "[target]}, params: {region: \"face\"}} makes one for a named region.",
+                    "With no region in mind, use operation edit: the prompt changes the "
+                    "whole image."])
     if op in TOOLS and intent.count > 1:
         raise _bad(f"{op} makes one image from its target; intent.count must be 1",
                    "intent.count", "invalid_request")

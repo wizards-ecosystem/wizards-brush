@@ -361,6 +361,70 @@ def test_a_bad_shape_is_refused_by_name_and_stores_nothing(client, no_queue, loc
     assert _mask_ids() == masks
 
 
+def test_a_turn_says_when_its_text_became_the_prompt(client, no_queue, local_ready):
+    target = _image(size=(32, 32))
+    box = {"box": [0.25, 0.25, 0.75, 0.75]}
+    plain = _ok("turn", {"body": {"dry_run": True, "text": "make the door red", "intent": {
+        "operation": "inpaint", "target": target, "mask": box}}})["compiled"]
+    assert plain["prompt"] == {"text": "make the door red", "source": "text"}
+    assert "prompt_from_text" in [d["code"] for d in plain["decisions"]]
+    given = _ok("turn", {"body": {"dry_run": True, "text": "make the door red", "intent": {
+        "operation": "inpaint", "target": target, "mask": box,
+        "prompt": "a red door"}}})["compiled"]
+    assert given["prompt"] == {"text": "a red door", "source": "intent.prompt"}
+    assert "prompt_from_text" not in [d["code"] for d in given["decisions"]]
+
+
+def test_a_turn_finds_its_session_from_its_parent(client, no_queue, local_ready):
+    target = _image(size=(32, 32))
+    intent = {"operation": "inpaint", "target": target, "mask": {"box": [0, 0, 0.5, 0.5]}}
+    first = _ok("turn", {"wait": False, "body": {"text": "a red door", "intent": intent}})
+    sid = first["session_id"]
+    follow = _ok("turn", {"body": {"dry_run": True, "parent_id": first["id"],
+                                   "text": "a blue door", "intent": intent}})
+    assert follow["session_id"] == sid
+    other = _ok("session", {"action": "start", "body": {"title": "elsewhere"}})["id"]
+    clash = _problem(_call("turn", {"session_id": other, "body": {
+        "parent_id": first["id"], "text": "x", "intent": intent}}))
+    assert (clash["code"], clash["field"]) == ("invalid_request", "session_id")
+    missing = _problem(_call("turn", {"body": {"parent_id": 10**9, "text": "x",
+                                               "intent": intent}}))
+    assert (missing["code"], missing["field"]) == ("not_found", "parent_id")
+
+
+def test_a_compact_turn_says_a_shared_warning_once_and_full_keeps_everything(client):
+    from backend.app.agent import core
+    from backend.app.models import AssetRead, JobRead
+
+    same = "the model ignored the negative prompt"
+    ids = [_image(meta={"warnings": [same]}), _image(meta={"warnings": [same, "soft focus"]})]
+    job = JobRead.of(db.create_job("image_local", {"prompt": "x"})).model_dump()
+    view = {"id": 1, "status": "succeeded", "compiled": {"jobs": [{"kind": "x"}],
+                                                         "backend": "local"},
+            "jobs": [job],
+            "outputs": [AssetRead.of(db.get_asset(i)).model_dump() for i in ids]}
+    compact = core.turn_view(view)
+    assert compact["warnings"] == [same] and "jobs" not in compact["compiled"]
+    assert "warnings" not in compact["outputs"][0]
+    assert compact["outputs"][1]["warnings"] == ["soft focus"]
+    full = core.turn_view(view, full=True)
+    assert "warnings" not in full and full["compiled"]["jobs"] == [{"kind": "x"}]
+    assert full["outputs"][0]["warnings"] == [same]
+
+
+def test_a_missing_mask_points_at_mcp_calls_not_routes(client, no_queue, local_ready):
+    target = _image(size=(32, 32))
+    turn = _problem(_call("turn", {"body": {"text": "x", "intent": {
+        "operation": "inpaint", "target": target}}}))
+    ran = _problem(_call("run", {"request": {"kind": "inpaint", "params": {"prompt": "x"},
+                                             "inputs": {"images": [target]}}}))
+    for body in (turn, ran):
+        hints = " ".join(body["suggestions"])
+        assert body["field"].endswith("mask") and "region_mask" in hints and "edit" in hints
+        assert "/api/" not in hints and " tool" not in hints
+    assert "{box: [" in turn["suggestions"][0]
+
+
 def test_a_refused_turn_discards_the_mask_it_drew(client, no_queue, local_ready):
     target = _image(size=(32, 32))
     masks = _mask_ids()
@@ -369,6 +433,36 @@ def test_a_refused_turn_discards_the_mask_it_drew(client, no_queue, local_ready)
                                    "mask": {"box": [0, 0, 0.5, 0.5]}}}}))
     assert body["field"] == "state.settings.steps"
     assert _mask_ids() == masks
+
+
+def test_a_dry_run_and_an_unsettled_job_carry_an_estimate_only_when_history_allows(
+        client, no_queue, local_ready, monkeypatch):
+    from backend.app import eta
+
+    request = {"kind": "image_local", "params": {"prompt": "a fox"}, "dry_run": True}
+    monkeypatch.setattr(eta, "rate_for", lambda kind, samples=20: (None, 0))
+    assert "estimate" not in _ok("run", {"request": request})
+    monkeypatch.setattr(eta, "rate_for", lambda kind, samples=20: (500.0, 10))
+    dry = _ok("run", {"request": request})
+    assert dry["estimate"]["seconds"] > 0 and dry["estimate"]["confidence"] == "estimated"
+    queued = _ok("run", {"request": {**request, "dry_run": False}, "wait": False})
+    assert queued["settled"] is False and queued["estimate"]["seconds"] > 0
+
+
+def test_a_dry_turn_lists_identical_jobs_once_and_sums_their_estimate(client, monkeypatch):
+    from backend.app import eta
+    from backend.app.agent import core
+
+    job = {"kind": "image_edit", "inputs": {}, "params": {"prompt": "a rooftop"}}
+    sent = {"dry_run": True, "compiled": {"jobs": [job] * 8, "job_count": 8}}
+    monkeypatch.setattr(eta, "rate_for", lambda kind, samples=20: (None, 0))
+    assert "estimate" not in core.dry_turn_view(sent)
+    monkeypatch.setattr(eta, "rate_for", lambda kind, samples=20: (500.0, 10))
+    one = core.estimate("image_edit", job["params"])["estimate"]["seconds"]
+    compact = core.dry_turn_view(sent)
+    assert compact["compiled"]["jobs"] == [job] and compact["compiled"]["job_count"] == 8
+    assert compact["estimate"]["seconds"] == 8 * one
+    assert core.dry_turn_view(sent, full=True)["compiled"]["jobs"] == [job] * 8
 
 
 def test_run_takes_a_shape_as_inputs_mask(client, no_queue, local_ready):

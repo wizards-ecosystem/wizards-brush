@@ -110,7 +110,7 @@ def test_a_character_and_outfit_then_six_more_in_two_calls(client, no_queue):
     assert outfit["id"] in [o["id"] for o in found["outfits"]]
 
     prompt = "A woman reading in a sunlit cafe, film photograph"
-    first = _ok("turn", {"wait": False, "body": {"text": prompt, "intent": {
+    first = _ok("turn", {"wait": False, "full": True, "body": {"text": prompt, "intent": {
         "operation": "generate", "references": {
             "identity": {"reference_set": character["id"]},
             "outfit": {"reference_set": outfit["id"]}}}}})
@@ -123,7 +123,8 @@ def test_a_character_and_outfit_then_six_more_in_two_calls(client, no_queue):
     assert session["title"] == prompt and session["client"] == "mcp"
 
     photo = _image((5, 5, 5), job_id=first["jobs"][0]["id"])
-    second = _ok("turn", {"session_id": first["session_id"], "wait": False, "body": {
+    second = _ok("turn", {"session_id": first["session_id"], "wait": False, "full": True,
+                          "body": {
         "parent_id": first["id"], "text": "Six more, same character and outfit",
         "intent": {"operation": "variations", "target": photo, "count": 6,
                    "keep": ["identity", "outfit"]}}})
@@ -135,10 +136,11 @@ def test_a_character_and_outfit_then_six_more_in_two_calls(client, no_queue):
     assert stored.params["batch"] == 6 and stored.client == "mcp"
     read = _ok("session", {"action": "read_turn", "session_id": first["session_id"],
                            "turn_id": second["id"]})
-    assert read["compiled"] == second["compiled"]
-    assert _problem(_call("turn", {"body": {"parent_id": first["id"], "text": "x",
-                                            "intent": {"operation": "generate"}}})
-                    )["code"] == "missing_input"
+    assert read["compiled"] == {k: v for k, v in second["compiled"].items() if k != "jobs"}
+    assert read["jobs"][0]["id"] == six["id"]
+    implied = _ok("turn", {"wait": False, "body": {"parent_id": first["id"], "text": "x",
+                                                   "intent": {"operation": "generate"}}})
+    assert implied["session_id"] == first["session_id"]
 
 
 def test_a_turn_dry_run_stores_and_queues_nothing(client, no_queue):
@@ -183,6 +185,11 @@ def test_import_then_annotate_and_trash(client):
     keepers = next(c for c, _n in db.list_collections() if c.name == "Keepers")
     found = _ok("search_assets", {"collection": keepers.id})["items"]
     assert [a["id"] for a in found] == [asset_id]
+    assert _ok("search_assets", {"collection": "Keepers"})["items"] == found
+    listed = _ok("capabilities", {})["collections"]
+    assert {"id": keepers.id, "name": "Keepers", "assets": 1} in listed
+    unknown = _problem(_call("search_assets", {"collection": "Nope"}))
+    assert unknown["code"] == "not_found" and "Keepers" in unknown["valid_options"]
     trashed = _ok("annotate_assets", {"asset_ids": [asset_id], "trash": True})
     assert trashed["assets"][0]["trashed"] is True
     edit = _problem(_call("annotate_assets", {"asset_ids": [asset_id], "rating": 1}))
@@ -190,6 +197,27 @@ def test_import_then_annotate_and_trash(client):
     assert asset_id in [a["id"] for a in _ok("search_assets", {"trashed": True})["items"]]
     restored = _ok("annotate_assets", {"asset_ids": [asset_id], "trash": False, "rating": 5})
     assert restored["assets"][0]["rating"] == 5 and "trashed" not in restored["assets"][0]
+
+
+def test_search_filters_by_findings_and_a_check_that_could_not_run_is_not_a_flag(client):
+    from backend.app import evaluations
+    from backend.app.validators import Result
+
+    collection = db.create_collection(f"findings {uuid.uuid4().hex[:6]}")
+    flagged, clean = _image((1, 2, 3)), _image((4, 5, 6))
+    db.add_to_collection(collection.id, [flagged, clean])
+    evaluations.record(flagged, None, [Result("exposure", "warn", "clipped")], source="request")
+    evaluations.record(clean, None, [Result("exposure", "pass", "ok"),
+                                     Result("faces", "warn", "no detector", available=False)],
+                       source="request")
+    found = _ok("search_assets", {"collection": collection.id, "has_findings": True})["items"]
+    assert [a["id"] for a in found] == [flagged]
+    every = {a["id"]: a for a in _ok("search_assets", {"collection": collection.id})["items"]}
+    assert every[clean]["evaluation"]["worst"] == "pass"
+    assert every[clean]["evaluation"]["counts"] == {"pass": 1, "unavailable": 1}
+    assert every[flagged]["evaluation"]["worst"] == "warn"
+    read = _ok("evaluate", {"asset_id": clean})
+    assert read["summary"]["worst"] == "pass"
 
 
 def test_a_mask_is_stored_only_when_it_fits_its_source(client):
@@ -218,9 +246,11 @@ def test_fetch_asset_returns_full_resolution_bytes_within_a_cap(client, monkeypa
         assert opened.size == (40, 30)
     assert result.structured_content["bytes"] == len(data)
     assert result.structured_content["asset"]["mime_type"] == "image/png"
+    assert "evaluation" not in result.structured_content["asset"]
+    assert json.loads(result.content[0].text) == result.structured_content
     monkeypatch.setattr(core, "FETCH_MAX_BYTES", 8)
     capped = _problem(_call("fetch_asset", {"asset_id": source}))
-    assert capped["code"] == "too_large" and "/api/assets/" in capped["suggestions"][0]
+    assert capped["code"] == "too_large" and "export" in capped["suggestions"][0]
 
 
 # ---- evaluations ---------------------------------------------------------------------------
@@ -269,11 +299,12 @@ class _Faces:
     def __init__(self) -> None:
         self.by_colour: dict[tuple[int, int, int], identity_eval.FaceScan] = {}
 
-    def image(self, vector: list[float]) -> int:
+    def image(self, vector: list[float] | None) -> int:
         colour = (len(self.by_colour) + 101, 7, 9)
         self.by_colour[colour] = identity_eval.FaceScan(
             "", "ok", face_count=1, face_px=120.0, confidence=0.93,
-            box=(4.0, 4.0, 120.0, 120.0), embedding=identity_eval.unit(vector))
+            box=(4.0, 4.0, 120.0, 120.0), embedding=identity_eval.unit(vector)
+        ) if vector is not None else identity_eval.FaceScan("", "no_face")
         return _image(colour)
 
     def __call__(self, image: Image.Image) -> identity_eval.FaceScan:
@@ -314,6 +345,33 @@ def test_a_character_is_saved_summarised_and_scored(client, monkeypatch):
         "roles": [{"role": "outfit", "entries": [{"asset_id": _image()}]}]}, kind="outfit")
     refused = _call("references", {"action": "identity", "reference_set": outfit["id"]})
     assert _problem(refused)["code"] == "not_a_character"
+
+
+def test_a_character_saves_from_the_short_form_and_reports_unusable_faces(client, monkeypatch):
+    faces = _Faces()
+    monkeypatch.setattr(profiles, "_scan", faces)
+    good = faces.image(_vector(0, 1, 0.1))
+    blank = faces.image(None)
+    fresh = _image((7, 8, 9))
+    profiles.scans([good, blank])
+    saved = _ok("references", {"action": "save", "body": {
+        "name": f"Mara {uuid.uuid4().hex[:6]}", "kind": "character",
+        "description": "short silver hair", "images": [good, blank, fresh]}})
+    assert saved["definition"]["roles"][0]["role"] == "identity"
+    assert saved["definition"]["description"] == "short silver hair"
+    status = {r["asset_id"]: r["status"] for r in saved["identity_check"]}
+    assert status == {good: "ok", blank: "no_face", fresh: "not_scanned"}
+    assert str(blank) in saved["note"]
+    outfit = _ok("references", {"action": "save", "body": {
+        "name": f"Coat {uuid.uuid4().hex[:6]}", "kind": "outfit", "images": [fresh]}})
+    assert outfit["definition"]["roles"][0]["role"] == "outfit" and "identity_check" not in outfit
+
+    for wrong in ({"name": "Mara", "kind": "character", "roles": {"identity": [good]}},
+                  {"name": "Mara", "kind": "character",
+                   "definition": {"roles": [{"role": "face", "entries": [{"asset_id": good}]}]}}):
+        problem = _problem(_call("references", {"action": "save", "body": wrong}))
+        assert '"images": [12, 13]' in problem["suggestions"][0]
+        assert "'identity' role" in problem["suggestions"][1]
 
 
 def test_reference_sets_match_http_and_conflicts_lose_nothing(client):

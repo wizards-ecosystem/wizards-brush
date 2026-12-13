@@ -32,7 +32,7 @@ discovery:
 ```
 
 ```json
-{"tool": "turn", "arguments": {"session_id": 3, "body": {
+{"tool": "turn", "arguments": {"body": {
   "parent_id": 41, "text": "Six more, same character and outfit",
   "intent": {"operation": "variations", "target": 907, "count": 6,
              "keep": ["identity", "outfit"]}}}}
@@ -40,8 +40,15 @@ discovery:
 
 The first call starts a session titled from the text. The second continues
 from turn 41, so its references and settings carry over; `target` is one of
-that turn's outputs. Each answer holds the jobs, the outputs so far and
+that turn's outputs. `parent_id` names the session, so `session_id` may be
+left out; a `session_id` that disagrees with it is refused. Each answer holds the jobs, the outputs so far and
 `compiled`, the compiler's account of its choices.
+
+The model is sent `intent.prompt` when there is one. Without it, the whole
+`text` is the prompt, and `compiled.decisions` says so (`prompt_from_text`);
+`variations` instead reuse the prompt that made the target, since their text
+asks for more rather than describing the image. `compiled.prompt.source`
+names what was used.
 
 ## Transports
 
@@ -129,7 +136,7 @@ then any Host that presents the token is accepted. See
 | `session` | Start, list, read or rename conversations; read a turn; select a turn's best outputs. |
 | `run` | One job a turn cannot express: a kind with exact settings, a preset, or a saved recipe. |
 | `job` | A job by id: get, wait, cancel, retry or replay. |
-| `search_assets` | Find gallery assets by text, rating, favourite, collection or meaning; list the trash. |
+| `search_assets` | Find gallery assets by text, rating, favourite, collection, findings or meaning; list the trash. |
 | `view_assets` | Look at one image downsized, or several as one contact sheet labelled by asset id. |
 | `fetch_asset` | An image's full-resolution bytes, up to 16 MB, for clients that need them inline. |
 | `import_asset` | Add images from file paths (or one from a data URL), or a mask, and get their asset ids. |
@@ -149,6 +156,10 @@ JSON body of the matching HTTP route, checked by the same model, so the
 [HTTP guide](api.md) documents every field. None of the tools starts or rents
 hardware, changes the routing policy (whether Auto may use a remote worker is
 the person's choice in Settings), or changes a secret or the network exposure.
+That policy governs preset requests to `run`. A turn runs on this machine
+when it can and otherwise on a connected Remote GPU, whatever the policy;
+`capabilities` `remote_gpu.routing` says both, and `state.settings.backend`
+pins a turn to one.
 
 Each tool carries MCP annotations for its most consequential action.
 `capabilities`, `search_assets` and `fetch_asset` are read-only. `job`
@@ -166,7 +177,15 @@ answer `next_offset`, which is null on the last page. `search_assets` pages
 with `cursor` and `next_cursor` instead, at most 50 a page.
 
 Results are compact: ids, status, sizes, `file_url` and evaluation summaries.
-`full: true` returns whole records (params, metadata, plans). Pictures come
+A `run` dry run and a job answer that has not settled carry
+`estimate: {seconds, confidence}` when past runs of the kind allow one: the
+run time, or the time left once running, never the wait in the queue. It is
+absent when there is too little history.
+`full: true` returns whole records (params, metadata, plans). A compact turn
+leaves out `compiled.jobs` once its jobs exist and says a warning every output
+carries once, as `warnings`; a dry-run turn lists identical compiled jobs
+once (`compiled.job_count` says how many) and sums their `estimate`.
+`full: true` keeps all of it as it was. Pictures come
 from `view_assets`, or from `inline_images: true` on `turn`, `run`, `job` and
 `session`, which attaches the same view of the outputs. Files go to disk with
 `export` `files`; `fetch_asset` is the full-resolution fallback.
@@ -303,7 +322,12 @@ settles, `settled` is false. `timeout` waits for that. Saved outputs are kept.
 ```
 
 `semantic: true` ranks by meaning. At most 50 a page; pass `next_cursor` as
-`cursor`. `trashed: true` lists the trash.
+`cursor`. `trashed: true` lists the trash. `collection` takes an id or a
+name; `capabilities` lists every collection with its id and asset count.
+`has_findings: true` keeps assets
+whose latest result of some check is a warning or a failure. In each
+`evaluation`, `worst` counts only checks that ran: one that could not run is
+in `counts` as `unavailable`, never the worst result.
 
 ### view_assets
 
@@ -400,11 +424,19 @@ each finding gets at most two attempts.
 
 ```json
 {"action": "save", "body": {"name": "Courier", "kind": "character",
- "definition": {"roles": [{"role": "identity", "entries": [{"asset_id": 31}]}]}}}
+ "description": "short silver hair", "images": [31, 32, 33]}}
 ```
 
-Without `reference_set`, `save` creates; with it, `save` takes
-`{definition, base_revision}` and a stale revision is `revision_conflict`.
+Without `reference_set`, `save` creates. `images` fill the kind's role: a
+character's `identity`, an outfit's `outfit`, a style's `style`, a scene's
+`scene` and a generic set's `reference`; an optional `prompt` becomes the
+profile prompt. The full form `{name, kind, definition}` still works, and a
+refused shape answers with a working example and the roles that kind takes.
+A character's answer has `identity_check`, one status per identity image
+from the face cache (`not_scanned` until `identity` scans it), so a reference
+with no usable face shows at save rather than at generation. With
+`reference_set`, `save` takes `{definition, base_revision}` and a stale
+revision is `revision_conflict`.
 `get` takes an optional `revision`. `identity` summarises how a character's
 reference faces agree; `score {asset_ids}` compares each asset with the
 character. Neither returns a face vector.

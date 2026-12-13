@@ -268,8 +268,7 @@ def _usable(found: dict[str, Any]) -> tuple[list[int], list[Any]]:
         raise RequestError(400, f"reference set {found['id']} has no usable identity reference; "
                                 "each needs exactly one clear face",
                            code="no_usable_references", field="reference_set",
-                           suggestions=["Read GET /api/reference-sets/{id}/identity for each "
-                                        "entry's status."])
+                           suggestions=["The set's identity summary gives each entry's status."])
     return usable, vectors
 
 

@@ -435,7 +435,10 @@ def _resolve(kind: str, spec: Inputs, given: JobInputs) -> tuple[list[str], str 
         raise RequestError(
             400, f"{kind} needs inputs.mask: white = change, black = keep",
             code="invalid_request", field="inputs.mask",
-            suggestions=["Add inputs.mask: white marks what should change, same size as the image."],
+            suggestions=["Add inputs.mask, a mask asset the size of the image; the region_mask "
+                         "kind makes one for a named region such as face or hair.",
+                         "With no region in mind, use an edit kind: the prompt changes the "
+                         "whole image."],
         )
     if given.mask is not None:
         mask = _asset(given.mask, AssetKind.image.value, "inputs.mask")

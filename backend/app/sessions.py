@@ -141,7 +141,7 @@ def _bad(message: str, field: str, code: str = "invalid_request") -> RequestErro
 
 def _no_session(session_id: int) -> RequestError:
     return RequestError(404, f"session {session_id} does not exist", code="not_found",
-                        field="session_id", suggestions=["List sessions with GET /api/sessions."])
+                        field="session_id", suggestions=["List sessions and pass one of their ids."])
 
 
 def _no_turn(session_id: int, turn_id: int, field: str = "turn_id") -> RequestError:
@@ -577,6 +577,12 @@ def get_turn(session_id: int, turn_id: int) -> dict[str, Any]:
         _session(s, session_id)
         turn = _turn_in(s, session_id, turn_id)
     return turn_view(turn)
+
+
+def session_of_turn(turn_id: int) -> int | None:
+    with db.session() as s:
+        turn = s.get(Turn, turn_id)
+        return int(turn.session_id) if turn is not None else None
 
 
 def _by_request(request_id: str) -> Turn | None:

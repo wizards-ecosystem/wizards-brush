@@ -269,7 +269,7 @@ def check(raw: list) -> None:
         rel = str(item.get("path") or item.get("name") or "").strip()
         if not rel:
             raise LoraProblem("each adapter needs a path", code="invalid_request",
-                              suggestion="Pass paths from GET /api/loras.")
+                              suggestion="Pass paths the LoRA catalogue lists.")
         if rel in seen:
             raise LoraProblem(f"{rel!r} is listed twice", code="invalid_request",
                               suggestion="List each adapter once.")
@@ -277,7 +277,7 @@ def check(raw: list) -> None:
         path = resolve_path(rel)
         if path is None:
             raise LoraProblem(f"{rel!r} is not in the LoRA library", code="not_found",
-                              suggestion="Pass a path from GET /api/loras.")
+                              suggestion="Pass a path the LoRA catalogue lists.")
         probe = probe_cached(path)
         if path.suffix.lower() == ".safetensors" and not probe.is_adapter and not probe.error:
             raise LoraProblem(f"{rel!r} is not a LoRA adapter", code="invalid_request",

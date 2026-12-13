@@ -71,7 +71,7 @@ _INSTRUCTIONS = (
     "nothing here rents hardware."
 )
 
-Body = Annotated[dict[str, Any] | None, Field(description="The HTTP API's JSON body for the action.")]
+Body = Annotated[dict[str, Any] | None, Field(description="The action's JSON body.")]
 
 
 def _seconds(description: str) -> Any:
@@ -311,6 +311,8 @@ async def _job_answer(view: core.JobWait, *, full: bool, inline: bool,
         assets = [core.asset_view(a, full=full) for a in view.assets]
         data = {**(extra or {}), "settled": view.settled,
                 "job": core.job_view(view.job, full=full), "assets": assets}
+        if not view.settled:
+            data.update(core.estimate(view.job.kind, {}, int(view.job.id)))
         return _result(data, assets=assets, inline=inline)
 
     return await asyncio.to_thread(build)
@@ -322,7 +324,8 @@ async def _submitted(result: JobSubmission | DryRunResult | PreparedPlan, *, wai
     if isinstance(result, PreparedPlan):
         return _result({**(extra or {}), **core.plan_view(result, full=full)})
     if isinstance(result, DryRunResult):
-        return _result({**(extra or {}), **result.model_dump(mode="json")})
+        return _result({**(extra or {}), **result.model_dump(mode="json"),
+                        **await asyncio.to_thread(core.estimate, result.kind, result.params)})
     head = {**(extra or {}), "job_id": result.job_id, "job_ids": list(result.job_ids),
             "duplicate": result.duplicate}
     view = await _wait_job(result.job_id, WAIT_BUDGET_SECONDS if wait else 0.0, ctx)
@@ -364,9 +367,9 @@ async def capabilities(
                                                   "JSON Schema.")] = None,
     intent_schema: bool = False,
 ) -> CallToolResult:
-    """Call first. What can run where (operations x backends x models, with the reason when
-    unavailable), the turn intent vocabulary, saved characters, outfits, styles, scenes,
-    presets and recipes by id, and limits."""
+    """Call first. What can run where (operation x backend x model, and why not when
+    unavailable), the turn intent vocabulary, saved references, presets, recipes and
+    collections by id, and limits."""
     return _result(await core.capabilities(kind, intent_schema=intent_schema))
 
 
@@ -374,23 +377,25 @@ async def capabilities(
 @_tool("Turn", "additive")
 async def turn(
     body: Annotated[dict[str, Any], Field(description=(
-        "POST /api/sessions/{id}/turns body: {parent_id, text, intent: {operation, target, "
-        "mask, count, keep, references, prompt}, state, jobs, compile, dry_run, request_id}. "
-        "compile defaults to true when jobs is empty. mask: an asset id or {box | ellipse | "
-        "polygon} in fractions."))],
+        "{parent_id, text, intent: {operation, target, mask, count, keep, references, "
+        "prompt}, state, jobs, compile, dry_run, request_id}. The model is sent intent.prompt; "
+        "without it, the whole text (variations reuse the target's prompt); compiled.prompt."
+        "source says which. compile defaults to true when jobs is empty. mask: an asset id or "
+        "{box | ellipse | polygon} in fractions."))],
     ctx: Context,
-    session_id: Annotated[int | None, Field(description="Omit to start a new session.")] = None,
+    session_id: Annotated[int | None, Field(description=(
+        "Omit: parent_id's session, else a new one."))] = None,
     wait: bool = True,
     full: bool = False,
     inline_images: bool = False,
 ) -> CallToolResult:
-    """Make or edit images by describing the change. Continue from an earlier turn with
-    parent_id: its references and settings carry over, so "six more, same character and
-    outfit" is {operation: variations, target, count: 6, keep: [identity, outfit]}. Answers
-    with the jobs, outputs and the compiler's account of its choices."""
+    """Make or edit images by describing the change. With parent_id a turn continues: its
+    references and settings carry over ("six more, same character and outfit" is
+    {operation: variations, target, count: 6, keep: [identity, outfit]}). Answers with
+    jobs, outputs and the compiler's account."""
     sent = await core.send_turn(session_id, body)
     if sent.get("dry_run"):
-        return _result(sent)
+        return _result(await asyncio.to_thread(core.dry_turn_view, sent, full=full))
     view = (await _settled_turn(int(sent["session_id"]), int(sent["id"]),
                                 WAIT_BUDGET_SECONDS if wait else 0.0, ctx))
     if sent.get("duplicate") is not None:
@@ -412,7 +417,7 @@ async def session(
 ) -> CallToolResult:
     """Conversations as trees of turns. start {title}; list {limit, offset, include_archived};
     get (turn summaries); update {title, archived, head_turn_id}; read_turn (jobs, outputs,
-    evaluation summaries, compiled account); select {asset_ids} keeps a turn's best outputs."""
+    checks, compiled account); select {asset_ids} keeps a turn's best outputs."""
     if action in ("start", "list", "get", "update"):
         return _result(await core.session(action, session_id, body))
     sid = core.need(session_id, "session_id", action)
@@ -428,8 +433,8 @@ async def session(
 @_tool("Run a job", "additive")
 async def run(
     request: Annotated[dict[str, Any], Field(description=(
-        "A POST /api/jobs body: kind form {kind, params, inputs, request_id} or preset form "
-        "{preset_id | operation, prompt, settings, inputs, ...}; or a recipe run {recipe, "
+        "Kind form {kind, params, inputs, request_id} (capabilities kind: its schema), preset "
+        "form {preset_id | operation, prompt, settings, inputs, ...} or recipe run {recipe, "
         "inputs, request_id}. inputs.mask may be a shape, as in turn. Add dry_run: true to "
         "check without queueing."))],
     ctx: Context,
@@ -441,7 +446,8 @@ async def run(
     recipe, exact settings). Waits up to 55 s unless wait is false."""
     request, shaped, checked = await core.run_shaped(request)
     if checked is not None:
-        return _result({**checked.model_dump(mode="json"), "mask": shaped})
+        return _result({**checked.model_dump(mode="json"), "mask": shaped,
+                        **await asyncio.to_thread(core.estimate, checked.kind, checked.params)})
     extra = {"mask": shaped} if shaped is not None else {}
     try:
         if "recipe" in request:
@@ -507,18 +513,20 @@ async def search_assets(
     kind: Literal["image", "video"] | None = None,
     favorite: bool | None = None,
     min_rating: int = 0,
-    collection: int | None = None,
+    collection: int | str | None = None,
     semantic: bool = False,
+    has_findings: bool = False,
     limit: int = 20,
     cursor: str | None = None,
     trashed: bool = False,
     full: bool = False,
 ) -> CallToolResult:
-    """Search the gallery by text, rating, favourite or collection; semantic ranks by
-    meaning. At most 50 a page; pass next_cursor for the next one."""
+    """Search assets by text, rating, favourite, collection or has_findings (a
+    check flagged it); semantic ranks by meaning. 50 a page at most, then next_cursor."""
     found = await core.search(q=q, kind=kind, favorite=favorite, min_rating=min_rating,
                               collection=collection, semantic=semantic, limit=limit,
-                              cursor=cursor, trashed=trashed, full=full)
+                              cursor=cursor, trashed=trashed, full=full,
+                              has_findings=has_findings)
     return _result(found)
 
 
@@ -562,10 +570,11 @@ async def fetch_asset(asset_id: int) -> CallToolResult:
     files."""
     data, mime, view = await asyncio.to_thread(core.asset_bytes, asset_id)
     fmt = mime.split("/", 1)[1] if "/" in mime else "png"
+    answer = {"asset": view, "bytes": len(data)}
     return CallToolResult(
-        content=[TextContent(type="text", text=json.dumps(view)),
+        content=[TextContent(type="text", text=json.dumps(answer)),
                  Image(data=data, format=fmt).to_image_content()],
-        structured_content={"asset": view, "bytes": len(data)},
+        structured_content=answer,
     )
 
 
@@ -647,9 +656,10 @@ async def references(
     include_archived: bool = False,
     full: bool = False,
 ) -> CallToolResult:
-    """Saved characters, outfits, styles and scenes (reference sets). save creates
-    {name, kind, definition} or, with reference_set, saves {definition, base_revision}.
-    identity: how a character's faces agree. score {asset_ids}: each asset against it."""
+    """Characters, outfits, styles and scenes (reference sets). save {name, kind,
+    description, images: [asset ids]}: images fill the kind's role (character: identity,
+    generic: reference, else the kind's name). With reference_set: {definition,
+    base_revision}. identity: face agreement. score {asset_ids}."""
     return _result(await core.references(action, reference_set, revision, body, kind=kind,
                                          include_archived=include_archived, full=full))
 
@@ -663,11 +673,9 @@ async def training(
     body: Body = None,
     request_id: str | None = None,
 ) -> CallToolResult:
-    """Train a LoRA adapter of a character on this machine. A run takes tens of minutes and
-    holds the local GPU throughout, so other local jobs wait. plan {settings, revision}
-    queues nothing; start {settings, captions} runs it; list; get; cancel; resume continues
-    an unfinished run from its last checkpoint; delete {detach}.
-    Likeness numbers are automated estimates."""
+    """Train a character's LoRA on this machine: tens of minutes; holds the local GPU.
+    plan {settings, revision} queues nothing; start {settings, captions}; list; get; cancel;
+    resume from the last checkpoint; delete {detach}. Likeness numbers are estimates."""
     return _result(await core.training(action, character, run_id, body, request_id))
 
 
@@ -710,9 +718,9 @@ async def variant_set(
     timeout: Annotated[float, _seconds("status: seconds to wait, at most 60.")] = 0,
     items: bool = False,
 ) -> CallToolResult:
-    """Batches over axes (see docs/api.md#variant-sets). preview and create take {recipe |
-    recipe_id, sources, name, request_id}; retry {include_canceled}; rerun_item {reseed,
-    cascade}."""
+    """Batches: named axes x one template over shared sources. preview and create take
+    {recipe | recipe_id, sources, name, request_id}; retry {include_canceled}; rerun_item
+    {reseed, cascade}."""
     return _result(await core.variant_set(action, variant_set, item, body, timeout=timeout,
                                           items=items))
 
@@ -728,12 +736,12 @@ async def export(
     overwrite: bool = False,
     variant_set: int | None = None,
     profile: Annotated[dict[str, Any] | None, Field(description=(
-        "Sprite profile {mode: grid | atlas, columns, ...}; see "
-        "docs/api.md#sprite-sheets-and-atlases."))] = None,
+        "Sprite profile {mode: grid | atlas, columns, cell_width, cell_height, fit, trim, "
+        "max_width, max_height, allow_multiple_pages}"))] = None,
     artifact: int | None = None,
 ) -> CallToolResult:
-    """files: save assets into a folder where you work (atomic; never replaces a file unless
-    overwrite); answers with paths, bytes and sizes. sprites: sheets from a variant set as
+    """files: write assets into a folder (atomic; overwrite replaces files) and
+    answer paths, bytes and sizes. sprites: sheets from a variant set as
     artifacts; artifact and fetch read one."""
     if action == "files":
         ids = core.need(asset_ids, "asset_ids", action)

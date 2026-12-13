@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -87,6 +88,27 @@ def job_view(row: JobRead, *, full: bool = False) -> dict[str, Any]:
     return out
 
 
+def estimate(kind: str, params: dict[str, Any], job_id: int | None = None) -> dict[str, Any]:
+    """`{estimate: {seconds, confidence}}` from past runs of the kind: a job's time
+    left once running, or its run time, never its wait in the queue. Empty when
+    there is too little history to say."""
+    from .. import db, eta
+
+    row = db.get_job(job_id) if job_id is not None else None
+    if row is None:
+        found = eta.for_params(kind, params)
+    elif row.status == "running":
+        found = eta.for_running(row)
+    elif row.status == "queued":
+        found = eta.for_queued(row)
+    else:
+        return {}
+    if found.seconds is None:
+        return {}
+    return {"estimate": {"seconds": round(found.seconds), "confidence": found.confidence,
+                         "excludes": "time waiting in the queue"}}
+
+
 def _mime(asset: AssetRead) -> str:
     from .. import db
 
@@ -117,6 +139,14 @@ def public_asset(asset: AssetRead) -> dict[str, Any]:
     return data
 
 
+def evaluation_brief(summary: dict[str, Any]) -> dict[str, Any]:
+    """The summary with `worst` over checks that ran: one that could not run is
+    counted, never a flag."""
+    counts = summary.get("counts") or {}
+    worst = next((s for s in ("fail", "warn") if counts.get(s)), "pass")
+    return {**summary, "worst": worst}
+
+
 def asset_view(asset: AssetRead, *, full: bool = False) -> dict[str, Any]:
     if full:
         return public_asset(asset)
@@ -131,7 +161,7 @@ def asset_view(asset: AssetRead, *, full: bool = False) -> dict[str, Any]:
     if asset.tags:
         out["tags"] = list(asset.tags)
     if asset.evaluation:
-        out["evaluation"] = asset.evaluation
+        out["evaluation"] = evaluation_brief(asset.evaluation)
     if asset.deleted_at is not None:
         out["trashed"] = True
     warnings = (asset.meta or {}).get("warnings")
@@ -180,7 +210,7 @@ async def capabilities(kind: str | None = None, *, intent_schema: bool = False) 
     """What runs where, the intent vocabulary, saved references by name, limits."""
     if kind is not None:
         return await describe(kind)
-    from .. import finishing, intents, profiles, reference_summaries, references, sessions
+    from .. import db, finishing, intents, profiles, reference_summaries, references, sessions
     from ..backends import local as local_backend
     from ..studio import catalogue as presets
     from ..studio import targets
@@ -227,7 +257,11 @@ async def capabilities(kind: str | None = None, *, intent_schema: bool = False) 
         "operations": operations,
         "remote_gpu": {"connected": bool(remote.get("connected")),
                        "reason": job_api.remote_blocker(remote),
-                       "routing": targets.policy()},
+                       "routing": {
+                           "turn": "This machine when it can run the operation, else the "
+                                   "Remote GPU if connected; state.settings.backend pins one.",
+                           "run_kind": "The kind names where it runs.",
+                           "run_preset": targets.policy()}},
         "local_gpu": local_backend.gpu_state(),
         "intent": intent,
         "characters": saved["character"], "outfits": saved["outfit"],
@@ -235,6 +269,8 @@ async def capabilities(kind: str | None = None, *, intent_schema: bool = False) 
         "presets": [{"id": p["id"], "name": p["name"], "operation": p["operation"]}
                     for p in presets.listing()],
         "recipes": [{"slug": r.slug, "name": r.name, "kind": r.kind} for r in _recipes()],
+        "collections": [{"id": c.id, "name": c.name, "assets": n}
+                        for c, n in await asyncio.to_thread(db.list_collections)],
         "finishing": [p["name"] for p in finishing.describe() if p["available"]],
         "limits": {"count": 8, "turn_jobs": sessions.MAX_JOBS,
                    "references_per_role": sessions.MAX_REFERENCE_IDS,
@@ -591,9 +627,15 @@ async def import_asset(data_url: str, *, role: Literal["source", "mask"],
 
 
 # ---- the gallery ---------------------------------------------------------------------------
+def _collection_id(value: int | str | None) -> int | None:
+    if value is None or isinstance(value, int):
+        return value
+    return int(_collection(value, "collection", create=False))
+
+
 async def search(*, q: str | None, kind: str | None, favorite: bool | None, min_rating: int,
-                 collection: int | None, semantic: bool, limit: int, cursor: str | None,
-                 trashed: bool, full: bool) -> dict[str, Any]:
+                 collection: int | str | None, semantic: bool, limit: int, cursor: str | None,
+                 trashed: bool, full: bool, has_findings: bool = False) -> dict[str, Any]:
     from .. import db, gallery
     from ..asset_paging import InvalidCursor
 
@@ -609,7 +651,8 @@ async def search(*, q: str | None, kind: str | None, favorite: bool | None, min_
     else:
         result = await asyncio.to_thread(
             gallery.search, limit=limit, kind=kind, favorite=favorite, min_rating=min_rating,
-            q=q, collection_id=collection, semantic=semantic, cursor=cursor)
+            q=q, collection_id=_collection_id(collection), semantic=semantic, cursor=cursor,
+            has_findings=has_findings)
         items = result["items"]
         page = {k: result.get(k) for k in ("total", "next_cursor", "ranked_by") if k in result}
     return _json({**page, "items": [asset_view(item, full=full) for item in items]})
@@ -681,12 +724,12 @@ def asset_bytes(asset_id: int) -> tuple[bytes, str, dict[str, Any]]:
     row = db.get_asset(asset_id)
     if row is None:
         raise RequestError(404, "asset not found", code="not_found", field="asset_id")
-    view = public_asset(AssetRead.of(row))
+    view = {k: v for k, v in public_asset(AssetRead.of(row)).items() if v is not None}
     path = Path(row.path)
+    elsewhere = "export action files writes it to a folder; view_assets shows it smaller."
     if row.kind != "image":
-        raise RequestError(400, "only images are returned inline; fetch a video from file_url",
-                           code="invalid_request", field="asset_id",
-                           suggestions=[f"GET {view['file_url']} with the API token header."])
+        raise RequestError(400, "only images are returned inline", code="invalid_request",
+                           field="asset_id", suggestions=[elsewhere])
     if not path.is_file():
         raise RequestError(409, "the asset's file is missing", code="conflict", field="asset_id")
     size = path.stat().st_size
@@ -694,7 +737,7 @@ def asset_bytes(asset_id: int) -> tuple[bytes, str, dict[str, Any]]:
         raise RequestError(
             413, f"the file is {size >> 20} MB; inline fetch is capped at "
                  f"{FETCH_MAX_BYTES >> 20} MB", code="too_large", field="asset_id",
-            suggestions=[f"GET {view['file_url']} with the API token header."])
+            suggestions=[elsewhere])
     return path.read_bytes(), str(view.get("mime_type") or "image/png"), view
 
 
@@ -706,7 +749,8 @@ def _evaluation_view(found: dict[str, Any]) -> dict[str, Any]:
         checks.append({"check": check["check"], "tier": check["tier"],
                        "status": check["status"], "message": latest.get("message", "")})
     return {"asset_id": found["asset_id"], "evaluated": found["evaluated"],
-            "summary": found["summary"], "checks": checks,
+            "summary": evaluation_brief(found["summary"]) if found["summary"] else None,
+            "checks": checks,
             "not_assessed": [row["aspect"] for row in found["not_assessed"]]}
 
 
@@ -807,16 +851,63 @@ def turn_view(view: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
     keys: tuple[str, ...] = ("id", "session_id", "parent_id", "status", "text", "intent",
                              "state", "selected", "missing", "children")
     out: dict[str, Any] = {k: view[k] for k in keys if k in view}
+    jobs = view.get("jobs") or []
     if "compiled" in view:
-        out["compiled"] = view["compiled"]
+        compiled = view["compiled"]
+        if not full and jobs and isinstance(compiled, dict):
+            compiled = {k: v for k, v in compiled.items() if k != "jobs"}
+        out["compiled"] = compiled
     if "duplicate" in view:
         out["duplicate"] = view["duplicate"]
-    out["jobs"] = [job_view(JobRead.model_validate(j), full=full) for j in view.get("jobs") or []]
+    out["jobs"] = [job_view(JobRead.model_validate(j), full=full) for j in jobs]
     out["outputs"] = [asset_view(a.model_copy(update={"evaluation": summaries.get(int(a.id))}),
                                  full=full) for a in outputs]
+    if not full:
+        _lift_shared_warnings(out)
     if full:
         out.update({k: view[k] for k in ("group_id", "client", "created_at") if k in view})
     return _json(out)
+
+
+def dry_turn_view(sent: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
+    """A dry-run turn with its estimate. Compact unless `full`: identical compiled
+    jobs are listed once, as `compiled.job_count` already says how many there are."""
+    compiled = sent.get("compiled")
+    if not isinstance(compiled, dict):
+        return sent
+    jobs = list(compiled.get("jobs") or [])
+    seconds, confidence = 0.0, "estimated"
+    for job in jobs:
+        found = estimate(str(job.get("kind")), dict(job.get("params") or {})).get("estimate")
+        if found is None:
+            break
+        seconds += found["seconds"]
+    else:
+        if jobs:
+            sent = {**sent, "estimate": {"seconds": round(seconds), "confidence": confidence,
+                                         "excludes": "time waiting in the queue"}}
+    if not full:
+        unique = [job for n, job in enumerate(jobs) if job not in jobs[:n]]
+        sent = {**sent, "compiled": {**compiled, "jobs": unique}}
+    return sent
+
+
+def _lift_shared_warnings(out: dict[str, Any]) -> None:
+    """A warning every output carries is said once, at the top."""
+    outputs = out["outputs"]
+    if len(outputs) < 2:
+        return
+    shared = [w for w in outputs[0].get("warnings", [])
+              if all(w in o.get("warnings", []) for o in outputs[1:])]
+    if not shared:
+        return
+    out["warnings"] = shared
+    for item in outputs:
+        rest = [w for w in item.get("warnings", []) if w not in shared]
+        if rest:
+            item["warnings"] = rest
+        else:
+            item.pop("warnings", None)
 
 
 async def send_turn(session_id: int | None, body: dict[str, Any]) -> dict[str, Any]:
@@ -831,11 +922,18 @@ async def send_turn(session_id: int | None, body: dict[str, Any]) -> dict[str, A
     turn = parse(TurnCreate, raw)
     if session_id is None and turn.request_id:
         session_id = await asyncio.to_thread(sessions.session_of_request, turn.request_id)
+    if turn.parent_id is not None:
+        owner = await asyncio.to_thread(sessions.session_of_turn, turn.parent_id)
+        if owner is None:
+            raise RequestError(404, f"turn {turn.parent_id} does not exist", code="not_found",
+                               field="parent_id")
+        if session_id is not None and session_id != owner:
+            raise RequestError(400, f"turn {turn.parent_id} is in session {owner}, not "
+                                    f"{session_id}", code="invalid_request", field="session_id",
+                               suggestions=["Omit session_id: parent_id names the session."])
+        session_id = owner
     started = session_id is None
     if session_id is None:
-        if turn.parent_id is not None:
-            raise RequestError(400, "a parent_id needs its session_id", code="missing_input",
-                               field="session_id")
         title = " ".join(turn.text.split())[:120]
         made = await asyncio.to_thread(sessions.create_session, title,
                                        client=client_tag.current())
@@ -881,6 +979,98 @@ def _reference_row(item: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+class ReferenceFlat(BaseModel):
+    """The short form of a new reference set: its images fill the kind's own role."""
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80)
+    kind: Literal["generic", "character", "outfit", "style", "scene"] = "generic"
+    description: str = Field(default="", max_length=1000)
+    prompt: str = Field(default="", max_length=600)
+    images: list[Annotated[int, Field(ge=1)]] = Field(min_length=1, max_length=16)
+
+
+def role_of_kind(kind: str) -> str:
+    from .. import references as sets
+
+    return sets.REQUIRED_ROLE.get(kind, "reference")
+
+
+def _reference_help(kind: str | None, error: RequestError) -> RequestError:
+    """A refused save, with a minimal working example and the roles the kind takes."""
+    from .. import references as sets
+
+    chosen = kind if kind in sets.KINDS else "character"
+    example = json.dumps({"name": "Mara", "kind": chosen, "description": "short silver hair",
+                          "images": [12, 13]})
+    roles = (f"A {chosen} set's images become its '{role_of_kind(chosen)}' role"
+             + (f"; with definition.roles it takes only {', '.join(sets.ROLES)}."
+                if chosen != "generic" else "; any role names are allowed."))
+    return RequestError(error.status_code, str(error.detail), code=error.code,
+                        field=error.field, valid_options=error.valid_options,
+                        suggestions=[f"Send body {example}.", roles, *(error.suggestions or [])],
+                        retryable=error.retryable, state=error.state)
+
+
+def _reference_create(body: dict[str, Any] | None) -> tuple[str, str, dict[str, Any]]:
+    """(name, kind, definition) from the full form {name, kind, definition} or the
+    short form {name, kind, description, prompt, images}."""
+    from ..routers.reference_sets import ReferenceSetCreate
+
+    raw = dict(body or {})
+    kind = raw.get("kind") if isinstance(raw.get("kind"), str) else None
+    try:
+        if "definition" in raw:
+            made = parse(ReferenceSetCreate, raw)
+            return made.name, made.kind, made.definition
+        flat = parse(ReferenceFlat, raw)
+    except RequestError as error:
+        raise _reference_help(kind, error) from None
+    definition: dict[str, Any] = {
+        "description": flat.description,
+        "roles": [{"role": role_of_kind(flat.kind),
+                   "entries": [{"asset_id": i} for i in flat.images]}]}
+    if flat.prompt and flat.kind != "generic":
+        definition["profile"] = {"prompt": flat.prompt}
+    return flat.name, flat.kind, definition
+
+
+def identity_check(made: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """Each identity reference of a character as the face cache knows it. Nothing is
+    scanned here: an image with no cached scan is `not_scanned`."""
+    from .. import profiles
+
+    if made.get("kind") != "character":
+        return None
+    roles = {r["role"]: r for r in made["definition"].get("roles", [])}
+    ids = [int(e["asset_id"]) for e in roles.get("identity", {}).get("entries", [])]
+    cached = profiles.cached_scans(ids)
+    rows = []
+    for asset_id in ids:
+        found = cached.get(asset_id)
+        row: dict[str, Any] = {"asset_id": asset_id,
+                               "status": found.status if found else "not_scanned"}
+        if found is not None and found.face_px:
+            row["face_px"] = round(found.face_px, 1)
+        rows.append(row)
+    return rows
+
+
+def _saved_set(made: dict[str, Any]) -> dict[str, Any]:
+    out = made
+    check = identity_check(made)
+    if check is not None:
+        out = {**out, "identity_check": check}
+        unusable = [r["asset_id"] for r in check if r["status"] not in ("ok", "not_scanned")]
+        if unusable:
+            out["note"] = (f"Assets {unusable} have no single usable face, so generation will "
+                           "not use them for identity. Replace them with clear face images.")
+        elif any(r["status"] == "not_scanned" for r in check):
+            out["note"] = ("Faces are not scanned yet; references action identity scans them "
+                           "and reports any that cannot be used.")
+    return out
+
+
 async def references(action: str, reference_set: int | None, revision: int | None,
                      body: dict[str, Any] | None, *, kind: str | None,
                      include_archived: bool, full: bool) -> dict[str, Any]:
@@ -888,7 +1078,6 @@ async def references(action: str, reference_set: int | None, revision: int | Non
     from .. import references as sets
     from ..routers.reference_sets import (
         IdentityScoreRequest,
-        ReferenceSetCreate,
         ReferenceSetUpdate,
     )
 
@@ -901,17 +1090,23 @@ async def references(action: str, reference_set: int | None, revision: int | Non
         return _json(paged("reference_sets", rows if full else [_reference_row(r) for r in rows],
                            body))
     if action == "save" and reference_set is None:
-        made = parse(ReferenceSetCreate, body)
-        return _json(await asyncio.to_thread(sets.create, made.name, made.definition,
-                                             kind=made.kind, client=client_tag.current()))
+        name, set_kind, definition = _reference_create(body)
+        try:
+            created = await asyncio.to_thread(sets.create, name, definition, kind=set_kind,
+                                              client=client_tag.current())
+        except RequestError as error:
+            if error.status_code != 400 or not (error.field or "").startswith("definition"):
+                raise
+            raise _reference_help(set_kind, error) from None
+        return _json(_saved_set(created))
     set_id = need(reference_set, "reference_set", action)
     if action == "get":
         return _json(await asyncio.to_thread(sets.get, set_id, revision))
     if action == "save":
         edit = parse(ReferenceSetUpdate, body)
-        return _json(await asyncio.to_thread(sets.update, set_id, edit.definition,
-                                             base_revision=edit.base_revision, name=edit.name,
-                                             client=client_tag.current()))
+        return _json(_saved_set(await asyncio.to_thread(
+            sets.update, set_id, edit.definition, base_revision=edit.base_revision,
+            name=edit.name, client=client_tag.current())))
     if action in ("archive", "unarchive"):
         return _json(await asyncio.to_thread(sets.archive, set_id, action == "archive"))
     if action == "identity":

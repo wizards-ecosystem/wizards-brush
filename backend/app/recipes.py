@@ -821,7 +821,7 @@ def missing(key: str) -> RequestError:
     return RequestError(
         404, f"recipe '{key}' was not found",
         code="not_found", field="recipe",
-        suggestions=["Call GET /api/recipes and pass an id, slug, or name."],
+        suggestions=["List recipes and pass an id, slug, or name."],
     )
 
 

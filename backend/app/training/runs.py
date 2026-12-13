@@ -62,7 +62,7 @@ def require(run_id: int) -> TrainingRun:
     if row is None:
         raise RequestError(404, f"training run {run_id} does not exist", code="not_found",
                            field="run_id",
-                           suggestions=["List training runs with GET /api/training-runs."])
+                           suggestions=["List training runs and pass one of their ids."])
     return row
 
 

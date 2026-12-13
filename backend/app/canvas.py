@@ -185,7 +185,7 @@ def missing_assets(document: Document) -> list[int]:
 # ---- storage -------------------------------------------------------------------------------
 def _missing(project_id: int) -> RequestError:
     return RequestError(404, f"canvas project {project_id} does not exist", code="not_found",
-                        field="project", suggestions=["List projects with GET /api/canvas."])
+                        field="project", suggestions=["List canvas projects and pass one of their ids."])
 
 
 def _clean_name(name: str) -> str:
@@ -513,8 +513,8 @@ def edit_inputs(project_id: int, *, layer_id: str | None, mask_id: int | None,
         inputs["mask"] = mask_id
     return {"project_id": project_id, "revision": found["revision"], "layer_id": layer_id,
             "inputs": inputs, "flattened": flattened,
-            "then": "Run the edit with POST /api/jobs, then add its output with "
-                    f"POST /api/canvas/{project_id}/layers (job_id, from_layer)."}
+            "then": "Run the edit as a job with these inputs, then add its output to "
+                    f"project {project_id} as a layer (job_id, from_layer)."}
 
 
 def _next_layer_id(document: Document) -> str:
