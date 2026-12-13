@@ -265,6 +265,7 @@ class Settings(BaseSettings):
     lora_dir: str = Field(default="./models/loras", alias="LORA_DIR")
     hf_home: str = Field(default="./models/huggingface", alias="HF_HOME")
     weights_dir: str = Field(default="./models/weights", alias="WEIGHTS_DIR")
+    training_dir: str = Field(default="./models/training", alias="TRAINING_DIR")
     runtime_dir: str = Field(default="./.runtime", alias="RUNTIME_DIR")
 
     # ---- derived paths -------------------------------------------------
@@ -341,6 +342,10 @@ class Settings(BaseSettings):
         orphan sweep must never touch them."""
         return self._inside_project(self.lora_dir, "LORA_DIR")
 
+    @property
+    def training_path(self) -> Path:
+        return self._inside_project(self.training_dir, "TRAINING_DIR")
+
     def ensure_dirs(self) -> None:
         for d in (self.images_dir, self.videos_dir, self.thumbs_dir, self.uploads_dir,
                   self.loras_dir, self.hf_home_path, self.weights_path, self.temp_path):
@@ -412,6 +417,7 @@ class Settings(BaseSettings):
             "OUTPUT_DIR": self.output_path,
             "LORA_DIR": self.loras_dir,
             "WEIGHTS_DIR": self.weights_path,
+            "TRAINING_DIR": self.training_path,
             "RUNTIME_DIR": self.runtime_path,
             "TMPDIR": self.temp_path,
             "TMP": self.temp_path,

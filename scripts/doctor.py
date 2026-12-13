@@ -124,6 +124,7 @@ def main() -> None:
         "OUTPUT_DIR",
         "LORA_DIR",
         "WEIGHTS_DIR",
+        "TRAINING_DIR",
         "RUNTIME_DIR",
     )
     for name in env_names:

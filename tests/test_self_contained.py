@@ -85,6 +85,7 @@ def test_process_caches_and_temp_are_inside_checkout():
         "OUTPUT_DIR",
         "LORA_DIR",
         "WEIGHTS_DIR",
+        "TRAINING_DIR",
         "RUNTIME_DIR",
         "TMPDIR",
         "TMP",
