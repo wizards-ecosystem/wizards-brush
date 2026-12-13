@@ -88,7 +88,11 @@ class Gate:
 
 @pytest.fixture()
 def remote(client, faces, fakes, monkeypatch):
-    """This app as a session host that trains, connected as its own remote."""
+    """This app as a session host that trains, connected as its own remote.
+    Uploads other modules left on the host are removed first: these tests
+    assert that a released run leaves none."""
+    for left in host.files_dir().iterdir():
+        left.unlink()
     monkeypatch.setattr(settings, "session_host", True)
     monkeypatch.setattr(settings, "api_token", TOKEN)
     previous = settings.load_overrides()

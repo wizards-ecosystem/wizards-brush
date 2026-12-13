@@ -61,7 +61,11 @@ _HASHES: dict[tuple[str, int, int], str] = {}
 
 class HostJobError(RuntimeError):
     """A job the session host ran and could not finish. `tip` keeps the local
-    error rules from reading the host's failure as this machine's."""
+    error rules from reading the host's failure as this machine's. The host's
+    error already carries its own traceback when it has one, so the job stores
+    the message alone, without this machine's polling stack."""
+
+    refusal = True
 
     def __init__(self, message: str, tip: str = "") -> None:
         super().__init__(message)

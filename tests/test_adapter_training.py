@@ -1077,6 +1077,23 @@ def test_a_turn_with_the_character_applies_its_adapter_and_trigger(trained):
         f"{trained['trigger']} was added to the front of the prompt.")
 
 
+def test_a_turn_sent_to_the_remote_device_keeps_the_kind_the_adapter_fits(trained):
+    """Both edit kinds run on a session host. The one whose model takes the
+    character's adapter is used, with the adapter; switching the adapters off
+    returns the choice to the device's own kind."""
+    compiled = _turn(trained["set_id"], backend="remote")
+    [job_body] = compiled["jobs"]
+    assert job_body["kind"] == "image_edit_local" and job_body["params"]["device"] == "remote"
+    assert job_body["params"]["loras"] == [{"path": trained["path"], "weight": 1.25}]
+    assert _decision(compiled, "device_remote") == (
+        f"image_edit_local runs the model {trained['character']}'s adapter is for, and "
+        "image_edit does not, so image_edit_local runs on the connected session host with "
+        "device remote.")
+    assert "Applied adapter" in _decision(compiled, "adapter_applied")
+    plain = _turn(trained["set_id"], backend="remote", character_adapters=False)
+    assert plain["jobs"][0]["kind"] == "image_edit"
+
+
 def test_the_off_switch_leaves_the_adapter_out_but_keeps_the_references(trained):
     compiled = _turn(trained["set_id"], character_adapters=False)
     [job_body] = compiled["jobs"]

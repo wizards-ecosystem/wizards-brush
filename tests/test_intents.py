@@ -294,7 +294,7 @@ def test_local_for_an_operation_only_the_remote_gpu_has_runs_that_kind_here():
     build = intents._Build(Intent.model_validate({"operation": "generate"}),
                            State.model_validate({"settings": {"backend": "local"}}),
                            StateChange(), _context(), "a fox")
-    row, backend, reason = build.backend(remote_only.operation)
+    row, backend, reason = build.backend(remote_only.operation, {})
     assert (row.kind, backend) == (remote_only.kind, "local")
     assert reason == (f"state.settings.backend asks for the local GPU; {remote_only.kind} "
                       "runs there with device local.")

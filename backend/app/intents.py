@@ -296,12 +296,16 @@ class _Build:
                                           "to keep. Bind a reference set or image to it.")
 
     # ---- where it runs -----------------------------------------------------------------
-    def backend(self, op: str) -> tuple[operations.Executor, Backend, str]:
+    def backend(self, op: str,
+                references: Mapping[str, Any]) -> tuple[operations.Executor, Backend, str]:
         """The kind and the device it runs on. Every kind takes a device, so an
         asked-for device uses any kind of the operation that can run there, its
         own default kind first; the fit check on that device is what refuses a
         model too large for it. With nothing asked, a kind runs on its default
-        device when that is available, else on the other one."""
+        device when that is available, else on the other one. A kind whose model
+        takes the identity character's adapter comes before one that does not:
+        the model within a kind is never changed for an adapter, but the adapter
+        decides between two kinds that both run."""
         asked = self.state.settings.get(BACKEND_KEY)
         if asked is not None and asked not in ("local", "remote"):
             raise RequestError(400, f"state.settings.backend is {asked!r}; it may be local, "
@@ -311,8 +315,10 @@ class _Build:
         if not rows:
             raise _bad(f"Nothing here runs {self.intent.operation}", "intent.operation",
                        "no_executor")
+        fitting, who = self._adapter_kinds(rows, references)
         if asked is not None:
-            return self._asked(op, rows, asked)
+            return self._asked(rows, asked, fitting, who)
+        rows.sort(key=lambda row: row.kind not in fitting)
         for row in rows:
             if self._why_not(row, row.backend) is None:
                 if row.backend == "local":
@@ -339,17 +345,45 @@ class _Build:
             code="unavailable", field="intent.operation",
             suggestions=["Connect a session host or configure the local model, then retry."])
 
-    def _asked(self, op: str, rows: list[operations.Executor],
-               asked: Backend) -> tuple[operations.Executor, Backend, str]:
-        ordered = sorted(rows, key=lambda row: row.backend != asked)
+    def _adapter_kinds(self, rows: list[operations.Executor],
+                       references: Mapping[str, Any]) -> tuple[set[str], str]:
+        """The kinds among `rows` whose model takes an installed adapter of the
+        identity character, and that character's name."""
+        binding = references.get("identity")
+        if not isinstance(binding, SetBinding) or not _switch(self.state, ADAPTERS_KEY):
+            return set(), ""
+        character = self.context.character(binding.reference_set, binding.revision)
+        adapters = [a for a in (character or {}).get("adapters") or []
+                    if a.get("path") is not None]
+        if not character or not adapters:
+            return set(), ""
+        from .training.adapters import fits
+
+        kinds: set[str] = set()
+        for row in rows:
+            known = set(self.context.controls(row.kind))
+            if "loras" not in known:
+                continue
+            chosen = self.state.settings.get("model_variant")
+            model = self.context.model(
+                row.kind, {"model_variant": chosen} if chosen and "model_variant" in known else {})
+            if model and any(fits(a, model["variant"], model["family"]) for a in adapters):
+                kinds.add(row.kind)
+        return kinds, str(character["name"])
+
+    def _asked(self, rows: list[operations.Executor], asked: Backend,
+               fitting: set[str], who: str) -> tuple[operations.Executor, Backend, str]:
+        ordered = sorted(rows, key=lambda row: (row.kind not in fitting, row.backend != asked))
         for row in ordered:
             if self._why_not(row, asked) is None:
                 if row.backend != asked:
                     own = next((r for r in ordered if r.backend == asked), None)
+                    own_why = self._why_not(own, asked) if own is not None else None
                     why = (f"{_cap(_NAMES[asked])} has no executor of its own for "
                            f"{self.intent.operation}" if own is None else
-                           f"{own.kind} cannot run on {_NAMES[asked]} now "
-                           f"({self._why_not(own, asked)})")
+                           f"{row.kind} runs the model {who}'s adapter is for, and "
+                           f"{own.kind} does not" if own_why is None else
+                           f"{own.kind} cannot run on {_NAMES[asked]} now ({own_why})")
                     self._moved(row, asked, why)
                     return row, asked, (f"state.settings.backend asks for {_NAMES[asked]}; "
                                         f"{row.kind} runs there with device {asked}.")
@@ -472,7 +506,7 @@ def compile(intent: Intent, state: State, context: Context, *, text: str = "",
     if intent.mask is not None and op != "inpaint":
         build.leave("intent.mask", f"Only inpaint takes a mask; {op} does not.")
     exec_op, references, base = build.plan()
-    row, backend, reason = build.backend(exec_op)
+    row, backend, reason = build.backend(exec_op, references)
     known = set(context.controls(row.kind))
     prompt, source = build.prompt("prompt" in known)
     params = build.settings(row.kind, known)

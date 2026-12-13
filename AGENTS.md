@@ -303,7 +303,10 @@
   `operations.executor_for`, never a hardcoded name per backend. `state.settings.backend`
   is the device: any kind of the operation that can run there is used, its own default
   kind first, with `params.device` and a `device_local`/`device_remote` decision when it
-  moves; the fit check on that device refuses what cannot load. Its account (`jobs`,
+  moves; the fit check on that device refuses what cannot load. A kind whose model takes
+  the identity character's attached adapter comes before one that does not
+  (`_adapter_kinds`): on a session host both edit kinds run, and without this a remote
+  turn chose Qwen edit and dropped the adapter (found on a Colab L4, 2026-12-13). Its account (`jobs`,
   `backend_reason`, `decisions`, `unused`, `reference_plan`) is stored once in
   `turn.compiled_json` (migration `0024`) and never recomputed, so a retried `request_id`
   or a read months later returns the same answer. Anything the chosen kind cannot take is

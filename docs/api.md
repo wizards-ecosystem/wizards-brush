@@ -1314,7 +1314,10 @@ The rules:
   used, its own default kind first; a kind that defaults to the other device
   gets `params.device` and a `device_local` or `device_remote` decision (so
   `text_to_video` with `local` runs here, and the fit check refuses a model too
-  large for this machine, with numbers). Nothing that can run there is
+  large for this machine, with numbers). When the identity reference is a
+  character with an attached adapter, the kind whose model takes that adapter
+  comes first, so a turn sent to a session host still runs the character's
+  model with its adapter. Nothing that can run there is
   `remote_offline` / `unavailable` (503) on `state.settings.backend`. Absent,
   each kind runs on its default device when that is available (the local kind
   first), else on the other device if it can run there, else `503 unavailable`.
