@@ -449,6 +449,22 @@ def test_a_dry_run_and_an_unsettled_job_carry_an_estimate_only_when_history_allo
     assert queued["settled"] is False and queued["estimate"]["seconds"] > 0
 
 
+def test_a_dry_turn_lists_identical_jobs_once_and_sums_their_estimate(client, monkeypatch):
+    from backend.app import eta
+    from backend.app.agent import core
+
+    job = {"kind": "image_edit", "inputs": {}, "params": {"prompt": "a rooftop"}}
+    sent = {"dry_run": True, "compiled": {"jobs": [job] * 8, "job_count": 8}}
+    monkeypatch.setattr(eta, "rate_for", lambda kind, samples=20: (None, 0))
+    assert "estimate" not in core.dry_turn_view(sent)
+    monkeypatch.setattr(eta, "rate_for", lambda kind, samples=20: (500.0, 10))
+    one = core.estimate("image_edit", job["params"])["estimate"]["seconds"]
+    compact = core.dry_turn_view(sent)
+    assert compact["compiled"]["jobs"] == [job] and compact["compiled"]["job_count"] == 8
+    assert compact["estimate"]["seconds"] == 8 * one
+    assert core.dry_turn_view(sent, full=True)["compiled"]["jobs"] == [job] * 8
+
+
 def test_run_takes_a_shape_as_inputs_mask(client, no_queue, local_ready):
     target = _image(size=(64, 64))
     request = {"kind": "inpaint", "params": {"prompt": "a window"},

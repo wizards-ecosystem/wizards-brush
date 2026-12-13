@@ -395,7 +395,7 @@ async def turn(
     jobs, outputs and the compiler's account."""
     sent = await core.send_turn(session_id, body)
     if sent.get("dry_run"):
-        return _result(sent)
+        return _result(await asyncio.to_thread(core.dry_turn_view, sent, full=full))
     view = (await _settled_turn(int(sent["session_id"]), int(sent["id"]),
                                 WAIT_BUDGET_SECONDS if wait else 0.0, ctx))
     if sent.get("duplicate") is not None:

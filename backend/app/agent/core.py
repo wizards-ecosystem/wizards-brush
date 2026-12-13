@@ -869,6 +869,29 @@ def turn_view(view: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
     return _json(out)
 
 
+def dry_turn_view(sent: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
+    """A dry-run turn with its estimate. Compact unless `full`: identical compiled
+    jobs are listed once, as `compiled.job_count` already says how many there are."""
+    compiled = sent.get("compiled")
+    if not isinstance(compiled, dict):
+        return sent
+    jobs = list(compiled.get("jobs") or [])
+    seconds, confidence = 0.0, "estimated"
+    for job in jobs:
+        found = estimate(str(job.get("kind")), dict(job.get("params") or {})).get("estimate")
+        if found is None:
+            break
+        seconds += found["seconds"]
+    else:
+        if jobs:
+            sent = {**sent, "estimate": {"seconds": round(seconds), "confidence": confidence,
+                                         "excludes": "time waiting in the queue"}}
+    if not full:
+        unique = [job for n, job in enumerate(jobs) if job not in jobs[:n]]
+        sent = {**sent, "compiled": {**compiled, "jobs": unique}}
+    return sent
+
+
 def _lift_shared_warnings(out: dict[str, Any]) -> None:
     """A warning every output carries is said once, at the top."""
     outputs = out["outputs"]

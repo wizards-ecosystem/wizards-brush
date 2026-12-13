@@ -183,7 +183,9 @@ run time, or the time left once running, never the wait in the queue. It is
 absent when there is too little history.
 `full: true` returns whole records (params, metadata, plans). A compact turn
 leaves out `compiled.jobs` once its jobs exist and says a warning every output
-carries once, as `warnings`; `full: true` keeps both as they were. Pictures come
+carries once, as `warnings`; a dry-run turn lists identical compiled jobs
+once (`compiled.job_count` says how many) and sums their `estimate`.
+`full: true` keeps all of it as it was. Pictures come
 from `view_assets`, or from `inline_images: true` on `turn`, `run`, `job` and
 `session`, which attaches the same view of the outputs. Files go to disk with
 `export` `files`; `fetch_asset` is the full-resolution fallback.
