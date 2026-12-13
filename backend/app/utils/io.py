@@ -119,10 +119,6 @@ def make_thumb(img: Image.Image, source_name: str, size: int = 384) -> str:
     return thumb_name
 
 
-def load_image_bytes(data: bytes) -> Image.Image:
-    return ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
-
-
 def fit_image(img: Image.Image, w: int, h: int) -> Image.Image:
     """Center-crop cover-fit to exactly (w, h)."""
     img = ImageOps.exif_transpose(img).convert("RGB")

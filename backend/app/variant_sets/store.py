@@ -29,7 +29,6 @@ PENDING, QUEUED = "pending", "queued"
 SUCCEEDED, INVALID, FAILED, CANCELED, BLOCKED = (
     "succeeded", "invalid", "failed", "canceled", "blocked")
 ITEM_STATES = (PENDING, QUEUED, SUCCEEDED, INVALID, FAILED, CANCELED, BLOCKED)
-IN_FLIGHT = frozenset({PENDING, QUEUED})
 RETRYABLE = frozenset({FAILED, INVALID})
 FINISHED = frozenset({SUCCEEDED, INVALID, FAILED, CANCELED})
 
@@ -123,16 +122,6 @@ def delete_set(set_id: int) -> bool:
         s.delete(row)
         s.commit()
         return True
-
-
-def delete_all_sets() -> int:
-    """Every set and item — for clear_all(), which wipes the jobs they point at."""
-    with db.session() as s:
-        n = len(list(s.exec(select(VariantSet.id))))
-        s.execute(sa_delete(VariantItem))
-        s.execute(sa_delete(VariantSet))
-        s.commit()
-        return n
 
 
 def refresh_set(set_id: int) -> VariantSet | None:
@@ -240,11 +229,6 @@ def transition(item_id: int, *, when_state: Collection[str] | None = None,
 
 def params_json(params: dict[str, Any]) -> str:
     return dumps(stamp_params(params))
-
-
-def referenced_job_ids() -> Any:
-    """A subquery of every job a variant item points at, for history pruning."""
-    return select(VariantItem.job_id).where(VariantItem.job_id.is_not(None))  # type: ignore[union-attr]
 
 
 # ---- recipes ---------------------------------------------------------------------------------

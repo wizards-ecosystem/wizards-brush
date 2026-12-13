@@ -26,7 +26,6 @@ The rules, each of which exists for a reason:
 from __future__ import annotations
 
 import asyncio
-import json
 import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -829,7 +828,3 @@ def item_views(items: list[VariantItem]) -> list[dict[str, Any]]:
             "seed": params.get("seed"), "history": item.history,
         })
     return out
-
-
-def params_of(item: VariantItem) -> dict[str, Any]:
-    return json.loads(item.params_json or "{}")

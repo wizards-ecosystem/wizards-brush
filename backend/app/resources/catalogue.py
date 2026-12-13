@@ -393,11 +393,6 @@ def library_path(rid: str) -> str | None:
     return None
 
 
-def resource_for_library_path(relative: str) -> str | None:
-    install = store.install_at("local", f"loras:{Path(relative).as_posix()}")
-    return install.resource_id if install is not None else None
-
-
 def view(resource: Any) -> dict[str, Any]:
     installs = store.installs(resource.id)
     return {

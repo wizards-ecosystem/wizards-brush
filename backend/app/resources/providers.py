@@ -215,14 +215,8 @@ def get_json(url: str) -> Any:
         raise _refuse(502, "the provider's answer is not JSON", "provider_error", "link") from None
 
 
-@dataclass
-class Fetched:
-    bytes_written: int
-    resumed: bool
-
-
 def download(url: str, part, *, offset: int, limit: int, deadline: float,
-             cancel: Callable[[], bool], progress: Callable[[int], None]) -> Fetched:
+             cancel: Callable[[], bool], progress: Callable[[int], None]) -> None:
     """Stream `url` into `part`, resuming at `offset` when the server agrees.
 
     A 206 whose range starts at `offset` appends; anything else that succeeds
@@ -235,7 +229,7 @@ def download(url: str, part, *, offset: int, limit: int, deadline: float,
             raise _refuse(403, "the provider requires access for this file", "access_required",
                           "link")
         if response.status_code == 416 and offset:
-            return Fetched(offset, True)          # nothing left to send: the part is whole
+            return  # nothing left to send: the part is whole
         if response.status_code >= 400:
             raise _refuse(502, f"the download answered {response.status_code}",
                           "provider_error", "link", retryable=response.status_code >= 500)
@@ -263,7 +257,6 @@ def download(url: str, part, *, offset: int, limit: int, deadline: float,
                                   "selection")
                 handle.write(chunk)
                 progress(written)
-    return Fetched(written, resumed)
 
 
 class _Canceled(Exception):

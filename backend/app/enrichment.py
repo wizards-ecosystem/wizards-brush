@@ -269,7 +269,6 @@ def _keywords(caption: str, limit: int = 6) -> list[str]:
 
 # ---- search embeddings (CLIP, CPU) -----------------------------------------
 _EMBED: dict[str, Any] = {"model": None, "processor": None}
-EMBED_DIM = 512
 
 
 def _embed_model():

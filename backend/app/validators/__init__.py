@@ -112,9 +112,6 @@ class ValidationSpec(BaseModel):
             raise ValueError(f"unknown validator(s) {unknown}; known: {sorted(known)}")
         return self
 
-    def is_empty(self) -> bool:
-        return self == ValidationSpec()
-
 
 def cutout_spec(*, coverage: float = 0.20, safe_margin: int = 16,
                 **extra: Any) -> ValidationSpec:

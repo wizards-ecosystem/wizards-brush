@@ -283,11 +283,6 @@ def queued_in_order(ids: list[int]) -> list[Job]:
         ))
 
 
-def queued_ids_in_order(ids: list[int]) -> list[int]:
-    """`queued_in_order` as bare ids. One query, two shapes — the SQL lives once."""
-    return [int(j.id) for j in queued_in_order(ids) if j.id is not None]
-
-
 def list_jobs_by_group(group_id: str) -> list[Job]:
     with session() as s:
         return list(s.exec(select(Job).where(Job.group_id == group_id).order_by(Job.id)))  # type: ignore[arg-type]
@@ -1277,17 +1272,6 @@ def path_is_shared(asset_id: int) -> bool:
             .limit(1)
         ).first()
         return other is not None
-
-
-def prune_orphan_content() -> int:
-    """Drop content rows nothing references. Returns how many went."""
-    with session() as s:
-        referenced = select(Asset.content_id).where(Asset.content_id.is_not(None))  # type: ignore[union-attr]
-        rows = list(s.exec(select(AssetContent).where(AssetContent.id.not_in(referenced))))  # type: ignore[union-attr]
-        for r in rows:
-            s.delete(r)
-        s.commit()
-        return len(rows)
 
 
 def assets_needing_hash(limit: int = 200) -> list[int]:

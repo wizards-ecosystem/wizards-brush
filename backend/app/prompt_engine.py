@@ -172,10 +172,6 @@ def expand_prompt(prompt: str, index: int = 0, seed: int | None = None) -> str:
     return _sub_file_wildcards(out, seed, index)[:MAX_PROMPT_CHARS]
 
 
-def has_wildcards(prompt: str) -> bool:
-    return bool(_WILDCARD.search(prompt or ""))
-
-
 def count_variants(prompt: str) -> int:
     """Number of distinct {a|b|c} combinations (file wildcards don't multiply)."""
     groups = _WILDCARD.findall(prompt or "")

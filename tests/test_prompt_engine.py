@@ -3,7 +3,6 @@ from backend.app.prompt_engine import (
     clamp_seed,
     expand_all,
     expand_prompt,
-    has_wildcards,
     prepare_prompt,
     resolve_negative,
     seed_for,
@@ -43,7 +42,6 @@ def test_empty_variant_options_keep_the_existing_language():
 def test_unclosed_variant_group_stays_literal():
     prompt = "{" + "|" * 2000
     assert expand_prompt(prompt) == prompt[:2000]
-    assert not has_wildcards(prompt)
 
 
 def test_a1111_emphasis_is_normalized_without_damaging_escaped_text():
@@ -64,12 +62,6 @@ def test_capped_combinations_sample_the_whole_product():
     sampled = expand_all(prompt, cap=32)
     assert len(sampled) == 32
     assert {item.rsplit(" ", 1)[-1] for item in sampled} == {"c0", "c1"}
-
-
-def test_has_wildcards():
-    assert has_wildcards("a {b|c}")
-    assert not has_wildcards("a {b}")
-    assert not has_wildcards("")
 
 
 def test_resolve_negative_explicit_wins():
