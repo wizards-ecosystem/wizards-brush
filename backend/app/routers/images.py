@@ -80,6 +80,12 @@ def common_params(p: dict, kind: str) -> dict:
     row = operations.executor(kind)
     profile = row.profile
     assert profile is not None, f"{kind} is not an image kind"
+    # Steps and width/height apply only under their "Custom" selector. A request
+    # that sets them and leaves the selector out asked for exactly those values.
+    if p.get("steps") is not None and "quality" not in p:
+        p = {**p, "quality": "Custom"}
+    if (p.get("width") or p.get("height")) and "aspect" not in p:
+        p = {**p, "aspect": "Custom"}
     if kind == JobKind.image_edit_local.value and not p.get("model_variant"):
         from ..generators import variants
 
