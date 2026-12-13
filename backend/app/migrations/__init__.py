@@ -58,6 +58,7 @@ from . import (
     m0022_evaluations,
     m0024_turn_compiled,
     m0025_autoincrement_ids,
+    m0026_training_runs,
 )
 
 logger = log.get("migrate")
@@ -90,6 +91,7 @@ MIGRATIONS: list[tuple[str, Migration]] = [
     ("0022_evaluations", m0022_evaluations.run),
     ("0024_turn_compiled", m0024_turn_compiled.run),
     ("0025_autoincrement_ids", m0025_autoincrement_ids.run),
+    ("0026_training_runs", m0026_training_runs.run),
 ]
 
 

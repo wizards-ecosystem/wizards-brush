@@ -22,7 +22,8 @@ def test_every_kind_has_one_executor_and_every_surface_agrees(client, monkeypatc
         assert queue.lane_for(row.kind) == row.backend
         assert (row.profile is not None) == (row.category == "image"), row.kind
 
-    generators = [e for e in rows if e.category != "tool"]
+    generators = [e for e in rows if e.generates]
+    assert {e.category for e in rows if not e.generates} == {"tool", "training"}
     pairs = [(e.operation, e.backend) for e in generators]
     assert len(set(pairs)) == len(pairs)
     assert {e.operation for e in generators} == set(get_args(contracts.Operation))

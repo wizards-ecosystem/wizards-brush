@@ -81,7 +81,7 @@ def _versions() -> dict[str, str]:
 
 
 def _kinds_for(target: str, specs: dict[str, Any]) -> tuple[list[str], list[str]]:
-    offered = [e for e in executors(lambda e: e.category != "tool" and e.backend == target)
+    offered = [e for e in executors(lambda e: e.generates and e.backend == target)
                if e.kind in specs]
     return sorted({e.operation for e in offered}), sorted({e.kind for e in offered})
 
