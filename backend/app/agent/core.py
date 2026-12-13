@@ -27,6 +27,10 @@ _DATA_PREFIX = "data:image/"
 _TERMINAL = frozenset({"done", "error", "canceled"})
 IMPORT_MAX_PATHS = 50
 EXPORT_MAX_FILES = 100
+VIEW_MAX_ASSETS = 24
+VIEW_DEFAULT_PX = 768
+VIEW_MIN_PX = 128
+VIEW_MAX_PX = 2048
 FETCH_MAX_BYTES = 16 * 1024 * 1024
 MASK_MAX_BYTES = 16 * 1024 * 1024
 ARTIFACT_MAX_BYTES = 16 * 1024 * 1024
@@ -984,6 +988,67 @@ async def export(action: str, set_id: int | None, artifact_id: int | None,
                 "embed_metadata"), client=client_tag.current()))
     except service.VariantSetError as error:
         raise _variant_error(error) from None
+
+
+def _snippet(asset: Any, limit: int = 100) -> str | None:
+    prompt = (asset.meta or {}).get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        return None
+    text = " ".join(prompt.split())
+    return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
+
+
+def render_view(asset_ids: list[int], max_px: int = VIEW_DEFAULT_PX
+                ) -> tuple[bytes, str, dict[str, Any]]:
+    """One image downsized, or a labelled contact sheet of several, to look at.
+    Returns (bytes, mime type, the map of cells to asset ids)."""
+    from PIL import Image
+
+    from .. import db
+    from .imaging import contact_sheet, fit, view_bytes
+
+    if not 1 <= len(asset_ids) <= VIEW_MAX_ASSETS:
+        raise RequestError(400, f"asset_ids takes 1 to {VIEW_MAX_ASSETS} assets",
+                           code="out_of_range", field="asset_ids")
+    if not VIEW_MIN_PX <= max_px <= VIEW_MAX_PX:
+        raise RequestError(400, f"max_px is {VIEW_MIN_PX} to {VIEW_MAX_PX}",
+                           code="out_of_range", field="max_px")
+    rows = {int(a.id): a for a in db.get_assets(asset_ids) if a.id is not None}
+    pictures: list[Any] = []
+    for index, asset_id in enumerate(asset_ids):
+        row = rows.get(asset_id)
+        field = f"asset_ids[{index}]"
+        if row is None:
+            raise RequestError(404, f"asset {asset_id} does not exist or is in the trash",
+                               code="not_found", field=field)
+        if row.kind != "image":
+            raise RequestError(400, f"asset {asset_id} is a {row.kind}; only images are shown",
+                               code="invalid_request", field=field,
+                               suggestions=["Fetch a video from its file_url."])
+        try:
+            with Image.open(row.path) as opened:
+                opened.load()
+                pictures.append(opened.copy())
+        except OSError:
+            raise RequestError(409, f"asset {asset_id}'s file is missing or unreadable",
+                               code="conflict", field=field) from None
+    cells: list[dict[str, Any]] = []
+    if len(pictures) == 1:
+        shown = fit(pictures[0], max_px)
+        boxes = [(0, 0, shown.width, shown.height)]
+    else:
+        shown, boxes = contact_sheet(pictures, [str(i) for i in asset_ids], max_px)
+    for index, (asset_id, (x, y, w, h)) in enumerate(zip(asset_ids, boxes, strict=True)):
+        row = rows[asset_id]
+        cell: dict[str, Any] = {"cell": index, "asset_id": asset_id, "box": [x, y, w, h],
+                                "width": row.width, "height": row.height}
+        if snippet := _snippet(row):
+            cell["prompt"] = snippet
+        cells.append(cell)
+    data, mime = view_bytes(shown)
+    return data, mime, {"view": "image" if len(pictures) == 1 else "sheet",
+                        "width": shown.width, "height": shown.height, "mime_type": mime,
+                        "bytes": len(data), "cells": cells}
 
 
 def slug(text: str, words: int = 6) -> str:

@@ -109,6 +109,31 @@ async def purge(req: IdsReq) -> dict:
     return {"ok": True, "purged": db.purge_deleted(req.ids or None)}
 
 
+@router.get("/assets/view", response_class=Response,
+            responses={200: {"content": {"image/jpeg": {}, "image/png": {}},
+                             "description": "One image downsized, or a contact sheet."},
+                       **error_responses(400, 404)})
+async def view_assets(
+    ids: Annotated[str, Query(description="Comma-separated asset ids, 1 to 24.")],
+    max_px: Annotated[int, Query(description="Longest side of one image, 128 to 2048; a "
+                                             "contact sheet is at most twice this.")] = 768,
+) -> Response:
+    """The view the MCP `view_assets` tool returns. `X-Brush-Cells` holds the
+    cell map as JSON: each cell's asset id, box, size and prompt snippet."""
+    import json
+
+    from ..agent import core
+
+    try:
+        asset_ids = [int(part) for part in ids.split(",") if part.strip()]
+    except ValueError:
+        raise HTTPException(status_code=400, detail="ids must be comma-separated asset ids") \
+            from None
+    data, mime, cells = await asyncio.to_thread(core.render_view, asset_ids, max_px)
+    return Response(content=data, media_type=mime,
+                    headers={"X-Brush-Cells": json.dumps(cells["cells"])})
+
+
 @router.get("/assets/{asset_id}", responses=error_responses(404))
 async def get_asset(asset_id: int) -> AssetRead:
     a = db.get_asset(asset_id)

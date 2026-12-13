@@ -5,6 +5,8 @@ output folder. No job runs and nothing imports a model.
 """
 from __future__ import annotations
 
+import base64
+import io
 import json
 import uuid
 from pathlib import Path
@@ -13,6 +15,7 @@ from typing import Any
 import anyio
 import pytest
 from mcp import Client
+from mcp.types import ImageContent
 from PIL import Image
 
 from backend.app import db
@@ -200,3 +203,75 @@ def test_export_files_honours_the_metadata_setting_when_re_encoding(client, tmp_
                              "dir": str(tmp_path / f"off-{fmt}"), "format": fmt})
         data = Path(off["files"][0]["path"]).read_bytes()
         assert b"lighthouse" not in data, fmt
+
+
+# ---- C: views ------------------------------------------------------------------------------
+def _picture(result) -> Image.Image:
+    block = next(c for c in result.content if isinstance(c, ImageContent))
+    return Image.open(io.BytesIO(base64.b64decode(block.data)))
+
+
+def test_view_of_one_image_is_downsized_and_keeps_transparency(client):
+    plain = _image(size=(1000, 500), meta={"prompt": "a long " + "word " * 60})
+    result = _call("view_assets", {"asset_ids": [plain], "max_px": 200})
+    body = result.structured_content
+    picture = _picture(result)
+    assert picture.format == "JPEG" and picture.size == (200, 100)
+    assert body["view"] == "image" and (body["width"], body["height"]) == (200, 100)
+    [cell] = body["cells"]
+    assert cell["asset_id"] == plain and (cell["width"], cell["height"]) == (1000, 500)
+    assert cell["prompt"].startswith("a long word") and len(cell["prompt"]) <= 100
+    clear = _image(colour=(9, 9, 9, 0), size=(64, 64), mode="RGBA")
+    assert _picture(_call("view_assets", {"asset_ids": [clear]})).format == "PNG"
+
+
+def test_a_contact_sheet_puts_each_asset_in_its_labelled_cell(client):
+    colours = [(230, 20, 20), (20, 230, 20), (20, 20, 230), (230, 230, 20), (20, 230, 230)]
+    ids = [_image(colour=c, size=(120, 80)) for c in colours]
+    result = _call("view_assets", {"asset_ids": ids, "max_px": 256})
+    body = result.structured_content
+    sheet = _picture(result).convert("RGB")
+    assert body["view"] == "sheet" and sheet.size == (body["width"], body["height"])
+    assert max(sheet.size) <= 512
+    assert [c["asset_id"] for c in body["cells"]] == ids
+    columns = len({c["box"][0] for c in body["cells"]})
+    assert columns == 3
+    for cell, colour in zip(body["cells"], colours, strict=True):
+        x, y, w, h = cell["box"]
+        sample = sheet.getpixel((x + w // 2, y + h // 2))
+        assert all(abs(a - b) < 16 for a, b in zip(sample, colour, strict=True)), cell
+        corner = sheet.crop((x, y, x + w // 3, y + h // 6)).convert("L")
+        assert corner.getextrema() == (0, 255) or corner.getextrema()[1] > 200
+        assert corner.getextrema()[0] < 40
+    assert _problem(_call("view_assets", {"asset_ids": [10**9]}))["code"] == "not_found"
+    assert _problem(_call("view_assets", {"asset_ids": ids, "max_px": 64}))["code"] == \
+        "invalid_request"
+
+
+def test_the_view_route_returns_the_same_picture_and_cell_map(client):
+    ids = [_image(colour=(200, 0, 0), size=(90, 60)), _image(colour=(0, 0, 200), size=(60, 90))]
+    response = client.get("/api/assets/view", params={"ids": ",".join(map(str, ids)),
+                                                      "max_px": 200})
+    assert response.status_code == 200 and response.headers["content-type"] == "image/jpeg"
+    cells = json.loads(response.headers["x-brush-cells"])
+    assert [c["asset_id"] for c in cells] == ids
+    tool = _call("view_assets", {"asset_ids": ids, "max_px": 200}).structured_content
+    assert cells == tool["cells"]
+    missing = client.get("/api/assets/view", params={"ids": "999999999"})
+    assert missing.status_code == 404 and missing.json()["code"] == "not_found"
+
+
+def test_inline_images_attach_one_view_for_all_outputs(client):
+    ids = [_image(colour=(10 * i, 50, 90), size=(300, 200)) for i in range(1, 4)]
+    views = [{"id": i, "kind": "image", "file_url": f"/api/assets/{i}/file"} for i in ids]
+    result = mcp_server._result({"assets": views}, assets=views, inline=True)
+    images = [c for c in result.content if isinstance(c, ImageContent)]
+    assert len(images) == 1
+    cells = json.loads(result.content[-1].text)
+    assert cells["view"] == "sheet" and [c["asset_id"] for c in cells["cells"]] == ids
+    single = mcp_server._result({}, assets=views[:1], inline=True)
+    [one] = [c for c in single.content if isinstance(c, ImageContent)]
+    with Image.open(io.BytesIO(base64.b64decode(one.data))) as opened:
+        assert opened.size == (300, 200)
+    assert not any(isinstance(c, ImageContent)
+                   for c in mcp_server._result({}, assets=views).content)

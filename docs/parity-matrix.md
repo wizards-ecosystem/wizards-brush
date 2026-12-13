@@ -32,8 +32,8 @@ named in the last column pin the MCP side.
 
 | Client | Supplies images | Retrieves results |
 | --- | --- | --- |
-| A local coding client with a shell (Claude Code, Cursor) | File paths to `import_asset`, or asset ids from `POST /api/assets/import` | `GET /api/assets/{id}/file` with the `X-API-Token` header |
-| A no-shell, browser-style MCP client | `data:` URLs to `import_asset` | `fetch_asset` (images up to 16 MB), or `inline_images` for a 512 px preview |
+| A local coding client with a shell (Claude Code, Cursor) | File paths to `import_asset`, or asset ids from `POST /api/assets/import` | `export` `files` into its project folder, `view_assets` to look, or `GET /api/assets/{id}/file` with the `X-API-Token` header |
+| A no-shell, browser-style MCP client | `data:` URLs to `import_asset` | `view_assets` or `inline_images` to look, `fetch_asset` for full resolution (images up to 16 MB) |
 
 Network reachability and the API token are installation requirements: an
 unreachable server or a 401 is not a failed generation. Body size, host and

@@ -28,6 +28,7 @@ from mcp.types import (
     BlobResourceContents,
     CallToolResult,
     EmbeddedResource,
+    ImageContent,
     ResourceLink,
     TextContent,
     ToolAnnotations,
@@ -48,7 +49,6 @@ from . import core
 # The slice is how often progress is read; tests shorten it.
 WAIT_SLICE_SECONDS = 2.0
 WAIT_BUDGET_SECONDS = 55.0
-_PREVIEW_SIDE = 512
 _MAX_BODY = 80 * 1024 * 1024
 
 _INSTRUCTIONS = (
@@ -107,32 +107,21 @@ def _problem(exc: HTTPException) -> CallToolResult:
                           structured_content=body, is_error=True)
 
 
-def _preview_png(asset_id: int) -> bytes | None:
-    """A PNG no larger than 512 px on a side, or None when the file is not an image."""
-    from io import BytesIO
-
-    from PIL import Image as PILImage
-
-    from .. import db
-
-    row = db.get_asset(asset_id)
-    if row is None or row.kind != "image" or not row.path:
-        return None
+def _view(asset_ids: list[int], max_px: int) -> list[Any]:
+    """The view of `asset_ids` as an image block and its cell map, or nothing when
+    none can be shown."""
     try:
-        with PILImage.open(row.path) as im:
-            im.load()
-            converted = im.convert("RGBA" if "A" in im.getbands() else "RGB")
-            converted.thumbnail((_PREVIEW_SIDE, _PREVIEW_SIDE))
-            buf = BytesIO()
-            converted.save(buf, format="PNG")
-            return buf.getvalue()
-    except OSError:
-        return None
+        data, mime, cells = core.render_view(asset_ids, max_px)
+    except HTTPException:
+        return []
+    return [ImageContent(type="image", data=base64.b64encode(data).decode(), mime_type=mime),
+            TextContent(type="text", text=json.dumps(cells))]
 
 
 def _result(data: Any, *, assets: Iterable[dict[str, Any]] = (),
             inline: bool = False) -> CallToolResult:
     content: list[Any] = [TextContent(type="text", text=json.dumps(data))]
+    shown: list[int] = []
     for asset in assets:
         asset_id = asset.get("id")
         if not isinstance(asset_id, int):
@@ -140,10 +129,10 @@ def _result(data: Any, *, assets: Iterable[dict[str, Any]] = (),
         content.append(ResourceLink(name=f"asset-{asset_id}", uri=f"brush://assets/{asset_id}",
                                     mime_type="application/json",
                                     description=str(asset.get("file_url") or "")))
-        if inline and asset.get("kind") == "image":
-            png = _preview_png(asset_id)
-            if png is not None:
-                content.append(Image(data=png, format="png").to_image_content())
+        if asset.get("kind") == "image" and not asset.get("trashed"):
+            shown.append(asset_id)
+    if inline and shown:
+        content.extend(_view(shown[:core.VIEW_MAX_ASSETS], core.VIEW_DEFAULT_PX))
     return CallToolResult(content=content, structured_content=data)
 
 
@@ -513,10 +502,27 @@ async def search_assets(
     return _result(found)
 
 
+@_tool("View assets", "read")
+async def view_assets(
+    asset_ids: Annotated[list[int], Field(min_length=1, max_length=core.VIEW_MAX_ASSETS)],
+    max_px: Annotated[int, Field(ge=core.VIEW_MIN_PX, le=core.VIEW_MAX_PX)]
+    = core.VIEW_DEFAULT_PX,
+) -> CallToolResult:
+    """Look at images cheaply: one is downsized to max_px; several become one contact sheet,
+    each cell labelled with its asset id. The text maps cells to ids, sizes and prompts."""
+    data, mime, cells = await asyncio.to_thread(core.render_view, asset_ids, max_px)
+    return CallToolResult(
+        content=[TextContent(type="text", text=json.dumps(cells)),
+                 ImageContent(type="image", data=base64.b64encode(data).decode(),
+                              mime_type=mime)],
+        structured_content=cells,
+    )
+
+
 @_tool("Fetch an asset", "read")
 async def fetch_asset(asset_id: int) -> CallToolResult:
-    """An image's full-resolution bytes and its record, for clients that cannot fetch
-    file_url with the API token. Up to 16 MB; videos only through file_url."""
+    """Full-resolution bytes, up to 16 MB. To look, use view_assets; to save to disk, export
+    files."""
     data, mime, view = await asyncio.to_thread(core.asset_bytes, asset_id)
     fmt = mime.split("/", 1)[1] if "/" in mime else "png"
     return CallToolResult(
@@ -529,10 +535,8 @@ async def fetch_asset(asset_id: int) -> CallToolResult:
 @_tool("Import an asset", "additive")
 async def import_asset(
     paths: Annotated[list[str] | None, Field(description=(
-        "1-50 image files on this machine; ~ and Windows paths under WSL work. Each is "
-        "imported or listed in failed."))] = None,
-    data_url: Annotated[str | None, Field(description="Instead of paths: data:image/...;"
-                                                      "base64,... http URLs are refused.")]
+        "1-50 local image files; ~ and, under WSL, Windows paths work."))] = None,
+    data_url: Annotated[str | None, Field(description="Or one data:image/...;base64 URL.")]
     = None,
     role: Literal["source", "mask"] = "source",
     source_asset_id: Annotated[int | None, Field(description="mask: the image it is for; "
@@ -542,8 +546,8 @@ async def import_asset(
                                                               "new name is created.")] = None,
     filename: str = "",
 ) -> CallToolResult:
-    """Add images from files, or one image or mask (white = change) from a data URL, to the
-    gallery and get asset ids for intents, jobs and reference sets. Up to 40 MB a file."""
+    """Add images, or one mask (white = change), to the gallery from file paths or a data
+    URL and get asset ids. A file that fails is listed in failed; the rest are kept."""
     if (paths is None) == (data_url is None):
         raise RequestError(400, "send paths or data_url, exactly one", code="invalid_request",
                            field="paths")
@@ -694,10 +698,9 @@ async def export(
         "docs/api.md#sprite-sheets-and-atlases."))] = None,
     artifact: int | None = None,
 ) -> CallToolResult:
-    """Save images where you are working: files writes assets into a folder, atomically and
-    never over an existing file unless overwrite, and answers with each path, size and
-    pixel size. Also sprite sheets and atlases from a variant set as artifacts; artifact and
-    fetch read one."""
+    """files: save assets into a folder where you work (atomic; never replaces a file unless
+    overwrite); answers with paths, bytes and sizes. sprites: sheets from a variant set as
+    artifacts; artifact and fetch read one."""
     if action == "files":
         ids = core.need(asset_ids, "asset_ids", action)
         folder = core.need(dir, "dir", action)

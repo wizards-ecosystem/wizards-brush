@@ -462,6 +462,7 @@ The other asset routes:
 | `GET /api/assets?q=&kind=&generator=&collection_id=&sort=newest&limit=&cursor=` | Search the gallery, as above (`semantic=true` ranks by meaning when embeddings are available) |
 | `GET /api/assets/{id}` | One asset, with its generation metadata (`meta`) |
 | `POST /api/assets/export` | `{"ids": [...]}` returns a ZIP with a library manifest; privacy settings apply |
+| `GET /api/assets/view?ids=907,908&max_px=768` | One image downsized (JPEG, or PNG when transparent), or 2 to 24 as a contact sheet labelled by asset id; `X-Brush-Cells` maps each cell's box to its asset id. The MCP `view_assets` tool returns the same picture |
 | `DELETE /api/assets/{id}` | Move to trash |
 | `POST /api/assets/bulk-delete` | Move many to trash |
 | `POST /api/assets/restore` | Restore from trash |

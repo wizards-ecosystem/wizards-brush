@@ -11,10 +11,15 @@ The app has to be running (`make dev` or `make start`) before a client connects.
 
 1. `capabilities` once. It lists what can run where, the saved characters,
    outfits, styles and scenes by id, the intent vocabulary and the limits.
-2. `turn` with an intent. The server compiles it into jobs, queues them and
+2. `import_asset` with `paths` for any image you start from, such as a
+   reference or a picture to edit. The answer gives each one's asset id.
+3. `turn` with an intent. The server compiles it into jobs, queues them and
    waits up to 55 seconds.
-3. `session` `read_turn` (or `job` `wait`) until `settled` is true, then
-   `fetch_asset`, `annotate_assets` or `evaluate` the outputs.
+4. `session` `read_turn` (or `job` `wait`) until `settled` is true.
+   `view_assets` shows the outputs as one labelled contact sheet to choose
+   from; `annotate_assets` and `evaluate` record and check them.
+5. `export` `files` writes the chosen images into the folder you are working
+   in, such as `assets/hero.png`.
 
 A saved character and outfit, then six more of the same, is two calls after
 discovery:
@@ -125,7 +130,8 @@ then any Host that presents the token is accepted. See
 | `run` | One job a turn cannot express: a kind with exact settings, a preset, or a saved recipe. |
 | `job` | A job by id: get, wait, cancel, retry or replay. |
 | `search_assets` | Find gallery assets by text, rating, favourite, collection or meaning; list the trash. |
-| `fetch_asset` | An image's full-resolution bytes, up to 16 MB. |
+| `view_assets` | Look at one image downsized, or several as one contact sheet labelled by asset id. |
+| `fetch_asset` | An image's full-resolution bytes, up to 16 MB, for clients that need them inline. |
 | `import_asset` | Add images from file paths (or one from a data URL), or a mask, and get their asset ids. |
 | `annotate_assets` | Rate, favourite, tag, file into collections, trash or restore. |
 | `evaluate` | What the checks found on an image; run them again; list and run proposed fixes. |
@@ -159,8 +165,10 @@ answer `next_offset`, which is null on the last page. `search_assets` pages
 with `cursor` and `next_cursor` instead, at most 50 a page.
 
 Results are compact: ids, status, sizes, `file_url` and evaluation summaries.
-`full: true` returns whole records (params, metadata, plans). Image bytes come
-only from `fetch_asset`, or as 512 px previews with `inline_images: true`.
+`full: true` returns whole records (params, metadata, plans). Pictures come
+from `view_assets`, or from `inline_images: true` on `turn`, `run`, `job` and
+`session`, which attaches the same view of the outputs. Files go to disk with
+`export` `files`; `fetch_asset` is the full-resolution fallback.
 
 ### capabilities
 
@@ -264,15 +272,32 @@ settles, `settled` is false. `timeout` waits for that. Saved outputs are kept.
 `semantic: true` ranks by meaning. At most 50 a page; pass `next_cursor` as
 `cursor`. `trashed: true` lists the trash.
 
+### view_assets
+
+```json
+{"asset_ids": [907, 908, 909, 910], "max_px": 768}
+```
+
+One id: that image shrunk so its longest side is at most `max_px` (128 to
+2048, default 768), as JPEG, or PNG when it has transparency. Two to 24 ids:
+one contact sheet in the order given, a grid of square cells with each asset
+id in a label in the cell's top-left corner, at most twice `max_px` on its
+longest side. The text answer is
+`{view, width, height, mime_type, bytes, cells}`, where each cell has its
+`asset_id`, its `box` `[x, y, width, height]` in the picture, the asset's own
+`width` and `height`, and the first 100 characters of its `prompt`. Videos are
+refused; fetch them from `file_url`.
+
 ### fetch_asset
 
 ```json
 {"asset_id": 907}
 ```
 
-For clients that cannot send the API token to `file_url`. Images over 16 MB
-and videos are refused with the `file_url` to use; credentials never go into
-a URL.
+The original bytes inline, for clients that need them. To look at a result,
+`view_assets` is smaller; to put it in a project, `export` `files` writes it
+there. Images over 16 MB and videos are refused with the `file_url` to use;
+credentials never go into a URL.
 
 ### import_asset
 
@@ -449,8 +474,9 @@ and `add_layer {base_revision, asset_id | job_id, from_layer}`.
 Results carry resource links (`brush://assets/{id}`) and `file_url`. The
 bytes stay on this machine until the client fetches them.
 `brush://assets/{id}` is a JSON resource (the asset record and `file_url`),
-not the image. `inline_images: true` attaches one PNG preview per image,
-at most 512 px on the long side.
+not the image. `inline_images: true` attaches the `view_assets` view of the
+answer's images at 768 px: the image itself when there is one, one contact
+sheet when there are several (up to 24), followed by its cell map as text.
 
 ### Errors
 

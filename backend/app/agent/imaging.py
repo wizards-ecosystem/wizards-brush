@@ -39,6 +39,78 @@ def fit(image: Image.Image, max_px: int | None) -> Image.Image:
     return out
 
 
+_SHEET_FACTOR = 2
+_GAP = 4
+_BACKGROUND = (32, 32, 32)
+_MATTE = (128, 128, 128, 255)
+
+
+def flat(image: Image.Image) -> Image.Image:
+    """RGB, with any transparency laid on neutral grey, as the gallery thumbnails are."""
+    if has_alpha(image):
+        rgba = image.convert("RGBA")
+        base = Image.new("RGBA", rgba.size, _MATTE)
+        base.alpha_composite(rgba)
+        return base.convert("RGB")
+    return image.convert("RGB")
+
+
+def view_bytes(image: Image.Image) -> tuple[bytes, str]:
+    """A view to look at: PNG when it is transparent, otherwise JPEG."""
+    buf = io.BytesIO()
+    if has_alpha(image):
+        image.convert("RGBA").save(buf, format="PNG", optimize=True)
+        return buf.getvalue(), "image/png"
+    image.convert("RGB").save(buf, format="JPEG", quality=85)
+    return buf.getvalue(), "image/jpeg"
+
+
+def _font(size: int) -> Any:
+    from PIL import ImageFont
+
+    try:
+        return ImageFont.load_default(size=size)
+    except (AttributeError, ImportError, OSError):
+        return ImageFont.load_default()
+
+
+def sheet_layout(count: int, max_px: int) -> tuple[int, int, int]:
+    """(columns, rows, cell side) for `count` cells within `max_px` times the sheet factor."""
+    import math
+
+    columns = math.ceil(math.sqrt(count))
+    rows = math.ceil(count / columns)
+    limit = max_px * _SHEET_FACTOR
+    cell = min(max_px, (limit - _GAP * (columns + 1)) // columns)
+    return columns, rows, cell
+
+
+def contact_sheet(images: list[Image.Image], labels: list[str],
+                  max_px: int) -> tuple[Image.Image, list[tuple[int, int, int, int]]]:
+    """A grid of `images` in order, each in a square cell with its label in the
+    top-left corner. Returns the sheet and each cell's (x, y, width, height)."""
+    from PIL import ImageDraw
+
+    columns, rows, cell = sheet_layout(len(images), max_px)
+    sheet = Image.new("RGB", (columns * cell + _GAP * (columns + 1),
+                              rows * cell + _GAP * (rows + 1)), _BACKGROUND)
+    draw = ImageDraw.Draw(sheet)
+    font = _font(max(12, cell // 12))
+    boxes: list[tuple[int, int, int, int]] = []
+    for index, (image, label) in enumerate(zip(images, labels, strict=True)):
+        x = _GAP + (index % columns) * (cell + _GAP)
+        y = _GAP + (index // columns) * (cell + _GAP)
+        shown = flat(fit(image, cell))
+        sheet.paste(shown, (x + (cell - shown.width) // 2, y + (cell - shown.height) // 2))
+        left, top, right, bottom = draw.textbbox((0, 0), label, font=font)
+        pad = max(3, (bottom - top) // 4)
+        draw.rectangle((x, y, x + right - left + 2 * pad, y + bottom - top + 2 * pad),
+                       fill=(0, 0, 0))
+        draw.text((x + pad - left, y + pad - top), label, font=font, fill=(255, 255, 255))
+        boxes.append((x, y, cell, cell))
+    return sheet, boxes
+
+
 def generation_text(image: Image.Image) -> dict[str, str]:
     """The text chunks a stored PNG carries that matter for export."""
     found: dict[Any, Any] = dict(getattr(image, "text", None) or image.info)
