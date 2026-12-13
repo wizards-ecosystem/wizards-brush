@@ -818,6 +818,7 @@ class Turn(SQLModel, table=True):
     submitted_at: datetime | None = None
     client: str = ""
     created_at: datetime = Field(default_factory=_now)
+    compiled_json: str | None = None
 
     @property
     def intent(self) -> dict[str, Any]:
@@ -834,6 +835,10 @@ class Turn(SQLModel, table=True):
     @property
     def selected(self) -> list[int]:
         return [int(i) for i in _json_or(self.selected_json, [])]
+
+    @property
+    def compiled(self) -> dict[str, Any] | None:
+        return _json_or(self.compiled_json, {}) or None
 
 
 class VariantRecipe(SQLModel, table=True):
