@@ -138,7 +138,18 @@ export function RemoteGpuControl() {
   const unresolved = UNRESOLVED.has(session.state);
   const minutes = Math.floor(session.elapsed_s / 60);
   const cost = session.cost_estimate_usd !== null ? `~$${session.cost_estimate_usd.toFixed(2)}` : null;
-  const rate = session.hourly_usd !== null ? `$${session.hourly_usd.toFixed(2)}/hr` : null;
+  const rate =
+    session.hourly_usd !== null
+      ? `$${session.hourly_usd.toFixed(2)}/hr`
+      : session.rate_per_hour != null
+        ? `${session.rate_per_hour} ${session.rate_unit ?? ""}/hr`
+        : null;
+  const balance = session.balance != null ? `${session.balance} ${session.rate_unit ?? ""} left` : null;
+  const idleStop =
+    session.idle_stop_in_s != null
+      ? `stops when idle in ${Math.ceil(session.idle_stop_in_s / 60)} min`
+      : null;
+  const disconnected = session.connection === "down";
   const checked = age(session.observed_at, readAt);
 
   return (
@@ -161,9 +172,16 @@ export function RemoteGpuControl() {
           </div>
         </div>
         {session.running ? (
-          <Button onClick={stop} disabled={busy}>
-            {unresolved ? "Retry stop" : "Stop"}
-          </Button>
+          <div className="flex gap-2">
+            {disconnected && !unresolved && (
+              <Button onClick={start} disabled={busy}>
+                Reconnect
+              </Button>
+            )}
+            <Button onClick={stop} disabled={busy}>
+              {unresolved ? "Retry stop" : "Stop"}
+            </Button>
+          </div>
         ) : (
           <Button onClick={start} disabled={busy || !session.can_provision}>
             Start GPU
@@ -174,10 +192,21 @@ export function RemoteGpuControl() {
         <div className="mt-2 text-xs opacity-70" data-testid="remote-gpu-cost">
           {minutes} min{rate ? ` · ${rate}` : ""}
           {cost ? ` · ${cost} so far (estimate)` : ""}
+          {balance ? ` · ${balance}` : ""}
+          {idleStop ? ` · ${idleStop}` : ""}
           {session.possibly_billing && unresolved ? " · may still be billing" : ""}
         </div>
       ) : (
-        rate && <div className="mt-2 text-xs opacity-70">Billed per second while running, about {rate}.</div>
+        <>
+          {session.notice && (
+            <div className="mt-2 text-xs opacity-70" data-testid="remote-gpu-notice">
+              {session.notice}
+            </div>
+          )}
+          {rate && (
+            <div className="mt-2 text-xs opacity-70">Billed per second while running, about {rate}.</div>
+          )}
+        </>
       )}
       {session.running && (checked || session.observe_error) && (
         <div className="mt-1 text-[11px] opacity-60" data-testid="remote-gpu-observed">

@@ -14,6 +14,7 @@ start.sh
 backend
 docs/agents.md
 docs/api.md
+docs/colab.md
 docs/model-licenses.md
 docs/network-security.md
 docs/remote-gpu.md

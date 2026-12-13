@@ -35,12 +35,20 @@ free disk, queue depth, the kinds it runs and whether it runs another build.
 
 The host must resolve each model slot the way the client does: a job whose
 model differs is refused with 409 rather than run on another model. Configure
-the same slots in both `.env` files, or let the Runpod provisioner pass this
-install's slots to the pod ([Runpod](runpod.md)).
+the same slots in both `.env` files, or let a provisioner pass this install's
+slots to the host ([Runpod](runpod.md), [Colab](colab.md)).
 
-A Colab runtime allows one SSH connection at a time, so a port forward to a
-host there occupies it. Nothing in the app assumes a second SSH channel to the
-same session.
+## Letting the app start the host
+
+`REMOTE_GPU_PROVISIONER` lets the app start, connect to and stop a session host
+for you, only when you press Start:
+
+- `runpod` rents a pod that runs the published image ([Runpod](runpod.md)).
+- `colab` creates a session on your Colab account with the Colab CLI, uploads
+  this install's files, installs them, and connects through an SSH port forward
+  on loopback ([Colab](colab.md)). A Colab runtime allows one SSH connection at
+  a time, so the forward occupies it; nothing in the app assumes a second SSH
+  channel to the same session.
 
 ## The container image
 
@@ -126,7 +134,9 @@ resident at a time, and loading one releases the component store's models.
 
 ## Operational notes
 
-- **No idle watchdog.** Teardown is Start/Stop plus the clean-shutdown hook.
+- **Idle stop only on Colab.** A Runpod pod is stopped by Stop or the
+  clean-shutdown hook; a Colab session the app started is also stopped after
+  `COLAB_IDLE_STOP_MINUTES` with no remote job.
 - **The `colab_a100` generator id keeps its name.** It is written into every
   remote asset ever made. The labels say "Remote GPU" instead.
 - HunyuanVideo is disabled in the public starter configuration. Its Tencent
