@@ -1,12 +1,13 @@
 """Local image generator for a 16 GB-class GPU — model-agnostic.
 
 Loads whatever model id it's asked for — the `model_variant` control picks one
-from the catalogue in `variants.py` (Z-Image Turbo/base, Chroma, FLUX.1-dev) — by
-resolving its pipeline class from the repo's model_index.json, quantizing to
-4-bit at the pipeline level
-(bitsandbytes) and enabling CPU offload so a multi-billion-param DiT fits in 16 GB.
-Img2img/inpaint reuse the same loaded components. Only ONE model is resident at a
-time — switching variants drops the old one first (a swap costs a full reload).
+from the catalogue in `variants.py` — as a set of components held in one store
+(`components.py`): a component two models name (FLUX.2 klein's and Z-Image's
+Qwen3 encoder) is loaded once. Before a load, `engine.residency` plans what to
+keep, evict and load, and whether the model sits on the GPU or is offloaded,
+from component sizes and the device's free memory. Quantised components are
+read from a pre-quantised artifact after their first load (`quantcache.py`).
+Img2img/inpaint/reference editing reuse the same resident components.
 
 Heavy imports are lazy so the web process starts instantly.
 """
@@ -19,6 +20,8 @@ import json
 import math
 import threading
 from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
 from typing import Any, NamedTuple
 
 from huggingface_hub import hf_hub_download
@@ -26,19 +29,21 @@ from PIL import Image
 
 from .. import log
 from ..config import settings
+from ..engine import residency
 from ..engine.families import FamilySpec, Guidance, Operation, by_class
 from ..engine.identify import family_key, for_model, refusal
-from ..errors import is_oom, raise_non_oom
+from ..engine.residency import ComponentKey, OffloadMode, Placement
+from ..errors import is_oom
 from ..model_sources import revision_for
 from ..modelprobe import short_name
 from ..utils.io import fit_image
-from . import offload
+from . import components, offload
 from .base import GPU_LOCK, LoadReporter, dims_for_ratio, res_for, setup_hf_env
+from .components import Assembly
 
 logger = log.get("local_image")
 
-# model id -> {"components": ..., "classes": ..., "how": ...}. One entry max.
-_STATE: dict[str, dict] = {}
+_STORE = components.Store()
 # Guards the lazy load so a startup warm-up and a first user request can't both
 # trigger a (very expensive) double load.
 _LOAD_LOCK = threading.Lock()
@@ -123,38 +128,32 @@ def resolve_model(variant: str | None) -> str:
 
 
 def free_all(reason: str = "") -> None:
-    """Drop every resident pipeline and release the GPU allocator's cache.
+    """Drop every resident component and release the GPU allocator's cache.
 
     Called after an out-of-memory failure. Without it the next job inherits a
-    fragmented allocator and a model still holding VRAM, so it fails too and the
+    fragmented allocator and models still holding VRAM, so it fails too and the
     problem looks like the app rather than the one oversized request. Training
-    calls it too, before it takes the whole card.
+    calls it too, before it takes the whole card. The shared device lock makes
+    this atomic with a local generation; it is an RLock so the local OOM path
+    can enter it again.
     """
-    # A remote-lane error used to clear this dict between a local `_get()` and
-    # `_apply_loras()`.  The latter recreated an empty stub with setdefault(),
-    # and every later job then failed on `entry["components"]` until restart.
-    # The shared device lock makes state eviction atomic with local generation;
-    # it is an RLock so the local OOM path can safely enter it again.
     with GPU_LOCK:
-        _STATE.clear()
+        _STORE.clear()
         _CONTROLNET.clear()
         _free()
     logger.info("released resident pipelines%s", f": {reason}" if reason else "")
 
 
-def resident_model() -> str | None:
-    """The model id currently loaded on the GPU, or None if nothing is.
-
-    `_STATE` holds at most one entry by construction — `_get()` clears it before
-    loading a different model — so this is the whole answer, not a sample of it.
+def resident_models() -> tuple[str, ...]:
+    """Model ids that would run now without loading anything, most recently used first.
 
     Read without the load lock on purpose. The scheduler uses this to decide
     which queued job to run next, and blocking every dequeue behind a lock held
-    across a 90-second model load would be far worse than acting on a value that
-    is a moment stale. A wrong answer costs one avoidable swap; a held lock
-    costs the whole queue.
+    across a model load would be far worse than acting on a value that is a
+    moment stale. A wrong answer costs one avoidable load; a held lock costs the
+    whole queue.
     """
-    return next(iter(_STATE), None)
+    return _STORE.resident_models()
 
 
 def resolve_classes(model: str, *, local_files_only: bool = False):
@@ -224,40 +223,81 @@ _RAM_WAIT_TRIES = 6
 _RAM_WAIT_SECONDS = 5.0
 
 
-def _await_host_ram(model: str, quant: str, rep: LoadReporter) -> None:
+def _host_need(lay: components.Layout, plan: residency.Plan) -> int:
+    """Host memory a load under `plan` holds, from the same header sizes as the plan.
+
+    Every load streams its weights through host memory one file at a time, so
+    the largest shard still to load (at bf16, before quantisation) is in
+    transit at once. Offloaded components then live in host memory for good.
+    """
+    loading = [p for p in lay.parts if p.key in plan.load]
+    if not loading:
+        return 0
+    need = max(p.transit for p in loading)
+    if plan.placement is Placement.OFFLOAD:
+        need += sum(p.estimate for p in lay.parts)
+    from . import vram
+
+    return int(need * vram.HOST_SAFETY)
+
+
+def host_ram_shortfall(model: str) -> tuple[int, int] | None:
+    """(needed, available) when the host could not back loading `model` onto the GPU now.
+
+    Advisory and torch-free: it assumes the planned GPU placement and the
+    configured quantisation, and answers None whenever either number is unknown
+    (a model not downloaded yet has no headers to read).
+    """
+    from . import vram
+
+    try:
+        snapshot = _snapshot(model, local_files_only=True)
+        quant = "4bit" if settings.local_quant == "nunchaku" else settings.local_quant
+        lay = components.layout(model, snapshot, _quantized_roles(model), quant)
+    except Exception:  # noqa: BLE001 — an estimate must never raise
+        return None
+    loading = [p for p in lay.parts if p.key not in _STORE.entries]
+    free = vram.free_host_ram_bytes()
+    if not loading or free is None:
+        return None
+    need = int(max(p.transit for p in loading) * vram.HOST_SAFETY)
+    return (need, free) if need > free else None
+
+
+def _await_host_ram(model: str, need: int, rep: LoadReporter) -> None:
     """Block until the host can back this load. Raise only if it never can.
 
-    Failing the job on the first look was wrong: a model swap frees gigabytes a
+    Failing the job on the first look was wrong: an eviction frees gigabytes a
     moment later, and a job that is merely early would be marked failed forever
     for a condition that had already passed. So this retries, releasing memory
     between attempts, and reports the wait so it is visible rather than looking
-    like a hang.
-
-    It still gives up eventually. Waiting without limit on memory that is never
-    coming back is a stalled queue with no explanation, which is worse than a
-    job that failed for a stated reason.
+    like a hang. It still gives up eventually: waiting without limit on memory
+    that is never coming back is a stalled queue with no explanation.
     """
     import time
 
     from . import vram
 
+    if need <= 0:
+        return
+    free = None
     for attempt in range(_RAM_WAIT_TRIES):
-        short = vram.host_ram_shortfall(model, quant)
-        if short is None:
+        free = vram.free_host_ram_bytes()
+        if free is None or free >= need:
             return
-        need, free = short
         if attempt == 0:
             logger.info("%s needs ~%.1f GB and %.1f GB is free — waiting for memory",
                         short_name(model), need / 1024 ** 3, free / 1024 ** 3)
         rep.stage("waiting", f"for system memory ({free / 1024 ** 3:.1f} of "
                              f"{need / 1024 ** 3:.1f} GB free)")
-        _free()                                  # includes malloc_trim
+        _free()
         time.sleep(_RAM_WAIT_SECONDS)
-
-    need, free = vram.host_ram_shortfall(model, quant) or (0, 0)
+    free = vram.free_host_ram_bytes()
+    if free is None or free >= need:
+        return
     raise RuntimeError(
         f"{short_name(model)} needs about {need / 1024 ** 3:.1f} GB of system RAM to load "
-        f"with {quant} and only {free / 1024 ** 3:.1f} GB came free after waiting "
+        f"and only {free / 1024 ** 3:.1f} GB came free after waiting "
         f"{int(_RAM_WAIT_TRIES * _RAM_WAIT_SECONDS)}s. Close what else is running, pick a "
         f"smaller model, or give the VM more memory.")
 
@@ -290,10 +330,10 @@ def _prefetch_model(model: str, rep: LoadReporter, *, force_base: bool = False) 
     Returns True when a configured Nunchaku load must use the ordinary 4-bit
     transformer instead (missing checkpoint, or a prior materialization OOM).
     """
-    if _complete_entry(_STATE.get(model)):
+    if model in _STORE.assemblies:
         return force_base
     with _DOWNLOAD_LOCK:
-        if _complete_entry(_STATE.get(model)):
+        if model in _STORE.assemblies:
             return force_base
 
         from . import quant as q
@@ -338,264 +378,272 @@ def _prefetch_model(model: str, rep: LoadReporter, *, force_base: bool = False) 
 
 
 @contextlib.contextmanager
-def _model_locked(model: str, rep: LoadReporter):
-    """Yield cached components while holding the device, never during download."""
+def _model_locked(model: str, rep: LoadReporter, *, working: int = 0):
+    """Yield the model's components and classes while holding the device, never during download."""
     force_base = False
     while True:
         force_base = _prefetch_model(model, rep, force_base=force_base)
         GPU_LOCK.acquire()
         try:
-            components, classes = _get(
-                model,
-                rep,
-                local_files_only=True,
-                force_base=force_base,
-            )
+            components_, classes = _get(
+                model, rep, working=working, local_files_only=True, force_base=force_base)
         except _BasePrefetchRequired:
             GPU_LOCK.release()
             force_base = True
             continue
+        except BaseException:
+            GPU_LOCK.release()
+            raise
         try:
-            yield components, classes
+            yield components_, classes
         finally:
             GPU_LOCK.release()
         return
 
 
-def _load_base(
-    model: str,
-    report: LoadReporter | None = None,
-    *,
-    local_files_only: bool = False,
-    force_base: bool = False,
-) -> tuple[dict, tuple, dict[str, Any]]:
-    from . import variants
+def _snapshot(model: str, *, local_files_only: bool = False) -> Path:
+    """The cached snapshot directory of `model` at its pinned revision."""
+    return Path(hf_hub_download(
+        model, "model_index.json", token=settings.hf_token or None,
+        cache_dir=settings.hf_hub_path, local_files_only=local_files_only,
+        revision=revision_for(model))).parent
 
-    if (variant := variants.by_repo(model)) and (reason := variants.access_reason(variant.name)):
-        raise RuntimeError(reason)
-    setup_hf_env()
-    rep = report or LoadReporter(None)
-    rep.stage("resolving", model)
-    _assert_download_space(model, rep)
 
-    import torch
+def _quantized_roles(model: str) -> frozenset[str]:
+    """The components a quantisation applies to: the denoiser and the large text encoder."""
+    spec = for_model(model).spec
+    return frozenset(spec.quantizable if spec else ("transformer", "text_encoder"))
 
+
+def _layout(model: str, quant: str, *, local_files_only: bool) -> components.Layout:
+    if quant != "nunchaku":
+        return components.layout(model, _snapshot(model, local_files_only=local_files_only),
+                                 _quantized_roles(model), quant)
     from . import quant as q
+    from . import vram
 
-    resolved_quant = q.resolve_backend(model)
-    quant = "4bit" if force_base and resolved_quant == "nunchaku" else resolved_quant
-
-    # Before anything is read from disk. Quantizing shrinks what ends up on the
-    # card, not what streams through host RAM on the way there — a 4-bit load of
-    # a 12B model still peaked at 16.4 GB here and took the swap file with it.
-    # `from_pretrained` does not raise when the host runs out; the kernel OOM
-    # killer fires and, under WSL, takes the VM down. So the question has to be
-    # asked before the load, not caught after it.
-    _await_host_ram(model, quant, rep)
-    base_cls, img2img_cls, inpaint_cls = resolve_classes(
-        model, local_files_only=local_files_only)
-    how = ""
-    rep.stage("downloading", f"{model} ({quant})",
-              hint="first use of a model downloads several GB")
-
-    pipe = None
-    # SVDQuant: load the pre-quantized transformer separately and hand it to the
-    # pipeline, with the text encoder on bitsandbytes NF4 so the pair fits
-    # resident. This is the path that lets us skip CPU offload entirely.
-    if quant == "nunchaku":
-        try:
-            rep.stage("quantizing", "SVDQuant transformer")
-            transformer = q.load_transformer(model, local_files_only=local_files_only)
-            pipe = base_cls.from_pretrained(
-                model, transformer=transformer, torch_dtype=torch.bfloat16,
-                quantization_config=q.text_encoder_config(),
-                cache_dir=str(settings.hf_hub_path),
-                local_files_only=local_files_only,
-                revision=revision_for(model),
-                **_pipeline_policy(base_cls),
-            )
-            how = f"nunchaku-{q.precision()}"
-        except Exception as e:
-            # Nunchaku has two distinct failure modes and only one is a reason
-            # to degrade: the card being too small. A missing checkpoint, a bad
-            # model id or a wheel built for the wrong torch are all bugs, and
-            # falling back on them would hide the cause behind slower output.
-            if not is_oom(e) and not _is_missing_checkpoint(e):
-                raise
-            logger.warning("nunchaku unavailable (%s); falling back to 4bit.", e)
-            # The ordinary transformer was deliberately omitted from the
-            # prefetch. Release any partially materialized CUDA module, leave
-            # the device mutex, fetch that component, then re-enter cache-only.
-            if "transformer" in locals():
-                del transformer
-            _free()
-            if local_files_only:
-                raise _BasePrefetchRequired(str(e)) from e
-            pipe, quant = None, "4bit"
-
-    if pipe is None and quant in ("4bit", "fp8"):
-        try:
-            rep.stage("quantizing", f"bitsandbytes {quant}")
-            from diffusers.quantizers import PipelineQuantizationConfig
-
-            backend = "bitsandbytes_4bit" if quant == "4bit" else "bitsandbytes_8bit"
-            kwargs = (
-                {"load_in_4bit": True, "bnb_4bit_quant_type": "nf4", "bnb_4bit_compute_dtype": torch.bfloat16}
-                if quant == "4bit" else {"load_in_8bit": True}
-            )
-            qc = PipelineQuantizationConfig(
-                quant_backend=backend, quant_kwargs=kwargs,  # type: ignore[arg-type]
-                components_to_quantize=_quant_components(model),
-            )
-            pipe = base_cls.from_pretrained(
-                model,
-                torch_dtype=torch.bfloat16,
-                quantization_config=qc,
-                cache_dir=str(settings.hf_hub_path),
-                local_files_only=local_files_only,
-                revision=revision_for(model),
-                **_pipeline_policy(base_cls),
-            )
-            how = quant
-        except Exception as e:  # noqa: BLE001 — narrowed by raise_non_oom below
-            raise_non_oom(e)
-            logger.warning("%s needs more memory than is free (%s); "
-                           "falling back to bf16+offload.", quant, e)
-            pipe = None
-
-    if pipe is None:
-        # The last resort, and the one that can take the whole machine with it.
-        # Full-precision weights land in HOST RAM before anything reaches the
-        # GPU, and with LOCAL_OFFLOAD they stay there for the entire session.
-        # When the host cannot back that, `from_pretrained` does not raise: the
-        # kernel OOM killer fires, takes the process, and on WSL the VM with it.
-        # That is how a recoverable CUDA OOM turned into a repeated hard crash.
-        # Refuse with something the user can act on instead.
-        # Re-checked at bf16's own (much higher) requirement: we may have got
-        # here because a quantized load failed, and bf16 needs roughly twice
-        # what 4-bit did. Same wait-then-give-up as above.
-        _await_host_ram(model, "bf16", rep)
-        rep.stage("loading", "bf16 weights")
-        pipe = base_cls.from_pretrained(
-            model,
-            torch_dtype=torch.bfloat16,
-            cache_dir=str(settings.hf_hub_path),
-            local_files_only=local_files_only,
-            revision=revision_for(model),
-            **_pipeline_policy(base_cls),
-        )
-        how = how or "bf16"
-
-    # Nunchaku's transformer raises on offload, and does not need it: an INT4
-    # transformer plus an NF4 text encoder sits comfortably inside 16 GB, and
-    # avoiding the CPU<->GPU shuffle is where most of the speedup comes from.
-    rep.stage("placing", "moving weights to the GPU")
-    if quant == "nunchaku":
-        if settings.local_offload:
-            logger.info("LOCAL_OFFLOAD ignored: nunchaku keeps the transformer resident.")
-        pipe.to("cuda")
-    elif settings.local_offload:
-        pipe.enable_model_cpu_offload()
-        how += "+offload"
-    else:
-        pipe.to("cuda")
-
-    # First-block cache: worthwhile at >=20 steps (the quality variant); at the
-    # distilled Turbo's 6-9 steps it degrades output for ~no win, so it's opt-in.
-    if settings.fbcache_threshold > 0:
-        try:
-            from diffusers.hooks import FirstBlockCacheConfig
-
-            pipe.transformer.enable_cache(FirstBlockCacheConfig(threshold=settings.fbcache_threshold))
-            how += "+fbcache"
-        except Exception as e:  # noqa: BLE001 — cache is a bonus, never fatal
-            logger.warning("fbcache skipped: %s", e)
-
-    # Slicing (one batch item at a time) is always worth it: it costs nothing and
-    # removes batch size from the decode's peak. Tiling is decided per generation
-    # instead — see `_set_vae_tiling` — because it costs quality at the seams and
-    # is only needed when a full-frame decode genuinely will not fit.
-    if hasattr(pipe, "vae"):
-        with contextlib.suppress(Exception):  # optional, never fatal
-            pipe.vae.enable_slicing()
-        # channels-last helps the conv-heavy VAE; harmless if unsupported
-        with contextlib.suppress(Exception):
-            pipe.vae.to(memory_format=torch.channels_last)
-
-    rep.stage("ready", f"{model} [{how}]")
-    logger.info("loaded %s [%s] (%s)", model, how, base_cls.__name__)
-    return dict(pipe.components), (base_cls, img2img_cls, inpaint_cls), _init_config(pipe)
+    spec = for_model(model).spec
+    encoder_roles = frozenset({spec.large_text_encoder} if spec else {"text_encoder"})
+    lay = components.layout(model, _snapshot(model, local_files_only=local_files_only),
+                            encoder_roles, "4bit")
+    repo = q.NUNCHAKU_REPOS[model]
+    estimate = vram.snapshot_weight_bytes(
+        repo, filename_glob=q.checkpoint_pattern(model), largest_match_only=True) or 0
+    transformer = components.Part(
+        role="transformer", library="nunchaku", class_name="NunchakuZImageTransformer2DModel",
+        directory=lay.snapshot / "transformer",
+        key=ComponentKey(repo, "transformer", f"r{q.DEFAULT_RANK}", "nunchaku"),
+        quant="nunchaku", estimate=estimate, transit=estimate)
+    parts = (*(p for p in lay.parts if p.role != "transformer"), transformer)
+    aux = {k: v for k, v in lay.aux.items() if k != "transformer"}
+    return replace(lay, parts=parts, aux=aux)
 
 
-def _init_config(pipe: Any) -> dict[str, Any]:
-    """Scalar constructor settings the checkpoint declared, which `components` omits.
-
-    `DiffusionPipeline.components` holds modules only, so `cls(**components)`
-    falls back to every optional argument's default. A step-distilled FLUX.2
-    klein rebuilt that way reports `is_distilled=False` and runs real CFG at
-    any guidance above 1, which the checkpoint was not distilled for.
-    """
-    try:
-        parameters = inspect.signature(type(pipe).__init__).parameters
-    except (TypeError, ValueError):
-        return {}
-    config = getattr(pipe, "config", None) or {}
-    return {
-        name: config[name] for name, param in parameters.items()
-        if param.default is not inspect.Parameter.empty and name in config
-        and isinstance(config[name], (bool, int, float, str))
-    }
-
-
-def _pipeline(cls: type, components: dict, model: str) -> Any:
-    """A pipeline of `cls` over the resident components: no weights are copied or cast."""
-    declared = (_STATE.get(model) or {}).get("init_config", {})
-    try:
-        accepted = set(inspect.signature(cls).parameters)
-    except (TypeError, ValueError):
-        accepted = set()
-    extra = {name: value for name, value in declared.items()
-             if name in accepted and name not in components}
-    return cls(**components, **extra)
+def _planned_bytes(part: components.Part) -> int:
+    """A component's device bytes: measured when it has been loaded, else from its headers."""
+    return _STORE.measured.get(part.key) or part.estimate
 
 
 def _get(
     model: str,
     report: LoadReporter | None = None,
     *,
+    working: int = 0,
     local_files_only: bool = False,
     force_base: bool = False,
 ) -> tuple[dict, tuple]:
-    # Double-checked under the load lock: the fast path skips locking once loaded.
-    if not _complete_entry(_STATE.get(model)):
-        with _LOAD_LOCK:
-            if not _complete_entry(_STATE.get(model)):
-                old = next(iter(_STATE), None)
-                if old is not None:  # a different model is resident — drop it first
-                    logger.info("swapping local model %s → %s", old, model)
-                    if report is not None:
-                        report.stage("swapping", f"{short_name(old)} → {short_name(model)}")
-                    _STATE.clear()
-                    # The optional ControlNet is tied to the Turbo components.
-                    # Keeping it resident after a switch to SDXL/Flux wastes
-                    # VRAM on a model with which it can never be used.
-                    _CONTROLNET.clear()
-                _free()
-                comp, classes, init_config = _load_base(
-                    model,
-                    report,
-                    local_files_only=local_files_only,
-                    force_base=force_base,
-                )
-                _STATE[model] = {"components": comp, "classes": classes,
-                                 "init_config": init_config}
-    entry = _STATE[model]
-    return entry["components"], entry["classes"]
+    """Make `model` runnable for a request needing `working` bytes, and return its parts.
+
+    Plans first (what to keep, evict and load, and where), then evicts and loads
+    only what the plan names. A model already assembled whose plan loads nothing
+    returns at once, after any evictions its request needs room for.
+    """
+    from . import quant as q
+    from . import vram
+
+    rep = report or LoadReporter(None)
+    with _LOAD_LOCK:
+        resolved = q.resolve_backend(model)
+        quant = "4bit" if force_base and resolved == "nunchaku" else resolved
+        lay = _layout(model, quant, local_files_only=local_files_only)
+        needed = {p.key: _planned_bytes(p) for p in lay.parts}
+        mode = OffloadMode.OFF if quant == "nunchaku" else settings.local_offload
+        try:
+            plan = residency.plan(needed, _STORE.residents(), free=vram.free_vram_bytes(),
+                                  working=working, mode=mode, label=short_name(model))
+        except residency.DoesNotFit:
+            if quant == "nunchaku":
+                raise _BasePrefetchRequired("the SVDQuant transformer does not fit") from None
+            raise
+        if plan.evict:
+            dropped = _STORE.evict(plan.evict)
+            gone = [short_name(m) for m in dropped if m != model] or ["unused components"]
+            logger.info("evicting %s for %s", ", ".join(gone), model)
+            rep.stage("swapping", f"freeing {', '.join(gone)} for {short_name(model)}")
+            _CONTROLNET.clear()
+            _free()
+        if model in _STORE.assemblies and not plan.load:
+            _STORE.touch(model)
+            return _STORE.components(model), _STORE.assemblies[model].classes
+
+        rep.stage("resolving", model)
+        _await_host_ram(model, _host_need(lay, plan), rep)
+        if plan.placement is Placement.OFFLOAD:
+            logger.warning("offloading %s to the CPU: %s", model, plan.reason)
+            rep.stage("placing", f"CPU offload for {short_name(model)}: {plan.reason}")
+        for part in lay.parts:
+            if part.key in plan.load:
+                module, size = _load_part(model, part, plan.placement, rep,
+                                          local_files_only=local_files_only)
+                _STORE.add(part.key, module, size, plan.placement)
+        classes = resolve_classes(model, local_files_only=True)
+        aux = _load_aux(lay)
+        assembly = Assembly(
+            model=model, keys={p.role: p.key for p in lay.parts}, aux=aux, classes=classes,
+            init_config=lay.init_config, placement=plan.placement,
+            shared=frozenset(p.role for p in lay.parts if p.shared),
+            offload_reason=plan.reason if plan.placement is Placement.OFFLOAD else "")
+        _STORE.assemble(assembly)
+        if plan.placement is Placement.OFFLOAD:
+            offload.enable_for_pipeline(_pipeline(classes[0], _STORE.components(model), model))
+        how = ", ".join(sorted({p.quant for p in lay.parts}))
+        rep.stage("ready", f"{model} [{how}, {plan.placement}]")
+        logger.info("loaded %s [%s, %s] (%s)", model, how, plan.placement, lay.pipeline_class)
+        return _STORE.components(model), classes
 
 
-def _complete_entry(entry: dict | None) -> bool:
-    """Whether a resident-cache row is usable, not merely present."""
-    return bool(entry and "components" in entry and "classes" in entry)
+def _bnb_settings(quant: str) -> dict[str, str]:
+    if quant == "4bit":
+        return {"backend": "bitsandbytes", "load_in_4bit": "true", "quant_type": "nf4",
+                "compute_dtype": "bfloat16"}
+    return {"backend": "bitsandbytes", "load_in_8bit": "true"}
+
+
+def _bnb_config(library: str, quant: str) -> Any:
+    import torch
+
+    kwargs: dict[str, Any] = (
+        {"load_in_4bit": True, "bnb_4bit_quant_type": "nf4",
+         "bnb_4bit_compute_dtype": torch.bfloat16}
+        if quant == "4bit" else {"load_in_8bit": True})
+    if library == "diffusers":
+        from diffusers import BitsAndBytesConfig as DiffusersConfig
+
+        return DiffusersConfig(**kwargs)
+    from transformers import BitsAndBytesConfig as TransformersConfig
+
+    return TransformersConfig(**kwargs)
+
+
+def _load_part(model: str, part: components.Part, placement: Placement, rep: LoadReporter,
+               *, local_files_only: bool) -> tuple[Any, int]:
+    """Load one component onto the GPU, from its pre-quantised artifact when there is one.
+
+    Returns the module and the device bytes it measured. Under offload the
+    module ends on the CPU, so the plan's peak is one component at a time.
+    """
+    import importlib
+
+    import torch
+
+    from . import quant as q
+    from . import quantcache, vram
+
+    before = vram.allocated_bytes()
+    fields: dict[str, Any] | None = None
+    module: Any = None
+    if part.quant == "nunchaku":
+        rep.stage("quantizing", "SVDQuant transformer")
+        try:
+            module = q.load_transformer(model, local_files_only=local_files_only)
+        except Exception as e:
+            if not is_oom(e) and not _is_missing_checkpoint(e):
+                raise
+            logger.warning("nunchaku unavailable (%s); falling back to 4bit.", e)
+            _free()
+            raise _BasePrefetchRequired(str(e)) from e
+    else:
+        cls = getattr(importlib.import_module(part.library), part.class_name)
+        device = {"": torch.cuda.current_device()}
+        if part.quant in ("4bit", "fp8"):
+            fields = quantcache.identity(
+                repo=model, component=part.role, revision=part.key.revision,
+                class_name=part.class_name, quant=_bnb_settings(part.quant))
+            found = quantcache.lookup(fields)
+            if found is not None:
+                rep.stage("loading", f"pre-quantised {part.role} for {short_name(model)}")
+                try:
+                    module = cls.from_pretrained(found[0], torch_dtype=torch.bfloat16,
+                                                 device_map=device)
+                    fields = None
+                except Exception as e:
+                    if is_oom(e):
+                        raise
+                    logger.warning("pre-quantised %s unreadable (%s); quantising again",
+                                   part.role, e)
+                    quantcache.discard(found[0])
+                    module = None
+                    _free()
+            if module is None:
+                rep.stage("quantizing", f"bitsandbytes {part.quant} {part.role}")
+                module = cls.from_pretrained(
+                    part.directory, torch_dtype=torch.bfloat16,
+                    quantization_config=_bnb_config(part.library, part.quant), device_map=device)
+        else:
+            rep.stage("loading", f"{part.role} for {short_name(model)}")
+            module = cls.from_pretrained(part.directory, torch_dtype=torch.bfloat16)
+            if placement is Placement.GPU:
+                module.to("cuda")
+        module.eval()
+        if part.role == "vae":
+            with contextlib.suppress(Exception):
+                module.enable_slicing()
+            with contextlib.suppress(Exception):
+                module.to(memory_format=torch.channels_last)
+        if part.role == "transformer" and settings.fbcache_threshold > 0:
+            try:
+                from diffusers.hooks import FirstBlockCacheConfig
+
+                module.enable_cache(FirstBlockCacheConfig(threshold=settings.fbcache_threshold))
+            except Exception as e:  # noqa: BLE001 — cache is a bonus, never fatal
+                logger.warning("fbcache skipped: %s", e)
+    size = (vram.allocated_bytes() - before) or part.estimate
+    if fields is not None:
+        rep.stage("caching", f"writing pre-quantised {part.role} for the next load",
+                  hint="once per model and library version")
+        quantcache.write(module, fields, size)
+    if placement is Placement.OFFLOAD:
+        module.to("cpu")
+        _free()
+    return module, size
+
+
+def _load_aux(lay: components.Layout) -> dict[str, Any]:
+    """Tokenizers, schedulers and declared-absent parts: host-only, loaded per assembly."""
+    import importlib
+
+    out: dict[str, Any] = {}
+    for role, declared in lay.aux.items():
+        if declared is None:
+            out[role] = None
+            continue
+        library, class_name = declared
+        cls = getattr(importlib.import_module(library), class_name)
+        out[role] = cls.from_pretrained(lay.snapshot / role)
+    return out
+
+
+def _pipeline(cls: type, components_: dict, model: str) -> Any:
+    """A pipeline of `cls` over the resident components: no weights are copied or cast."""
+    assembly = _STORE.assemblies.get(model)
+    declared = {**(assembly.init_config if assembly else {}), **_pipeline_policy(cls)}
+    try:
+        accepted = set(inspect.signature(cls).parameters)
+    except (TypeError, ValueError):
+        accepted = set()
+    extra = {name: value for name, value in declared.items()
+             if name in accepted and name not in components_}
+    return cls(**components_, **extra)
 
 
 def _pipeline_policy(cls: type) -> dict[str, object]:
@@ -610,12 +658,6 @@ def _pipeline_policy(cls: type) -> dict[str, object]:
     except (TypeError, ValueError):
         return {}
     return {"add_watermarker": False} if "add_watermarker" in params else {}
-
-
-def _quant_components(model: str) -> list[str]:
-    """Architecture-specific component names understood by Diffusers."""
-    spec = for_model(model).spec
-    return list(spec.quantizable) if spec else ["transformer", "text_encoder"]
 
 
 def _supported_call_kwargs(pipe: Any, values: dict[str, Any]) -> dict[str, Any]:
@@ -732,18 +774,28 @@ def _apply_loras(pipe, model: str, loras: list[dict]) -> LoraResult:
     """Activate `loras` on the resident pipeline. Returns a description for the
     log plus the adapters that were requested and did not apply.
 
-    Adapters attach to the shared transformer that `_pipe_for` hands out, so
-    they persist between generations and MUST be reset every call — otherwise
-    the next prompt silently inherits the previous one's style. Loaded files are
-    cached per resident model; a model swap clears _STATE and takes them with it.
+    Adapters attach to the resident components every pipeline of this model is
+    built over, so they persist between generations and MUST be reset every
+    call — otherwise the next prompt silently inherits the previous one's style.
+    The bookkeeping lives on the model's assembly, and the store evicts the
+    components carrying adapters together with it. A component another model
+    may share must never carry an adapter, so a pipeline that would load one
+    into a shared component is refused before anything is loaded.
     """
     from .. import loras as lora_lib
     from ..modelprobe import compatible
     from . import loraconv, variants
 
-    entry = _STATE.get(model)
-    if entry is None or not _complete_entry(entry):
+    assembly = _STORE.assemblies.get(model)
+    if assembly is None:
         raise RuntimeError("resident model state vanished before LoRAs could be applied")
+    roles = set(getattr(pipe, "_lora_loadable_modules", None) or ())
+    if loras and (crossing := sorted(roles & assembly.shared)):
+        raise RuntimeError(
+            f"LoRAs for {short_name(model)} would attach to its shared "
+            f"{', '.join(crossing)}, which other models use; adapters are refused here.")
+    entry = assembly.lora
+    entry["roles"] = sorted(roles - assembly.shared)
     loaded: dict[str, tuple[str, int, int]] = entry.setdefault("loras", {})
     target_family = family_key(model)
 
@@ -1087,42 +1139,42 @@ def generate_control(
     metrics: dict[str, float] | None = None,
     report: LoadReporter | None = None,
 ) -> Image.Image:
-    """Txt2img guided by a control map (canny/depth/pose). Local GPU, Turbo model."""
-    # Checked before anything is imported or loaded: ControlNet is incompatible
-    # with CPU offload here, and the failure is not survivable. accelerate's
-    # hooks move the transformer in and out while the ControlNet stays resident,
-    # and the mismatch trips a CUDA illegal memory access that poisons the
-    # context for the whole process — it cannot be caught, only not attempted.
-    #
-    # The placement was also simply inverted before: the .to("cuda") ran only
-    # when offload was ON, and never when it was OFF, so ControlNet failed both
-    # ways — illegal access one way, "tensors on different devices" the other.
-    # It has never actually worked until now.
-    rehook = settings.controlnet_offload.strip().lower() == "rehook"
-    if settings.local_offload and not rehook:
-        raise RuntimeError(
-            "ControlNet needs LOCAL_OFFLOAD=false. With offload on, the offload "
-            "hooks and the resident ControlNet disagree about device placement "
-            "and CUDA aborts the process. A 4-bit base model plus ControlNet "
-            "fits comfortably in 16 GB without offload. Set CONTROLNET_OFFLOAD="
-            "rehook to use the experimental path that reconciles the two."
-        )
+    """Txt2img guided by a control map (canny/depth/pose). Local GPU, Turbo model.
 
-    import torch
-    from diffusers import ZImageControlNetPipeline
+    ControlNet cannot run beside CPU offload: accelerate's hooks move the
+    transformer in and out while the ControlNet stays resident, and the
+    mismatch trips a CUDA illegal memory access that poisons the context for
+    the whole process. It cannot be caught, only not attempted, so the real
+    placement decides: refused before anything loads under LOCAL_OFFLOAD=on,
+    and after planning when the plan offloaded the model.
+    CONTROLNET_OFFLOAD=rehook is the experimental path that reconciles the two.
+    """
+    rehook = settings.controlnet_offload.strip().lower() == "rehook"
+    if settings.local_offload is OffloadMode.ON and not rehook:
+        raise RuntimeError(_controlnet_refusal("LOCAL_OFFLOAD=on forces CPU offload"))
+
+    from . import vram
 
     model = settings.local_image_model
     if progress_cb:
         progress_cb(0.0, f"loading local model {model} (first run may download weights)")
     with (report or LoadReporter(None)) as rep:
         _prefetch_controlnet(rep)
-        with _model_locked(model, rep) as loaded:
+        working = vram.working_bytes(width, height) + _controlnet_bytes()
+        with _model_locked(model, rep, working=working) as loaded:
             comp, _classes = loaded
+            assembly = _STORE.assemblies[model]
+            offloaded = assembly.placement is Placement.OFFLOAD
+            if offloaded and not rehook:
+                raise RuntimeError(_controlnet_refusal(
+                    f"{short_name(model)} is CPU-offloaded because {assembly.offload_reason}"))
+            import torch
+            from diffusers import ZImageControlNetPipeline
+
             cn = _get_controlnet(rep, local_files_only=True)
             pipe: Any
             pipe, how = offload.prepare_controlnet_pipeline(
-                comp, cn, ZImageControlNetPipeline,
-                offload=settings.local_offload and rehook)
+                comp, cn, ZImageControlNetPipeline, offload=offloaded)
             logger.info("controlnet pipeline: %s", how)
             gen = torch.Generator(device="cpu").manual_seed(int(seed))
             kwargs: dict = {
@@ -1136,27 +1188,49 @@ def generate_control(
                 kwargs["negative_prompt"] = negative_prompt
             if progress_cb:
                 progress_cb(0.0, "starting denoising")
-            from . import vram
 
             vram.reset_peak_vram()
             try:
                 out = pipe(**_supported_call_kwargs(pipe, kwargs))
             except Exception:
                 _merge_metrics(metrics, vram.peak_vram())
-                # The rehook path mutated the borrowed components — their accelerate
-                # hooks are gone. Leaving them cached would hand the next ordinary
-                # generation a pipeline that believes it is offloaded and is not, so
-                # the cache is dropped and the base model reloads clean. That costs
-                # a reload after each ControlNet run and is the price of correctness.
-                if settings.local_offload and rehook:
-                    _STATE.clear()
+                # The rehook path stripped the borrowed components' accelerate
+                # hooks. Kept resident, they would hand the next generation a
+                # pipeline that believes it is offloaded and is not, so the model
+                # is evicted and reloads clean.
+                if offloaded:
+                    _STORE.evict(set(assembly.keys.values()))
                 _free()
                 raise
             _merge_metrics(metrics, vram.peak_vram())
-            if settings.local_offload and rehook:
-                _STATE.clear()
+            if offloaded:
+                _STORE.evict(set(assembly.keys.values()))
             _soft_free_if_pressure()
             return out.images[0]
+
+
+def _controlnet_refusal(why: str) -> str:
+    return (f"ControlNet cannot run with CPU offload: {why}. The offload hooks and the "
+            "resident ControlNet disagree about device placement and CUDA aborts the "
+            "process. Set LOCAL_OFFLOAD=auto (or off) so the model stays on the GPU, free "
+            "GPU memory, or set CONTROLNET_OFFLOAD=rehook to use the experimental path "
+            "that reconciles the two.")
+
+
+def _controlnet_bytes() -> int:
+    """Device bytes the ControlNet will add, from its header; 0 once it is resident."""
+    if "model" in _CONTROLNET:
+        return 0
+    from ..engine import weights
+
+    try:
+        path = hf_hub_download(
+            settings.controlnet_model, CONTROLNET_WEIGHT_FILE, token=settings.hf_token or None,
+            cache_dir=settings.hf_hub_path, local_files_only=True,
+            revision=revision_for(settings.controlnet_model))
+        return weights.device_bytes(weights.read_header(Path(path)), "none")
+    except Exception:  # noqa: BLE001 — the margin absorbs an unknown size
+        return 0
 
 
 def _set_vae_tiling(pipe: Any, width: int, height: int) -> None:
@@ -1451,10 +1525,19 @@ def generate(
     if not width or not height:
         width, height = res_for(resolution, orientation)
 
+    from . import vram
+
+    reference_pixels = max((min(r.width * r.height, REFERENCE_MAX_AREA) for r in refs), default=0)
+    working = vram.working_bytes(width, height, reference_pixels)
     if progress_cb:
         progress_cb(0.0, f"loading local model {model} (first run may download weights)")
-    with (report or LoadReporter(None)) as rep, _model_locked(model, rep) as loaded:
+    with (report or LoadReporter(None)) as rep, \
+            _model_locked(model, rep, working=working) as loaded:
         comp, (base_cls, img2img_cls, inpaint_cls) = loaded
+        assembly = _STORE.assemblies[model]
+        if assembly.placement is Placement.OFFLOAD and warnings is not None:
+            warnings.append(f"{short_name(model)} ran with CPU offload, which is slower, "
+                            f"because {assembly.offload_reason}.")
         if mode == "reference_edit":
             cls = _reference_class(identified, base_cls)
         else:
@@ -1513,8 +1596,6 @@ def generate(
 
         if progress_cb:
             progress_cb(0.0, "starting denoising")
-        from . import vram
-
         # Take the free-memory reading as late as the pipeline API permits,
         # after scheduler and adapter setup. The decode happens inside __call__,
         # so there is no safe hook between denoising and VAE decode.

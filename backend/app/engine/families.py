@@ -77,6 +77,27 @@ class Guidance(StrEnum):
 Denoiser = Literal["transformer", "unet"]
 
 
+@dataclass(frozen=True)
+class EncoderModel:
+    """A text encoder that several families condition on, so one loaded copy serves them all.
+
+    `class_name` is the transformers class it is loaded as: one every sharing
+    pipeline can call for the hidden states it reads. The loader shares a copy
+    only between repositories whose weights fingerprint the same, so a fine-tune
+    or another size of the encoder gets its own.
+    """
+
+    id: str
+    class_name: str
+
+
+# Z-Image reads hidden_states[-2] and FLUX.2 klein 4B reads 9, 18 and 27 from the
+# same Qwen3-4B; the two repositories' copies differ only in layer 35, which
+# neither reads. Both pipelines call the encoder for hidden states alone, so the
+# bare Qwen3Model serves both without the LM head's vocabulary projection.
+QWEN3 = EncoderModel("qwen3", "Qwen3Model")
+
+
 @dataclass(frozen=True, eq=False)
 class FamilySpec:
     id: str
@@ -95,6 +116,7 @@ class FamilySpec:
     # pipelines scale the difference by guidance itself, so any value above 0
     # counts; the others use the classic `> 1` rule.
     cfg_above: float = 1.0
+    shared_encoder: EncoderModel | None = None
 
     def __post_init__(self) -> None:
         if not self.pipeline_classes:
@@ -134,6 +156,7 @@ FAMILIES: tuple[FamilySpec, ...] = (
         large_text_encoder="text_encoder",
         scheduler_kind=SchedulerKind.FLOW, guidance=Guidance.CFG, adapter_family="zimage",
         cfg_above=0.0,
+        shared_encoder=QWEN3,
     ),
     FamilySpec(
         id="flux2", label="FLUX.2 klein",
@@ -150,6 +173,7 @@ FAMILIES: tuple[FamilySpec, ...] = (
         # Flux2KleinPipeline sets no count; Black Forest Labs documents "up to 4"
         # for [klein] (docs.bfl.ai/flux_2/flux2_overview, model comparison table).
         max_reference_images=4,
+        shared_encoder=QWEN3,
     ),
     FamilySpec(
         id="flux", label="FLUX.1",

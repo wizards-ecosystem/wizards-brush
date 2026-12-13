@@ -49,12 +49,10 @@ def test_conventional_pipeline_is_not_given_true_cfg():
 
 
 def test_sdxl_quantizes_its_real_component_names():
-    assert local_image._quant_components("stabilityai/stable-diffusion-xl-base-1.0") == [
-        "unet", "text_encoder_2"
-    ]
-    assert local_image._quant_components("Tongyi-MAI/Z-Image-Turbo") == [
-        "transformer", "text_encoder"
-    ]
+    assert local_image._quantized_roles("stabilityai/stable-diffusion-xl-base-1.0") == {
+        "unet", "text_encoder_2"}
+    assert local_image._quantized_roles("Tongyi-MAI/Z-Image-Turbo") == {
+        "transformer", "text_encoder"}
 
 
 def test_sdxl_default_installs_dpmpp_sde_karras(monkeypatch):

@@ -27,6 +27,7 @@ def test_application_storage_is_inside_checkout():
         settings.hf_home_path,
         settings.hf_hub_path,
         settings.weights_path,
+        settings.quantized_path,
         settings.loras_dir,
     ):
         assert _inside(path), path

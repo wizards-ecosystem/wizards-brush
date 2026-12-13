@@ -65,8 +65,8 @@ def test_a_needed_swap_is_added_to_the_estimate(client, monkeypatch):
     """An estimate that ignores a 90-second reload is a promise that breaks."""
     monkeypatch.setattr(eta, "rate_for", lambda kind, samples=20: (1.0, 5))
     job = Job(kind="image_local", params_json="{}", model_key="quality")
-    warm = eta.for_queued(job, resident_model="quality")
-    cold = eta.for_queued(job, resident_model="turbo")
+    warm = eta.for_queued(job, resident=("quality",))
+    cold = eta.for_queued(job, resident=("turbo",))
     assert cold.seconds - warm.seconds == pytest.approx(eta.swap_seconds())
     assert cold.includes_swap and not warm.includes_swap
 
@@ -76,16 +76,17 @@ def test_a_queue_counts_each_swap_once(client, monkeypatch):
     monkeypatch.setattr(eta, "rate_for", lambda kind, samples=20: (0.0, 5))
     jobs = [Job(kind="image_local", params_json="{}", model_key="quality", id=i)
             for i in range(3)]
-    total = eta.queue_total(jobs, resident_model="turbo")
+    total = eta.queue_total(jobs, resident=("turbo",))
     assert total.seconds == pytest.approx(eta.swap_seconds())
 
 
-def test_a_queue_alternating_models_pays_for_each_change(client, monkeypatch):
+def test_a_queue_alternating_models_loads_each_once(client, monkeypatch):
+    """The local card keeps several models, so going back to one is not a reload."""
     monkeypatch.setattr(eta, "rate_for", lambda kind, samples=20: (0.0, 5))
     jobs = [Job(kind="image_local", params_json="{}", model_key=m, id=i)
-            for i, m in enumerate(["quality", "turbo", "quality"])]
-    total = eta.queue_total(jobs, resident_model="turbo")
-    assert total.seconds == pytest.approx(3 * eta.swap_seconds())
+            for i, m in enumerate(["quality", "turbo", "quality", "other"])]
+    total = eta.queue_total(jobs, resident=("turbo",))
+    assert total.seconds == pytest.approx(2 * eta.swap_seconds())
 
 
 # ---- the running job ------------------------------------------------------

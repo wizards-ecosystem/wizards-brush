@@ -429,7 +429,7 @@ TUNING_HINTS = {
              "Negative weights push away from the trained concept.",
     "control_mode": "canny = edges (no extra deps) · depth / pose need the [control] extra. "
                     "none = you are supplying a ready-made control map. "
-                    "Requires LOCAL_OFFLOAD=false.",
+                    "Needs the model on the GPU, not CPU-offloaded.",
     "control_weight": "How hard the control map constrains the result. 0.7-0.8 works best "
                       "with Turbo; 1.0 tends to over-constrain.",
 }

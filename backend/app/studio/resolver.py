@@ -182,8 +182,8 @@ class Context:
     hardware: Callable[[], dict[str, Any]] = field(default=lambda: {"vram_gb": None})
     # (needed, available) bytes when host RAM cannot back loading a repo.
     memory_shortfall: Callable[[str], tuple[int, int] | None] = field(default=lambda _repo: None)
-    # The repo resident on this machine's GPU now, if any.
-    resident: Callable[[], str | None] = field(default=lambda: None)
+    # The repos resident on this machine's GPU now.
+    resident: Callable[[], tuple[str, ...]] = field(default=lambda: ())
     # The app-wide capability revision, when the caller knows it.
     capability_revision: Callable[[], str] | None = None
     # (set id, revision or None, role) -> {id, name, revision, digest, notes, entries}.
@@ -217,7 +217,7 @@ def live() -> Context:
         return bool(row is not None and row.path and Path(row.path).exists())
 
     from .. import hardware, references
-    from ..generators.vram import host_ram_shortfall
+    from ..generators.local_image import host_ram_shortfall
     from . import targets
 
     return Context(
@@ -229,18 +229,18 @@ def live() -> Context:
         remote_state=last_health, finishing=describe,
         hf_token=lambda: bool(settings.hf_token),
         policy=targets.policy, hardware=hardware.describe,
-        memory_shortfall=lambda repo: host_ram_shortfall(repo, settings.local_quant),
-        resident=_resident_model, reference_set=references.role_entries,
+        memory_shortfall=host_ram_shortfall,
+        resident=_resident_models, reference_set=references.role_entries,
     )
 
 
-def _resident_model() -> str | None:
+def _resident_models() -> tuple[str, ...]:
     try:
-        from ..generators.local_image import resident_model
+        from ..generators.local_image import resident_models
 
-        return resident_model() or None
+        return resident_models()
     except Exception:  # noqa: BLE001 — a probe of the GPU state is advisory here
-        return None
+        return ()
 
 
 # ---- small helpers -------------------------------------------------------------------------
@@ -628,7 +628,7 @@ def _candidates(operation: str, model_id: str, ctx: Context) -> list[dict[str, A
             # Advisory, as the loader treats it: it waits for memory before it
             # gives up, and a resident model needs no load at all. An estimate
             # is never a refusal; a measured failure is the job's to report.
-            if ctx.resident() != slot.repo and (shortfall := ctx.memory_shortfall(slot.repo)):
+            if slot.repo not in ctx.resident() and (shortfall := ctx.memory_shortfall(slot.repo)):
                 need, free = shortfall
                 issues.append(_issue(
                     "insufficient_memory",

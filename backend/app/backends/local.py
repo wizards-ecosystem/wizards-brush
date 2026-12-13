@@ -147,10 +147,9 @@ def unavailable_reason() -> str:
 
 def _resident() -> tuple[str, ...]:
     try:
-        from ..generators.local_image import resident_model
+        from ..generators.local_image import resident_models
 
-        m = resident_model()
-        return (m,) if m else ()
+        return resident_models()
     except Exception:  # noqa: BLE001
         return ()
 

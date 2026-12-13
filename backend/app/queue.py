@@ -250,26 +250,27 @@ TRANSIENT_RETRY_DELAY = 2.0
 TRANSIENT_CANCEL_POLL = 0.25
 
 
-def _resident_for_lane(lane: str) -> str | None:
-    """The model id loaded on the device that serves `lane`, or None.
+def _resident_for_lane(lane: str) -> tuple[str, ...]:
+    """The model ids loaded on the device that serves `lane`.
 
-    Two devices, two answers. The local card's is authoritative (we loaded it);
-    the A100's comes from its last /health, which is a moment stale — and that
-    is fine for the same reason the local read is taken without the load lock:
-    a wrong answer costs one avoidable swap, never a wrong result.
+    Two devices, two answers. The local card can hold several models at once
+    (we loaded them); the A100 holds one, read from its last /health, which is a
+    moment stale — and that is fine for the same reason the local read is taken
+    without the load lock: a wrong answer costs one avoidable load, never a
+    wrong result.
     """
     try:
         if lane == "local":
-            from .generators.local_image import resident_model
+            from .generators.local_image import resident_models
 
-            return resident_model()
+            return resident_models()
         from .generators import variants
         from .remote_gpu_client import last_health
 
         variant = (last_health() or {}).get("image_variant")
-        return variants.resolve(variant, lane="colab") if variant else None
+        return (variants.resolve(variant, lane="colab"),) if variant else ()
     except Exception:  # noqa: BLE001 — scheduling must not fail because a probe did
-        return None
+        return ()
 
 
 def _affinity_pick(ordered: list[Job]) -> int:
@@ -295,15 +296,15 @@ def _affinity_pick(ordered: list[Job]) -> int:
     head_job = ordered[0]
     head = int(head_job.id or 0)
     resident = _resident_for_lane(lane_for(head_job.kind))
-    if resident is None:
+    if not resident:
         return head  # nothing loaded: no swap to avoid
-    if head_job.model_key in (None, resident):
+    if head_job.model_key is None or head_job.model_key in resident:
         return head  # the head already wants what is loaded (or wants nothing)
 
     for job in ordered[1:1 + AFFINITY_WINDOW]:
         if (job.priority or 0) != (head_job.priority or 0):
             break  # a different priority tier — out of bounds for a tie-break
-        if job.model_key == resident and job.id is not None:
+        if job.model_key in resident and job.id is not None:
             return int(job.id)
     return head
 

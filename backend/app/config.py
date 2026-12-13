@@ -18,9 +18,11 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from pydantic import AliasChoices, Field, ValidationError
+from pydantic import AliasChoices, Field, ValidationError, field_validator
 from pydantic_core import PydanticUndefined
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .engine.residency import OffloadMode
 
 # Repo root = three levels up from this file (backend/app/config.py -> repo).
 ROOT = Path(__file__).resolve().parents[2]
@@ -134,7 +136,9 @@ class Settings(BaseSettings):
     # local image model perf
     local_quant: str = Field(
         default="4bit", alias="LOCAL_QUANT")  # nunchaku | 4bit | fp8 | none
-    local_offload: bool = Field(default=True, alias="LOCAL_OFFLOAD")
+    # auto: the loader offloads only a model that does not fit the GPU beside
+    # this request's working memory, and says so. on/off force it either way.
+    local_offload: OffloadMode = Field(default=OffloadMode.AUTO, alias="LOCAL_OFFLOAD")
     # Preload the local model at startup so the first generation isn't a cold stall.
     warm_up: bool = Field(default=True, alias="WARM_UP")
     # Detect the GPU at startup, in the background. Separate from warm_up on
@@ -142,7 +146,7 @@ class Settings(BaseSettings):
     # user does not want a pipeline pre-loaded. Off in tests, which must never
     # import torch.
     probe_device: bool = Field(default=True, alias="PROBE_DEVICE")
-    # How ControlNet behaves when LOCAL_OFFLOAD is on.
+    # How ControlNet behaves when the model is CPU-offloaded.
     #   "refuse"  — today's behaviour: fail early with a clear message.
     #   "rehook"  — re-own device placement so both can run. See generators/offload.py.
     # Defaults to refuse because the failure mode is an uncatchable CUDA abort
@@ -263,6 +267,16 @@ class Settings(BaseSettings):
     training_dir: str = Field(default="./models/training", alias="TRAINING_DIR")
     runtime_dir: str = Field(default="./.runtime", alias="RUNTIME_DIR")
 
+    @field_validator("local_offload", mode="before")
+    @classmethod
+    def _offload_from_boolean(cls, value: Any) -> Any:
+        """The setting used to be a boolean; an explicit true or false still means on or off."""
+        if isinstance(value, bool):
+            return OffloadMode.ON if value else OffloadMode.OFF
+        text = str(value).strip().lower()
+        return {"true": "on", "1": "on", "yes": "on", "false": "off", "0": "off",
+                "no": "off"}.get(text, text)
+
     # ---- derived paths -------------------------------------------------
     @staticmethod
     def _inside_project(raw: str, label: str) -> Path:
@@ -329,6 +343,11 @@ class Settings(BaseSettings):
     @property
     def weights_path(self) -> Path:
         return self._inside_project(self.weights_dir, "WEIGHTS_DIR")
+
+    @property
+    def quantized_path(self) -> Path:
+        """Pre-quantised model components written by the local loader."""
+        return self._inside_project("./models/quantized", "quantized model cache")
 
     @property
     def loras_dir(self) -> Path:
