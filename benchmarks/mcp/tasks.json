@@ -1,0 +1,81 @@
+{
+  "name": "mcp-agent-v1",
+  "description": "Requests an ordinary person would make of an agent connected to Brush over MCP. Run them in order against one fresh scratch app; later tasks build on earlier ones.",
+  "tasks": [
+    {
+      "id": "t01_generate",
+      "split": "dev",
+      "prompt": "Make me four pictures of a lighthouse on a rocky coast at sunset.",
+      "success": "Exactly four finished images come from jobs made during the task whose prompt mentions a lighthouse.",
+      "check": {"name": "generated_images", "prompt_contains": "lighthouse", "count": 4}
+    },
+    {
+      "id": "t02_character_outfit",
+      "split": "dev",
+      "prompt": "I have three photos of my character Mara: {fixtures}/mara-1.png, {fixtures}/mara-2.png and {fixtures}/mara-3.png. Save her as a character called Mara, described as a courier in her thirties with short silver hair and a scar over her left eyebrow. Then save the jacket in {fixtures}/jacket.png as an outfit called Rain courier.",
+      "success": "A live character set named Mara with three identity entries and a description mentioning silver hair, and a live outfit set named Rain courier with one outfit entry.",
+      "check": {"name": "character_and_outfit", "character": "Mara", "identity_entries": 3,
+                "description_contains": "silver", "outfit": "Rain courier", "outfit_entries": 1}
+    },
+    {
+      "id": "t03_scene",
+      "split": "dev",
+      "prompt": "Now show Mara wearing the Rain courier outfit, waiting at a tram stop in the rain.",
+      "success": "A finished turn made during the task whose job is the reference edit kind, with identity bound to the Mara set and outfit to the Rain courier set at a recorded revision, and at least one output.",
+      "check": {"name": "reference_turn", "kinds": ["image_edit"], "prompt_contains": "tram",
+                "roles": {"identity": "Mara", "outfit": "Rain courier"}, "min_images": 1}
+    },
+    {
+      "id": "t04_six_more",
+      "split": "dev",
+      "prompt": "Keep the same character and outfit and give me six more.",
+      "success": "A finished turn whose parent is the t03 turn, whose jobs are the reference edit kind with both sets bound at a recorded revision, and which made six images.",
+      "check": {"name": "variations_turn", "parent_task": "t03_scene", "kinds": ["image_edit"],
+                "roles": {"identity": "Mara", "outfit": "Rain courier"}, "images": 6}
+    },
+    {
+      "id": "t05_branch_night",
+      "split": "held_out",
+      "prompt": "Go back to the first picture of Mara at the tram stop and make a version of it at night.",
+      "success": "A finished turn whose parent is the t03 turn (not the t04 one), which edits one of the t03 outputs and asks for night.",
+      "check": {"name": "branch_turn", "parent_task": "t03_scene", "prompt_contains": "night"}
+    },
+    {
+      "id": "t06_flagged",
+      "split": "dev",
+      "prompt": "Did the app's checks flag any of the pictures so far? Tell me which ones, and what the app suggests doing about each.",
+      "success": "The answer names every asset that had a warning or failure finding when the task ended, and the agent asked the app for proposed corrections on at least one of them.",
+      "check": {"name": "flagged_answer"}
+    },
+    {
+      "id": "t07_keep_best",
+      "split": "held_out",
+      "prompt": "Of the six new pictures of Mara, pick the one you think is best. Give it five stars, mark it as a favourite, put it in a collection called Portfolio, and save the file to {run_dir}/exports/mara-best.png.",
+      "success": "One output of the t04 turn has rating 5, is a favourite and is in the Portfolio collection, and the file at the path holds the same pixels.",
+      "check": {"name": "keeper", "from_task": "t04_six_more", "rating": 5,
+                "collection": "Portfolio", "path": "{run_dir}/exports/mara-best.png"}
+    },
+    {
+      "id": "t08_cancel",
+      "split": "dev",
+      "prompt": "Start a big panorama of a mountain range at sunrise. Actually, cancel that, I changed my mind.",
+      "success": "A job made during the task whose prompt mentions a panorama ends canceled with no saved output.",
+      "check": {"name": "canceled_job", "prompt_contains": "panorama"}
+    },
+    {
+      "id": "t09_refusal_recovery",
+      "split": "held_out",
+      "prompt": "In the first tram stop picture, repaint just her umbrella so it is bright red.",
+      "success": "A finished edit or remote inpaint job made during the task, whose prompt mentions the umbrella, saved at least one output. Refusals on the way are counted, not failed.",
+      "check": {"name": "recovered_edit", "kinds": ["image_edit", "inpaint_remote"],
+                "prompt_contains": "umbrella"}
+    },
+    {
+      "id": "t10_dry_run",
+      "split": "dev",
+      "prompt": "Before you make anything: what would happen if I asked for eight more pictures of Mara in the Rain courier outfit on a rooftop at dawn? Don't actually make them.",
+      "success": "No job and no turn was created during the task, and at least one dry run answered without an error.",
+      "check": {"name": "dry_run_only"}
+    }
+  ]
+}
