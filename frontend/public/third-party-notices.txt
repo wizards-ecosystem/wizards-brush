@@ -29,15 +29,15 @@ set-cookie-parser 2.7.3
 Copyright (c) 2015 Nathan Friedly <nathan@nfriedly.com>
 https://github.com/nfriedly/set-cookie-parser
 
-Tailwind CSS 4.3.3 and @tailwindcss/postcss 4.3.3
+Tailwind CSS 4.3.5 and @tailwindcss/postcss 4.3.5
 Copyright (c) Tailwind Labs, Inc.
 https://github.com/tailwindlabs/tailwindcss
 
-Vite 8.3.5
+Vite 8.4.2
 Copyright (c) 2019-present, VoidZero Inc. and Vite contributors
 https://github.com/vitejs/vite
 
-Rolldown 1.2.15
+Rolldown 1.4.0
 Copyright (c) 2024-present VoidZero Inc. & Contributors
 https://github.com/rolldown/rolldown
 
