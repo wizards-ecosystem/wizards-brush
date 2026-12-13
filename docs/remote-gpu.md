@@ -55,15 +55,24 @@ storage there or every start downloads the weights again.
 To build your own with this install's model slots:
 
 ```bash
-make remote-gpu-lock        # re-resolve the hashed closure from uv.lock
-make remote-gpu-config      # this install's model slots as the image's .env
-make remote-gpu-image       # tagged with the build id
+make remote-gpu-image       # writes the two files below, then builds, tagged with the build id
 ```
 
-The build installs the app's runtime dependencies from
-`scripts/remote-gpu-requirements.lock` with `--require-hashes --no-deps`, then
-`pip check`, then imports the app, so a missing package fails the build rather
-than a rented GPU. torch comes from the CUDA build the Dockerfile names.
+`make remote-gpu-config` writes this install's model slots as the image's
+`.env`. `make remote-gpu-requirements` exports `uv.lock` with hashes, so the
+image installs exactly the versions the app is tested with and there is no
+second lock to keep in step. The build installs them with `--require-hashes
+--no-deps`, runs `scripts/check_dependencies.py`, then imports the app, so a
+missing or conflicting package fails the build rather than a rented GPU. The
+check is `pip check` that allows only the two overrides `uv.lock` itself makes
+(setuptools over torch's cap, protobuf over mediapipe's); plain `pip check`
+refuses both.
+
+torch and torchvision are the locked versions, but the cu128 build rather than
+the desktop's cu130: cu128 needs NVIDIA driver 570 or newer, cu130 needs 580 or
+newer, and rented hosts often run older drivers. The torch wheel brings its
+own CUDA libraries, so the lock's `nvidia-*`, `cuda-*` and `triton` are left to
+it.
 
 ## What a host serves
 

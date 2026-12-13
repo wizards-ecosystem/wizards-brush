@@ -244,8 +244,8 @@ def test_bootstrap_and_native_installers_use_reviewed_immutable_inputs():
     bootstrap = (ROOT / "scripts" / "bootstrap-tools.sh").read_text(encoding="utf-8")
     versions = (ROOT / "scripts" / "tool-versions.env").read_text(encoding="utf-8")
     nunchaku = (ROOT / "scripts" / "install_nunchaku.sh").read_text(encoding="utf-8")
-    # The worker installs nothing at runtime any more; its dependency closure is
-    # resolved once, at image build time, from the hashed lock.
+    # The image installs nothing at runtime; its dependencies are uv.lock,
+    # exported with hashes before the build.
     dockerfile = (ROOT / "docker" / "remote-gpu" / "Dockerfile").read_text(encoding="utf-8")
     worker = (ROOT / "backend" / "app" / "generators" / "pipelines.py").read_text(
         encoding="utf-8")
@@ -262,7 +262,7 @@ def test_bootstrap_and_native_installers_use_reviewed_immutable_inputs():
     assert windows.index("Get-FileHash") < windows.index("Expand-Archive")
     assert "NUNCHAKU_WHEEL_SHA256" in nunchaku and "releases/latest" not in nunchaku
     assert "releases/latest" not in dockerfile and "releases/latest" not in worker
-    assert "--require-hashes" in dockerfile and "--only-binary=:all:" in dockerfile
+    assert "--require-hashes" in dockerfile and "requirements.txt" in dockerfile
     # Nothing in the worker may fetch an executable at run time; that was the
     # cloudflared download, and it left with the tunnel.
     assert "curl" not in worker and "urlretrieve" not in worker

@@ -49,12 +49,13 @@ def get_version() -> str:
 
 _ROOT = Path(__file__).resolve().parents[2]
 _APP = Path(__file__).resolve().parent
-BUILD_FILES = ("uv.lock", "scripts/remote-gpu-requirements.lock", "docker/remote-gpu/Dockerfile")
+BUILD_FILES = ("uv.lock", "scripts/image_requirements.py", "scripts/check_dependencies.py",
+               "docker/remote-gpu/Dockerfile")
 
 
 def build_inputs() -> list[tuple[str, Path]] | None:
     """What decides what a session host image runs, as (label, path), in digest order:
-    the app's Python sources, then the two dependency locks and the Dockerfile. None
+    the app's Python sources, then what decides its dependencies and the Dockerfile. None
     when one of the latter is missing, as in an installed bundle."""
     items = [(path.relative_to(_APP).as_posix(), path)
              for path in sorted(_APP.rglob("*.py")) if "__pycache__" not in path.parts]

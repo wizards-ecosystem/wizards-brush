@@ -14,13 +14,16 @@ chosen per job.
 - Every job kind takes `params.device` (`local` or `remote`). A kind's
   backend is only its default: Qwen-Image, its edit models and the video
   models can run here, and the local models and tools can run remotely.
-  Variant Set stages, grids and compiled turns carry the device too.
+  Variant Set stages, grids and compiled turns carry the device too: a turn
+  that asks for a device uses any kind that can run there.
 - A remote session is a session host: another install of this app started
   with `SESSION_HOST=true`. Its `/api/host/health` reports the device, VRAM,
   host RAM, disk, resident models and build.
 - Before a large pipeline loads, it is checked against the device's VRAM,
   host RAM and disk, and refused with the numbers when it cannot fit. Qwen-Image
   on a 16 GB card with 20 GB of RAM is refused rather than run out of memory.
+  A model that is not cached is sized from the Hub before anything downloads,
+  and refused in one line when the Hub cannot be reached.
 - A remote job shows its model's load stages.
 
 ### Changed
@@ -30,8 +33,12 @@ chosen per job.
   one large model resident at a time, a cancel reports canceled, the SDXL-only
   scheduler swap, the HiDream torch and transformers window, and the LTX disk
   refusal.
+- Adapters are refused only for a model whose pipeline does not take them
+  (`adapters_unsupported_for_model`), on either device; a local model's LoRAs
+  run on a session host too.
 - The container image (`docker/remote-gpu/Dockerfile`) runs the app as a
-  session host. Weights live under `/app/data`, which a Runpod pod mounts as
+  session host. It installs `uv.lock` itself, exported with hashes before each
+  build, with torch's cu128 build (NVIDIA driver 570 or newer). Weights live under `/app/data`, which a Runpod pod mounts as
   its volume, and `API_TOKEN` comes from the environment.
 - A submit to the session host is retried with the same request id, LoRA
   files are placed atomically, and a host cancels a client's jobs once the
@@ -41,6 +48,8 @@ chosen per job.
 
 - The Remote GPU worker (`worker/`), its protocol, and preparing resources
   on it (`/api/resources/{id}/prepare`).
+- The image's separate dependency lock (`scripts/remote-gpu-requirements.*`)
+  and `make remote-gpu-lock`.
 
 ### Upgrading
 

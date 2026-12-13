@@ -18,9 +18,10 @@
   GPU run)
 - frontend: `source scripts/project-env.sh && cd frontend && npm run lint && npm run format:check && npm run test && npm run build`
   (build runs strict `tsc -b`)
-- `make remote-gpu-config` / `make remote-gpu-image` - the session host image: write the
-  **non-secret** model config (`host_config.deploy_env()`, as `remote-gpu-config.env`, the
-  image's `.env`) and build `docker/remote-gpu/Dockerfile`, which runs this app with
+- `make remote-gpu-config` / `make remote-gpu-requirements` / `make remote-gpu-image` - the
+  session host image: write the **non-secret** model config (`host_config.deploy_env()`,
+  as `remote-gpu-config.env`, the image's `.env`), export `uv.lock` with hashes as
+  `requirements.txt` (both gitignored), and build `docker/remote-gpu/Dockerfile`, which runs this app with
   `SESSION_HOST=true` and its mutable paths under `/app/data`. An image must be publishable, so secrets
   arrive as deploy-time env instead of being injected into the file. See `docs/runpod.md`.
   Releases publish that image to GHCR tagged by build id (`.github/workflows/worker-image.yml`,
@@ -160,9 +161,13 @@
   `plan()` is the fit check: weights from safetensors headers, plus working memory and
   headroom, must fit VRAM (or offload) **and** host RAM (`HOST_SAFETY`), and disk for the
   download; otherwise `DoesNotFit` names repo, need and what the device has (Qwen-Image on
-  15 GiB VRAM / 18 GiB RAM is refused, a test). Config comes from `Settings`
-- `backend/app/version.py` `build_id()` - hashes `backend/app/**/*.py`, `uv.lock`, the image
-  lock and the Dockerfile; host health reports it and the client compares it with its own,
+  15 GiB VRAM / 18 GiB RAM is refused, a test). A model counts as cached only when its
+  whole pipeline is (`_complete`); otherwise it is sized from Hub file metadata **before
+  any download**, and refused in one line when the Hub cannot be reached. Only a cached
+  model with unreadable sizes loads unsized, with a warning. `DoesNotFit` is a `refusal`,
+  so the job error is its message without a traceback. Config comes from `Settings`
+- `backend/app/version.py` `build_id()` - hashes `backend/app/**/*.py`, `uv.lock`, the
+  image's requirement scripts and the Dockerfile; host health reports it and the client compares it with its own,
   so both must hash the same files the same way
 - `backend/app/enrichment.py` - async post-save worker (Florence-2 captions/auto-tags on CPU); never blocks generation
 - `backend/app/variant_sets/` - Variant Sets: named axes x one template over shared sources.
@@ -252,7 +257,10 @@
   turn's **resulting** state, with what it asks the app (availability, controls, the
   target's prompt) passed in as `Context` so every rule is testable without a database.
   No language model and no reading of free text; the kind comes from
-  `operations.executor_for`, never a hardcoded name per backend. Its account (`jobs`,
+  `operations.executor_for`, never a hardcoded name per backend. `state.settings.backend`
+  is the device: any kind of the operation that can run there is used, its own default
+  kind first, with `params.device` and a `device_local`/`device_remote` decision when it
+  moves; the fit check on that device refuses what cannot load. Its account (`jobs`,
   `backend_reason`, `decisions`, `unused`, `reference_plan`) is stored once in
   `turn.compiled_json` (migration `0024`) and never recomputed, so a retried `request_id`
   or a read months later returns the same answer. Anything the chosen kind cannot take is
@@ -562,25 +570,24 @@ on a file inside it. The retained decisions and evidence live in
   2026-09-19 to 2026-10-11 died of it in the text encoder with nothing naming the cause.
   `_ensure_edit_inpaint` now builds `cls(**components)` from the Plus pipeline's own objects,
   lazily, and a test forbids `from_pipe(` in `generators/pipelines.py`.
-- **The image's dependency closure is the app's.** `make remote-gpu-lock`
-  (`scripts/lock_remote_gpu.py`) resolves `scripts/remote-gpu-requirements.{in,lock}` against
-  `uv export` of `uv.lock`, so diffusers/transformers/peft are the versions the local lane
-  already runs; a test pins the two. The worker sat on diffusers 0.36 for a month while the
-  app moved to 0.40 - a release that does not know Qwen-Image-Edit-2511's `zero_cond_t`
-  flag, so every remote edit ran without it. torch, numpy and the `nvidia-*` libraries stay
-  out of the lock (the Dockerfile's torch install owns them, and `pip check` in the build
-  fails on a conflict - which is how setuptools 84 vs torch's `<82` was caught).
+- **The image installs `uv.lock` itself.** `scripts/image_requirements.py` exports it
+  with hashes (extras as `setup.sh`), leaving out only torch's CUDA build (`torch`,
+  `torchvision`, `triton`, `nvidia-*`, `cuda-*`): the Dockerfile installs the locked torch
+  version from the **cu128** index, because the desktop's cu130 build needs driver >= 580
+  and cu128 runs on >= 570. A separate worker lock once sat on diffusers 0.36 for a month
+  while the app ran 0.40, which does not know Qwen-Image-Edit-2511's `zero_cond_t`.
+  The build check is `scripts/check_dependencies.py`, not `pip check`: the lock's own
+  overrides (setuptools 84.2.1 over torch's `<82`, protobuf 5 over mediapipe's `<5`) fail
+  plain `pip check` by design
 - **diffusers has a security floor of 0.42.1** (GHSA-4prv-5hj7-c2xr). Below it, the library
   named for a component in a repository's `model_index.json` is imported, so a model could run
   any module on `sys.path`, the checkout included. A test in `tests/test_engine_families.py`
   loads a planted `model_index.json` through `resolve_classes` and fails if the module runs.
-- **`build_id()` hashes the sources, the dependency locks and the Dockerfile**
-  (`version.BUILD_FILES`). The Dockerfile copies each to the same path in `/app` so an
-  image fingerprints itself from the same bytes as the checkout. Hashing the sources alone
-  let a lock-only change keep its tag, which `worker-image.yml` then declined to rebuild as
-  "already published". The image lock is still the old worker's closure and must be
-  regenerated (`make remote-gpu-lock`, needs network) before the image can build;
-  `tests/test_remote_image.py` holds that as a strict xfail.
+- **`build_id()` hashes the sources, `uv.lock`, the two scripts that turn it into the
+  image's install, and the Dockerfile** (`version.BUILD_FILES`). The Dockerfile copies
+  each to the same path in `/app` so an image fingerprints itself from the same bytes as
+  the checkout. Hashing the sources alone let a lock-only change keep its tag, which
+  `worker-image.yml` then declined to rebuild as "already published".
 - **A pod started from the app runs this install's model slots.** The published image bakes
   the shipped defaults; `RunpodProvisioner.start()` adds `host_config.deploy_env()` - the
   same payload `make remote-gpu-config` bakes - to the pod's environment, which `Settings`

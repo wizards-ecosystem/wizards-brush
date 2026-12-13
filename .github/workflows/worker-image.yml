@@ -22,7 +22,9 @@ on:
       - "uv.lock"
       - ".dockerignore"
       - "docker/remote-gpu/**"
-      - "scripts/remote-gpu-requirements.lock"
+      - "pyproject.toml"
+      - "scripts/image_requirements.py"
+      - "scripts/check_dependencies.py"
       - "scripts/make_remote_gpu_config.py"
       - ".github/workflows/worker-image.yml"
   workflow_dispatch:
@@ -74,6 +76,8 @@ jobs:
           # HunyuanVideo's licence argues against shipping it in anything
           # distributed; the published image must leave that slot empty.
           grep -qx 'HUNYUAN_VIDEO_MODEL=' docker/remote-gpu/remote-gpu-config.env
+      - name: export uv.lock as the image's requirements
+        run: make remote-gpu-requirements
       - name: log in to GHCR
         if: inputs.push
         # Before the existence check too: a package that is still private would

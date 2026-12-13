@@ -66,9 +66,8 @@ it, and no release published that tag) or want model slots other than the
 defaults baked in. From the repo root, with Docker running:
 
 ```bash
-make remote-gpu-lock        # the app's hashed dependency closure, from uv.lock
-make remote-gpu-config      # non-secret: this install's model slots as the image's .env
-make remote-gpu-image       # builds and tags with the build id
+make remote-gpu-image       # model slots as the image's .env, uv.lock as its
+                            # requirements, then builds and tags with the build id
 ```
 
 Then push it somewhere RunPod can pull from:

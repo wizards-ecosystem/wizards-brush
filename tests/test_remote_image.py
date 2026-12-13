@@ -1,6 +1,6 @@
-"""The Remote GPU image: this app as a session host, built from a hash-locked
-closure of the app's own dependencies, identified by the same build id the
-checkout computes, and carrying no secret. Nothing here builds the image."""
+"""The Remote GPU image: this app as a session host, installing exactly the
+versions in uv.lock, identified by the same build id the checkout computes,
+and carrying no secret. Nothing here builds the image or reaches the network."""
 from __future__ import annotations
 
 import hashlib
@@ -9,11 +9,8 @@ import re
 import tomllib
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 DOCKERFILE = ROOT / "docker" / "remote-gpu" / "Dockerfile"
-LOCK = ROOT / "scripts" / "remote-gpu-requirements.lock"
 
 
 def _script(name: str):
@@ -25,42 +22,58 @@ def _script(name: str):
 
 
 def _locked() -> dict[str, str]:
-    return {m.group(1).lower(): m.group(2)
-            for m in re.finditer(r"^([A-Za-z0-9_.-]+)==(\S+?) \\$", LOCK.read_text(), re.MULTILINE)}
+    return {p["name"]: p["version"]
+            for p in tomllib.loads((ROOT / "uv.lock").read_text())["package"]}
 
 
-def test_the_lock_is_hashed_and_leaves_cuda_to_the_torch_install():
-    lock = LOCK.read_text()
-    inputs = (ROOT / "scripts" / "remote-gpu-requirements.in").read_text()
-    logical = [line for line in lock.splitlines() if line and not line.startswith(("#", " "))]
-    requested = [line for line in inputs.splitlines() if line and not line.startswith("#")]
-    assert logical and {line.removesuffix(" \\") for line in logical} == set(requested)
-    assert lock.count("--hash=sha256:") >= len(logical)
-    for forbidden in ("torch==", "numpy==", "nvidia-", "triton=="):
-        assert forbidden not in lock
-    body = DOCKERFILE.read_text()
-    for flag in ("--require-hashes", "--only-binary=:all:", "--no-deps", "python -m pip check"):
-        assert flag in body
+def _arg(name: str) -> str:
+    found = re.search(rf"^ARG {name}=(\S+)$", DOCKERFILE.read_text(), re.MULTILINE)
+    assert found, name
+    return found.group(1)
 
 
-def test_shared_packages_are_at_the_apps_versions():
-    """A remote worker once ran a diffusers that ignored Qwen-Image-Edit-2511's
-    `zero_cond_t` flag for weeks. The image's closure is resolved from uv.lock."""
-    app = {p["name"]: p["version"]
-           for p in tomllib.loads((ROOT / "uv.lock").read_text())["package"]}
-    locked = _locked()
+def test_the_image_installs_uv_lock_itself_leaving_only_torchs_cuda_build_out():
+    """No second closure to go stale: the requirements are exported from uv.lock
+    during the build, with hashes, and only the torch install's packages are
+    left out of it."""
+    image = _script("image_requirements")
+    left_out = image.cuda_side()
+    assert {"torch", "torchvision", "triton"} <= set(left_out)
+    assert all(image.CUDA_SIDE.match(name) for name in left_out)
+    kept = set(_locked()) - set(left_out)
     for name in ("diffusers", "transformers", "huggingface-hub", "peft", "accelerate",
-                 "safetensors"):
-        assert locked.get(name) == app[name], name
+                 "safetensors", "numpy", "setuptools", "sqlmodel", "mcp", "fastapi"):
+        assert name in kept, name
+    command = image.command(Path("/tmp/out.txt"))
+    assert command[:3] == ["uv", "export", "--frozen"]
+    assert "--no-hashes" not in command and "--no-emit-project" in command
+    assert "--no-header" in command, "the header names the builder's checkout path"
+    assert command.count("--no-emit-package") == len(left_out)
+    setup = (ROOT / "scripts" / "setup.sh").read_text()
+    assert all(f"--extra {extra}" in setup for extra in image.EXTRAS)
+    body = DOCKERFILE.read_text()
+    assert "COPY docker/remote-gpu/requirements.txt /tmp/requirements.txt" in body
+    for flag in ("--require-hashes", "--no-deps", "python scripts/check_dependencies.py"):
+        assert flag in body
+    assert "pip check" not in re.sub(r"#.*", "", body), "the locked overrides fail pip check"
+    makefile = (ROOT / "Makefile").read_text()
+    assert ("scripts/image_requirements.py docker/remote-gpu/requirements.txt" in makefile
+            and "remote-gpu-image: remote-gpu-config remote-gpu-requirements" in makefile)
+    assert "make remote-gpu-requirements" in (
+        ROOT / ".github" / "workflows" / "worker-image.yml").read_text()
+    assert "docker/remote-gpu/requirements.txt" in (ROOT / ".gitignore").read_text()
 
 
-@pytest.mark.xfail(strict=True, reason="the committed lock is the retired worker's closure; "
-                                       "run `make remote-gpu-lock` (needs the package index)")
-def test_the_lock_covers_every_runtime_dependency_of_the_app():
+def test_the_image_installs_the_locked_torch_as_its_cu128_build():
     locked = _locked()
-    missing = [name for name in _script("lock_remote_gpu").direct()
-               if name.lower() not in locked]
-    assert not missing, missing
+    assert locked["torch"].split("+")[0] == _arg("TORCH_VERSION")
+    assert locked["torchvision"].split("+")[0] == _arg("TORCHVISION_VERSION")
+    assert _arg("TORCH_INDEX_URL").endswith("/cu128")
+
+
+def test_the_dependency_check_accepts_the_images_torch_build():
+    checker = (ROOT / "scripts" / "check_dependencies.py").read_text()
+    assert '"2.11.0+cu128"' in checker and _arg("TORCH_VERSION") == "2.11.0"
 
 
 def test_the_build_id_covers_sources_locks_and_dockerfile(tmp_path):
@@ -72,8 +85,8 @@ def test_the_build_id_covers_sources_locks_and_dockerfile(tmp_path):
     inputs = version.build_inputs()
     assert inputs is not None
     labels = [label for label, _ in inputs]
-    assert labels[-3:] == ["uv.lock", "scripts/remote-gpu-requirements.lock",
-                           "docker/remote-gpu/Dockerfile"]
+    assert labels[-4:] == ["uv.lock", "scripts/image_requirements.py",
+                           "scripts/check_dependencies.py", "docker/remote-gpu/Dockerfile"]
     assert "remote/host.py" in labels and "generators/pipelines.py" in labels
 
     def fingerprint(items):
@@ -84,7 +97,7 @@ def test_the_build_id_covers_sources_locks_and_dockerfile(tmp_path):
         return digest.hexdigest()[:12]
 
     assert fingerprint(inputs) == version.build_id()
-    for label in ("generators/pipelines.py", "scripts/remote-gpu-requirements.lock",
+    for label in ("generators/pipelines.py", "uv.lock", "scripts/image_requirements.py",
                   "docker/remote-gpu/Dockerfile"):
         edited = tmp_path / label.replace("/", "_")
         edited.write_bytes(dict(inputs)[label].read_bytes() + b"\n# edit\n")
@@ -94,15 +107,14 @@ def test_the_build_id_covers_sources_locks_and_dockerfile(tmp_path):
 
 def test_the_image_holds_its_build_inputs_where_the_checkout_does():
     body = DOCKERFILE.read_text()
+    from backend.app import version
+
     assert "COPY backend /app/backend" in body
-    assert "COPY uv.lock /app/uv.lock" in body
-    assert ("COPY scripts/remote-gpu-requirements.lock "
-            "/app/scripts/remote-gpu-requirements.lock") in body
-    assert "COPY docker/remote-gpu/Dockerfile /app/docker/remote-gpu/Dockerfile" in body
     ignore = (ROOT / ".dockerignore").read_text().splitlines()
-    for kept in ("!backend/", "!uv.lock", "!scripts/remote-gpu-requirements.lock",
-                 "!docker/remote-gpu/Dockerfile"):
-        assert kept in ignore
+    for name in version.BUILD_FILES:
+        assert f"COPY {name} /app/{name}" in body, name
+        assert f"!{name}" in ignore, name
+    assert "!backend/" in ignore
     assert ignore[0] == "*", "the build context is an allowlist: no .env, output or models"
 
 

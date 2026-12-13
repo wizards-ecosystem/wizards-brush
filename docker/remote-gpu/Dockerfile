@@ -2,12 +2,12 @@
 # SESSION_HOST=true, running the jobs another install sends with device remote.
 #
 # Dependencies are installed here, at build time, never on rented hardware where
-# a resolver failure costs money by the second. The lock is a set of cp312
-# manylinux wheel hashes for the app's own runtime dependencies, so the base is
-# Python 3.12.
+# a resolver failure costs money by the second. They are uv.lock itself, exported
+# with hashes by the project's pinned uv (`make remote-gpu-requirements`, which
+# `make remote-gpu-image` runs), so the image runs exactly the versions the app
+# is tested with; uv.lock pins Python 3.12.
 #
-# Build (from the repo root, after `make remote-gpu-lock` and
-# `make remote-gpu-config`):
+# Build (from the repo root):
 #   make remote-gpu-image
 #
 # --platform=linux/amd64 matters: Runpod hosts are x86_64, and an arm64 image
@@ -35,19 +35,19 @@
 # this is the line to change back — and the image will grow by those 4.4 GB again.
 # ---------------------------------------------------------------------------
 ARG BASE_IMAGE=python:3.12-slim-bookworm
-FROM ${BASE_IMAGE}
 
-# torch, torchvision and numpy are deliberately NOT in the hashed lock: the lock
-# is the non-Torch closure, installed with --no-deps so it can never quietly
-# replace a working CUDA build. They are pinned here instead, where the CUDA
-# version they must match is also chosen.
-#
-# The torch version is the app's (pyproject.toml); only the CUDA build differs,
-# because Runpod's A100 hosts report CUDA 12.8 while the local venv is cu130.
-# 2.10 is also the floor for HiDream-O1's runner.
+# torch and torchvision are the versions uv.lock pins (a test holds these ARGs to
+# it); only the CUDA build differs. uv.lock's cu130 build needs NVIDIA driver 580
+# or newer, while cu128 runs on 570 or newer, which rented hosts more often
+# have. The torch wheel brings its own CUDA libraries, so the lock's nvidia-*,
+# cuda-* and triton are left to it. 2.10 is also the floor for HiDream-O1.
 ARG TORCH_VERSION=2.11.0
 ARG TORCHVISION_VERSION=0.26.0
 ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128
+FROM ${BASE_IMAGE}
+ARG TORCH_VERSION
+ARG TORCHVISION_VERSION
+ARG TORCH_INDEX_URL
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
@@ -66,14 +66,23 @@ RUN python -m pip install --upgrade pip setuptools wheel
 RUN python -m pip install --index-url "${TORCH_INDEX_URL}" \
         "torch==${TORCH_VERSION}" "torchvision==${TORCHVISION_VERSION}"
 
-# The hashed, binary-only, --no-deps install of the app's closure.
-# `pip check` closes the gap --no-deps opens: a closure missing a package would
-# otherwise surface as an ImportError on a rented GPU.
+# uv.lock, exported with hashes and installed --no-deps over the torch install,
+# so every other package is at its locked version. filterpy (facexlib's) ships
+# only an sdist, hence no --only-binary and no build isolation.
+# The check is `pip check` with exactly the two metadata overrides the app's
+# own lock makes and tests (setuptools over torch's <82 cap, for its security
+# fix; protobuf 5 over mediapipe's stale <5): plain `pip check` refuses both,
+# so it can never pass on the locked versions. Anything else missing or
+# conflicting fails the build rather than a rented GPU.
 WORKDIR /app
-COPY scripts/remote-gpu-requirements.lock /app/scripts/remote-gpu-requirements.lock
-RUN python -m pip install --require-hashes --only-binary=:all: --no-deps \
-        -r /app/scripts/remote-gpu-requirements.lock \
-    && python -m pip check
+COPY uv.lock /app/uv.lock
+COPY scripts/image_requirements.py /app/scripts/image_requirements.py
+COPY scripts/check_dependencies.py /app/scripts/check_dependencies.py
+COPY docker/remote-gpu/requirements.txt /tmp/requirements.txt
+RUN python -m pip install --require-hashes --no-deps --no-build-isolation \
+        -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt \
+    && python scripts/check_dependencies.py
 
 # Some CUDA bases ship torchao 0.10, which peft's LoRA loader rejects. We run
 # full bf16 and never use it.
@@ -83,7 +92,6 @@ RUN python -m pip uninstall -y torchao || true
 # reports the same build as the checkout it was built from. No secrets: HF_TOKEN
 # and API_TOKEN arrive as deploy-time environment, so the image is publishable.
 COPY backend /app/backend
-COPY uv.lock /app/uv.lock
 COPY docker/remote-gpu/Dockerfile /app/docker/remote-gpu/Dockerfile
 # This install's model slots as the app's .env; deploy-time environment beats it.
 COPY docker/remote-gpu/remote-gpu-config.env /app/.env
