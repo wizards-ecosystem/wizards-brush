@@ -38,8 +38,12 @@ def test_completed_cpu_probe_disables_only_local_generators(monkeypatch):
 
 def test_unknown_hardware_does_not_preemptively_disable_local_generators(monkeypatch):
     from backend.app.backends import local
+    from backend.app.config import settings
 
     monkeypatch.setattr(local, "_DEVICE", None)
+    # Local editing also needs a reference-editing model configured; this test is
+    # about hardware, so give it one.
+    monkeypatch.setattr(settings, "local_image_model_klein", "black-forest-labs/FLUX.2-klein-4B")
     assert all("unavailable_reason" not in entry for entry in registry())
 
 

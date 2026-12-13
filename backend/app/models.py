@@ -114,6 +114,7 @@ class JobKind(str, Enum):
     image_local = "image_local"
     image_colab = "image_colab"
     image_edit = "image_edit"
+    image_edit_local = "image_edit_local"
     img2img = "img2img"
     inpaint = "inpaint"
     inpaint_remote = "inpaint_remote"

@@ -93,6 +93,9 @@ EXECUTORS: tuple[Executor, ...] = (
              composite=True,
              set_note="Edits by instruction; every variant shares the same 1-3 reference "
                       "images."),
+    Executor("image_edit_local", "edit", "local", "image", "image",
+             "routers.images:_local_edit_handler", Inputs(1, 1), _LOCAL_PROFILE,
+             model_keyed=True, model_access=True),
     Executor("img2img", "image_to_image", "local", "image", "image",
              "routers.images:_img2img_handler", Inputs(1, 1), _LOCAL_PROFILE,
              model_keyed=True, model_access=True, composite=True,

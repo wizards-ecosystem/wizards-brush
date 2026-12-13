@@ -351,7 +351,8 @@ TUNING_HINTS = {
                "solver, different image.",
     "seed": "Same inputs + new seed = a different result. Cycle seeds before changing settings.",
     "aspect": "Pick the framing; the quality tier sets the pixel budget. Custom unlocks exact W/H.",
-    "aspect_input": "Match input keeps the source framing. Pick another ratio only when you "
+    "aspect_edit": "Used only when there is no image to edit; an edit keeps its image's framing.",
+    "aspect_input":"Match input keeps the source framing. Pick another ratio only when you "
                     "deliberately want a center crop.",
     "quality": "Draft / Lightning = interactive. High / Ultra = print. Ultra is a native ~2K "
                "long-side bucket on the Remote GPU, not an ESRGAN upscale. Custom sets steps yourself.",

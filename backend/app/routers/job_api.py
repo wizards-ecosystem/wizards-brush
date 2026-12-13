@@ -29,7 +29,8 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import controls, db, operations
+from .. import controls, db, edit_references, operations
+from ..edit_references import Binding, EditRequest
 from ..models import Asset, AssetKind, AssetRead, JobKind, JobRead, JobStatus
 from ..operations import Inputs
 from ..problems import RequestError, as_request_error, close_suggestions
@@ -75,12 +76,15 @@ class JobInputs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     images: list[int] = Field(default_factory=list, max_length=3,
-                              description="Source asset ids, in order (image_edit takes 1-3).")
+                              description="Source asset ids, in order (image_edit takes 1-3). "
+                                          "With references, at most one: the image to edit.")
     mask: int | None = Field(default=None, description="Mask asset id: white = change.")
     last_frame: int | None = Field(default=None, description="i2v only: a last-frame asset id.")
-    references: dict[str, list[int]] = Field(
+    references: dict[str, Binding] = Field(
         default_factory=dict,
-        description="Preset requests only: asset ids per reference role the preset declares.")
+        description="Edit kinds: role (identity, outfit, pose, scene, style) -> asset ids in "
+                    "order, or {reference_set, revision?}. A preset request may also fill "
+                    "the roles its preset declares.")
     reference_sets: dict[str, ReferenceSetBinding] = Field(
         default_factory=dict,
         description="Preset requests only: role -> {id, revision?} of a reference set to fill "
@@ -233,6 +237,9 @@ class KindInputs(BaseModel):
     images: KindImages
     mask: Literal["none", "required"]
     last_frame: bool
+    references: list[str] = Field(
+        default_factory=list, description="The roles inputs.references may fill; empty when "
+                                          "the kind takes no references.")
 
 
 class JobKindInfo(BaseModel):
@@ -300,7 +307,7 @@ def _catalogue(remote: dict[str, Any] | None = None) -> dict[str, JobKindInfo]:
             description=str(spec.get("subtitle") or ""), category="generator",
             operation=row.operation, backend=row.backend, output=row.output, lane=row.backend,
             available=not reason, unavailable_reason=reason,
-            inputs=_inputs_view(inputs),
+            inputs=_inputs_view(inputs, row.operation == "edit"),
             params=controls.params_schema(_controls_of(spec)),
         )
     for kind, tool in tools.TOOLS.items():
@@ -345,11 +352,14 @@ def _controls_of(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {str(c["name"]): c for c in spec.get("controls") or []}
 
 
-def _inputs_view(inputs: Inputs) -> KindInputs:
+def _inputs_view(inputs: Inputs, references: bool = False) -> KindInputs:
+    from ..references import ROLES
+
     return KindInputs(
         images=KindImages(min=inputs.min_images, max=inputs.max_images,
                           asset_kind=inputs.image_kind),
-        mask=inputs.mask, last_frame=inputs.last_frame)
+        mask=inputs.mask, last_frame=inputs.last_frame,
+        references=list(ROLES) if references else [])
 
 
 @router.get("/jobs/kinds")
@@ -448,6 +458,35 @@ def _resolve(kind: str, spec: Inputs, given: JobInputs) -> tuple[list[str], str 
     return [a.path for a in sources], mask_path, last_path
 
 
+def edit_request(kind: str, spec: Inputs, given: JobInputs) -> EditRequest:
+    """An edit's optional base image and its references by role, every asset checked.
+
+    With references the base image is optional and at most one: a request
+    with references and no base is "this subject in a new picture".
+    """
+    from .. import references
+
+    if len(given.images) > 1:
+        raise RequestError(
+            400, f"with inputs.references, inputs.images is at most one image to edit; "
+                 f"got {len(given.images)}", code="invalid_request", field="inputs.images",
+            suggestions=["Put the extra images under a role in inputs.references."])
+    _resolve(kind, replace(spec, min_images=0, max_images=1), given)
+    groups = edit_references.bind(given.references, references.role_entries)
+    for group in groups:
+        for n, asset_id in enumerate(group.asset_ids):
+            _asset(asset_id, AssetKind.image.value, f"inputs.references.{group.role}[{n}]")
+    return EditRequest(base=given.images[0] if given.images else None, groups=tuple(groups))
+
+
+def _asset_path(asset_id: int) -> str:
+    row = db.get_asset(int(asset_id))
+    if row is None:
+        raise RequestError(404, f"asset {asset_id} does not exist or is in the trash",
+                           code="not_found", field="inputs")
+    return str(row.path)
+
+
 def _submission(result: dict[str, Any], *, duplicate: bool) -> JobSubmission:
     ids = [int(i) for i in result.get("job_ids") or [result["job_id"]]]
     return JobSubmission(job_id=int(result["job_id"]), job_ids=ids,
@@ -528,11 +567,19 @@ def prepare_job(body: JobCreate, request_id: str | None = None) -> PreparedJob |
     its mask file. Whether the kind can run right now is not asked here.
     """
     assert body.kind
-    if body.inputs.references or body.inputs.reference_sets:
-        name = "references" if body.inputs.references else "reference_sets"
-        raise RequestError(400, f"inputs.{name} are for preset requests",
-                           code="invalid_request", field=f"inputs.{name}")
+    if body.inputs.reference_sets:
+        raise RequestError(400, "inputs.reference_sets are for preset requests",
+                           code="invalid_request", field="inputs.reference_sets",
+                           suggestions=["Bind a set to a role as inputs.references.<role> = "
+                                        "{reference_set, revision}."])
     info = _require_known(body.kind)
+    takes_references = (body.kind not in tools.TOOLS and body.kind != "refine"
+                        and operations.executor(body.kind).operation == "edit")
+    if body.inputs.references and not takes_references:
+        edits = ", ".join(operations.kinds(lambda e: e.operation == "edit"))
+        raise RequestError(400, f"{body.kind} takes no inputs.references; the edit operation "
+                                f"({edits}) is the one that takes references by role",
+                           code="invalid_request", field="inputs.references")
     if body.composition is not None and (body.kind in tools.TOOLS or body.kind == "refine"):
         raise RequestError(
             400, f"{body.kind} does not compose a prompt from styles",
@@ -558,13 +605,22 @@ def prepare_job(body: JobCreate, request_id: str | None = None) -> PreparedJob |
     spec = registry_specs()[body.kind]
     known = _controls_of(spec)
     clean = _validated(body.kind, body.params, known)
-    paths, mask_path, last_path = _resolve(body.kind, inputs_for(body.kind, spec), body.inputs)
+    edit = None
+    paths: list[str] = []
+    mask_path: str | None = None
+    last_path: str | None = None
+    if body.inputs.references:
+        edit = edit_request(body.kind, inputs_for(body.kind, spec), body.inputs)
+    else:
+        paths, mask_path, last_path = _resolve(body.kind, inputs_for(body.kind, spec),
+                                               body.inputs)
     row = operations.executor(body.kind)
     if row.loads_local_model:
         images.require_local_gpu()
     raw = {**clean, **_composed(body, known), "request_id": request_id}
     if row.category == "image":
-        params = images.build_params(body.kind, raw, paths, mask_path)
+        params = images.build_params(body.kind, raw, paths, mask_path, edit=edit,
+                                     path_of=_asset_path)
     else:
         params = videos.build_params(body.kind, raw, paths, last_path)
     if row.model_access:

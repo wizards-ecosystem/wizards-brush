@@ -186,6 +186,17 @@
   route, export, manifest or image metadata carries one, and tests assert no numeric vector
   appears in identity responses. Routes run it via `asyncio.to_thread`; tests inject
   `profiles._scan`
+- `backend/app/edit_references.py` + `backend/app/edit_prompt.py` - references by role for
+  the two edit kinds (`image_edit`, `image_edit_local`), from `inputs.references` on the job
+  API and the preset resolver alike. `allocate()` is the one rule: the base image takes a
+  slot, each role present one, spare slots go to `identity`, and a request that does not
+  fit is `400 over_capacity`, never trimmed. Capacity is the family spec's
+  `max_reference_images` locally and the executor row remotely. `compose()` is pure data
+  per family ("image N" for FLUX.2, "Picture N" for Qwen) plus profile prompts verbatim.
+  The job stores `reference_plan`, `model_prompt` and `identity_ref`, and handlers must
+  read all three (`_honest_meta` drops unread params) so rerun replays the same plan.
+  Every output with an `identity` reference is scored by `profiles.judge` in the queue
+  thread after `GPU_LOCK` is released; a failed score is a warning, never an error
 - `backend/app/exports.py` - the single ZIP writer for gallery and Variant Set exports; the
   `embed_metadata` privacy setting governs manifests, and server paths never enter one
 - `backend/app/routers/job_api.py` - **the API is a first-class client surface** (guide:

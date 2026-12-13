@@ -113,6 +113,9 @@ def job_params(plan: dict[str, Any]) -> dict[str, Any]:
     kind = str(plan["kind"])
     params = json.loads(json.dumps(plan["effective_params"]))
     inputs = plan["inputs"]
+    if "reference_plan" in params:
+        params["image_paths"] = [_path(e["asset_id"]) for e in params["reference_plan"]]
+        return params
     ids = [e["asset_id"] for e in inputs["images"]]
     for entries in inputs["references"].values():
         ids.extend(e["asset_id"] for e in entries)

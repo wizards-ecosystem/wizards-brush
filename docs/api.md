@@ -24,6 +24,7 @@ The test suite runs it against the real app, so it stays correct.
 - [Quick start](#quick-start)
 - [Discovering what can run](#discovering-what-can-run)
 - [Queuing a job](#queuing-a-job)
+- [Editing with references by role](#editing-with-references-by-role)
 - [Following and waiting](#following-and-waiting)
 - [Assets](#assets)
 - [Variant Sets](#variant-sets)
@@ -208,6 +209,7 @@ the kinds and settings available on yours.
 | `control_local` | local | 1 image | ControlNet (when enabled) |
 | `image_colab` | remote | none | Text to image on the Remote GPU |
 | `image_edit` | remote | 1–3 images | Instruction edit; extra images are references. `input_fidelity=high` routes through `inpaint_remote` with a protect-face / named region mask |
+| `image_edit_local` | local | 0–1 image + references | Instruction edit on a local model that can reference-edit (FLUX.2 klein, `LOCAL_IMAGE_MODEL_KLEIN`); references by role in `inputs.references` |
 | `refine` | remote | 1 image | Facade: one sentence over a gallery image, routed to `inpaint_remote` or `image_edit`. Each turn is an ordinary job |
 | `t2v`, `long_video` | remote | none | Text to video; chained shots |
 | `i2v` | remote | 1 image (+ `last_frame`) | Image to video |
@@ -306,6 +308,72 @@ POST /api/jobs {"kind": "image_local", "params": {"promt": "x"}}
 POST /api/jobs {"kind": "image_edit", "params": {"prompt": "x"}}
 → 400 {"detail": "image_edit takes 1-3 input image(s); got 0"}
 ```
+
+## Editing with references by role
+
+The two edit kinds, `image_edit` (Remote GPU) and `image_edit_local`, take
+references by role in `inputs.references`, beside at most one image to edit in
+`inputs.images`. A request with references and no image to edit is valid: the
+model makes a new image from them, sized by `aspect` (locally) or by the first
+reference (Remote GPU). The roles are `identity`, `outfit`, `pose`, `scene`
+and `style`. Each takes a list of asset ids or a reference set,
+`{"reference_set": id, "revision": n}`; without `revision` the set's current
+revision is used and recorded. A set must be bound to its own role: a
+character to `identity`, an outfit to `outfit`, a style to `style`, a scene to
+`scene` (`400 role_mismatch`). Other kinds refuse `inputs.references`.
+
+```http
+POST /api/jobs
+{"kind": "image_edit_local",
+ "params": {"prompt": "she reads in a cafe", "seed": 7},
+ "inputs": {"references": {"identity": {"reference_set": 7},
+                           "outfit": {"reference_set": 9}}}}
+```
+
+How many images a model takes is fixed: FLUX.2 klein takes 4, the Remote GPU
+edit model 3. The image to edit takes the first slot, every role present
+takes one (its first entry), and any slots left go to further `identity`
+references in the set's order (the first entries are the canonical ones). When the roles do not
+fit, the request is `400 over_capacity` with `state: {capacity, needed}`;
+nothing is dropped to make it fit. `input_fidelity: "high"` cannot be combined
+with references.
+
+The job records what was sent, and rerun sends it again:
+
+- `reference_plan`: `[{index, role, asset_id, reference_set?, revision?}]`,
+  where `index` is the image number the model sees (`role` is `base` for the
+  image to edit);
+- `prompt` is what was typed and `model_prompt` what the model received. The
+  model prompt names each image by number and adds each bound set's profile
+  `prompt` verbatim. For the request above, with a three-face character and an
+  outfit described as "a long green wool coat", FLUX.2 klein receives `she
+  reads in a cafe. Use the person from images 1, 2 and 3 and the clothing from
+  image 4. The person: tall, short dark hair, round glasses. The clothing: a
+  long green wool coat.` The Remote GPU model, with three slots, receives `...
+  Use the person from Pictures 1 and 2 and the clothing from Picture 3. ...`,
+  the name its own text encoder gives each image;
+- `identity_ref`: `{"reference_set": id, "revision": n}` for a character set,
+  or `{"asset_ids": [...]}` for raw identity references.
+
+Every output of an edit with an `identity` reference is scored before it is
+saved, and its metadata carries `identity`:
+
+```json
+{"reference_set": 7, "revision": 2, "similarity": 0.58, "threshold": 0.45,
+ "threshold_source": "profile", "passes": true, "near_copy": false}
+```
+
+A character set is scored as `POST /api/reference-sets/{id}/identity/score`
+does, against the mean of its usable references and the profile's
+`identity_min`. Raw asset ids are compared with the first identity asset and
+the general bound, and carry `asset_id` instead of the set. `face_identity_min`
+overrides the threshold (`threshold_source: "request"`). When no score was
+possible the record has a `status` instead (`unavailable`, `no_face`,
+`no_usable_references`, `unreadable` or `error`) and a `detail`. A failed or
+missing check is a job warning, never a failure, and nothing is regenerated.
+The score has the limits described under
+[Kinds and profiles](#kinds-and-profiles): it compares faces only, and a
+similar-looking stranger can pass.
 
 ## Following and waiting
 
@@ -635,7 +703,7 @@ POST /api/jobs
   "prompt": "a lantern festival",
   "styles": ["watercolor"],
   "settings": {"aspect": "16:9"},
-  "inputs": {"images": [], "references": {"character": [41]}},
+  "inputs": {"images": []},
   "target": "auto",
   "dry_run": true
 }
@@ -650,7 +718,7 @@ POST /api/jobs
 | `styles`, `enhance`, `notes` | The preset's style ids to use; its declared enhancement text on or off; text for a `{{notes}}` placeholder. Without a preset, `style_fragments` (`[{id, text}]`) follow the prompt. |
 | `settings` | Explicit overrides, named like the kind's controls. Validated strictly and never clamped. |
 | `finish` | Ordered finishing steps; replaces the preset's. |
-| `inputs` | `images`, `mask`, `last_frame` and `references` (asset ids per role the preset declares). |
+| `inputs` | `images`, `mask`, `last_frame` and `references`. Only the `edit` operation takes references: asset ids or `{reference_set, revision}` per role the preset declares or per semantic role, allocated as in [Editing with references by role](#editing-with-references-by-role). Other operations refuse them. |
 | `target`, `allow_remote` | `local`, `remote` or `auto` (default). Auto prefers a ready local target and uses a connected remote worker only when `allow_remote` is true. Nothing here ever starts or rents hardware. |
 | `seed` | Omit for a random seed. |
 | `expected_plan_hash` | On submit: the `execution_plan_hash` you previewed. |
@@ -855,8 +923,10 @@ and its digest:
 
 Views carry `kind` and `adapters: [{resource, status}]`, where `status` is
 `ok`, `missing` (not installed in the LoRA library here) or `not_adapter`. A
-missing adapter never makes a set unreadable. Nothing in the app applies the
-prompt or the adapters yet; they are stored for the pieces that will.
+missing adapter never makes a set unreadable. An edit that binds the set adds
+its `prompt` to the model prompt (see
+[Editing with references by role](#editing-with-references-by-role)); nothing
+applies the adapters yet.
 
 ```http
 POST /api/reference-sets

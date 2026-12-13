@@ -38,6 +38,17 @@ contributors know which user-facing changes need release notes.
   scores other assets against them. Face embeddings are cached per asset in
   the local database only, and are never returned, exported or embedded.
   Validation can name a character with `face_identity_character`.
+- Editing with references by role. `image_edit_local` edits on a local model
+  that can take reference images (FLUX.2 klein, `LOCAL_IMAGE_MODEL_KLEIN`).
+  Both edit kinds take `inputs.references`: asset ids or a reference set per
+  role (`identity`, `outfit`, `pose`, `scene`, `style`), with or without an
+  image to edit. The images are allocated to the model's slots by one rule and
+  a request that does not fit is refused rather than trimmed. The prompt the
+  model receives names each image by number and adds each set's profile
+  description; the job keeps both the typed `prompt` and the `model_prompt`.
+  Outputs that used an identity reference carry an `identity` score in their
+  metadata, and a low score is a warning. Preset requests take references only
+  for the `edit` operation.
 
 ### Fixed
 

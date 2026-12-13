@@ -5,14 +5,16 @@ send only the `payload` JSON field. Each endpoint enqueues a worker job.
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from fastapi import APIRouter, Form, HTTPException, UploadFile
 from PIL import Image
 
 from .. import finishing, operations
 from ..config import settings
-from ..engine.families import SchedulerKind, required_for
+from ..edit_references import EditRequest
+from ..engine.families import Operation, SchedulerKind, required_for
 from ..engine.identify import family_key, for_model, refusal
 from ..generators import schedulers
 from ..generators.base import batch_for, dims_for, dims_for_ratio
@@ -75,8 +77,14 @@ def common_params(p: dict, kind: str) -> dict:
     generate routes, X/Y grid cells and Variant Set children all derive their
     params here, so a value that is clamped for one is clamped for all.
     """
-    profile = operations.executor(kind).profile
+    row = operations.executor(kind)
+    profile = row.profile
     assert profile is not None, f"{kind} is not an image kind"
+    if kind == JobKind.image_edit_local.value and not p.get("model_variant"):
+        from ..generators import variants
+
+        if capable := variants.capable(Operation.REFERENCE_EDIT):
+            p = {**p, "model_variant": capable[0].name}
     device, group = profile.device, profile.step_group
     def_guidance, def_steps = profile.guidance, profile.steps
     # Each local model has its own step tier and CFG regime — a distilled 8-step
@@ -118,7 +126,7 @@ def common_params(p: dict, kind: str) -> dict:
         # its ~1.05 MP bucket rather than inherit the card's DiT-shaped budget.
         identified = for_model(variants.repo_of(variant))
         family = identified.family
-        operation = required_for(operations.executor(kind).operation)
+        operation = required_for(row.operation, row.backend)
         if operation is not None and not identified.allows(operation):
             raise HTTPException(status_code=400, detail=refusal(identified, operation))
         scheduler_kind = identified.spec.scheduler_kind if identified.spec else None
@@ -255,7 +263,7 @@ def attach_inputs(kind: str, params: dict, image_paths: Sequence[str] = (),
     """
     paths = list(image_paths)
     row = operations.executor(kind)
-    if row.inputs.max_images > 1:
+    if row.inputs.max_images > 1 or row.operation == "edit":
         params["image_paths"] = paths
         return params
     if row.single_input:
@@ -290,19 +298,65 @@ def outpaint_extras(params: dict, raw: dict) -> dict:
 
 
 def build_params(kind: str, raw: dict, image_paths: Sequence[str] = (),
-                 mask_path: str | None = None) -> dict:
+                 mask_path: str | None = None, *, edit: EditRequest | None = None,
+                 path_of: Callable[[int], str] | None = None) -> dict:
     """The complete params the generate route for `kind` would persist.
 
     For callers that already hold their inputs as files — Variant Set children
     reuse a gallery asset rather than an upload — so they queue a job that is
-    indistinguishable from one a person submitted through the form.
+    indistinguishable from one a person submitted through the form. An edit
+    given references by role passes them as `edit`, with `path_of` to find
+    each asset's file, instead of `image_paths`.
     """
     params = common_params(raw, kind)
     if kind == JobKind.control_local.value:
         control_extras(params, raw)
     elif kind == JobKind.outpaint.value:
         outpaint_extras(params, raw)
+    if edit is not None:
+        assert path_of is not None, "an edit with references needs path_of"
+        return attach_references(kind, params, edit, path_of)
     return attach_inputs(kind, params, image_paths, mask_path)
+
+
+def edit_model(kind: str, params: dict) -> str:
+    """The model an edit job runs: the chosen local variant, or the remote edit model."""
+    if operations.executor(kind).backend == "local":
+        from ..generators import variants
+
+        return variants.repo_of(variants.get(params.get("model_variant"), lane="local"))
+    return settings.qwen_edit_model
+
+
+def attach_references(kind: str, params: dict, edit: EditRequest,
+                      path_of: Callable[[int], str]) -> dict:
+    """Allocate an edit's references to its model and record the plan on `params`.
+
+    `image_paths` holds the files in the order the model receives them, and
+    `reference_plan` says which role and asset each one is. The composed
+    model prompt is stored as `model_prompt`; `prompt` stays as written.
+    """
+    from .. import edit_prompt, edit_references
+    from ..problems import RequestError
+
+    if params.get("input_fidelity") == "high":
+        raise RequestError(400, "input_fidelity 'high' is a masked inpaint of one image and "
+                                "cannot use references; use 'standard'",
+                           code="invalid_request", field="input_fidelity")
+    model = edit_model(kind, params)
+    limit, label = edit_references.capacity(kind, model)
+    plan = edit_references.allocate(edit.groups, limit, base=edit.base, model=label)
+    params.pop("image_path", None)
+    params["image_paths"] = [path_of(int(entry["asset_id"])) for entry in plan]
+    params["reference_plan"] = plan
+    prompts = edit_references.profile_prompts(edit.groups)
+    if prompts:
+        params["reference_prompts"] = prompts
+    if (ref := edit_references.identity_ref(plan, edit.groups)) is not None:
+        params["identity_ref"] = ref
+    params["model_prompt"] = edit_prompt.compose(params["prompt"], plan, prompts,
+                                                 family_key(model))
+    return params
 
 
 def _match_input_dimensions(params: dict, image: Image.Image, model: str) -> tuple[int, int]:
@@ -436,6 +490,127 @@ def _local_handler(mode: str):
 _txt2img_handler = _local_handler("txt2img")
 _img2img_handler = _local_handler("img2img")
 _inpaint_handler = _local_handler("inpaint")
+
+
+def _identity_check(img: Image.Image, params: dict, plan: Sequence[dict[str, Any]],
+                    paths: Sequence[str], warnings: list[str]) -> dict[str, Any] | None:
+    """Score an output against the job's `identity_ref`; a miss is a warning.
+
+    Runs on the CPU in the queue's worker thread, after the generation has
+    released the GPU lock.
+    """
+    ref = params.get("identity_ref")
+    if not ref:
+        return None
+    from .. import profiles
+
+    source = None
+    if ref.get("asset_ids"):
+        first = next((n for n, e in enumerate(plan) if e.get("role") == "identity"), None)
+        if first is not None and first < len(paths):
+            try:
+                with Image.open(paths[first]) as opened:
+                    opened.load()
+                    source = opened.copy()
+            except OSError:
+                source = None
+    minimum = params.get("face_identity_min")
+    record = profiles.judge(img, ref, source=source,
+                            minimum=float(minimum) if minimum is not None else None)
+    if warning := profiles.identity_warning(record):
+        warnings.append(warning)
+    return record
+
+
+def _model_prompt(params: dict, prompt: str, plan: Sequence[dict[str, Any]],
+                  family: str) -> str:
+    """What the model is sent for one item: the stored `model_prompt` when the
+    item's prompt is the job's as written, else the same composition over the
+    item's expansion of it."""
+    from .. import edit_prompt
+
+    descriptions = params.get("reference_prompts") or {}
+    stored = params.get("model_prompt")
+    if isinstance(stored, str) and prompt == params.get("prompt"):
+        return stored
+    return edit_prompt.compose(prompt, plan, descriptions, family)
+
+
+def _reference_meta(plan: Sequence[dict[str, Any]], model_prompt: str,
+                    identity: dict[str, Any] | None) -> dict[str, Any]:
+    """The metadata keys a role-aware edit adds; none for a plain edit."""
+    if not plan:
+        return {}
+    out: dict[str, Any] = {"model_prompt": model_prompt, "reference_plan": list(plan)}
+    if identity is not None:
+        out["identity"] = identity
+    return out
+
+
+def _local_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
+    """FLUX.2 klein reference editing: every image in `image_paths`, in order."""
+    from ..generators import local_image
+    from ..queue import SkipItem, load_reporter
+
+    paths = list(params.get("image_paths") or [])
+    if not paths:
+        raise RuntimeError("A local edit needs a base image or a reference, and none was "
+                           "attached. If this is a rerun, the original upload may have been swept.")
+    references = []
+    for path in paths:
+        with Image.open(path) as opened:
+            references.append(opened.convert("RGB"))
+    plan = list(params.get("reference_plan") or [])
+    model = local_image.resolve_model(params.get("model_variant"))
+    family = family_key(model)
+    has_base = not plan or plan[0].get("role") == "base"
+    w, h = ((0, 0) if has_base
+            else (int(params.get("width") or 0), int(params.get("height") or 0)))
+    quality = str(params.get("quality") or "Standard")
+    tier = quality if quality in local_image.QUALITY_TIERS else "Standard"
+    steps = as_int(params.get("steps"), 4, 1, 100)
+    guidance = as_float(params.get("guidance"), 1.0, 0.0, 30.0)
+    asset_ids = []
+    batch = max(1, int(params.get("batch", 1)))
+    for i in range(batch):
+        item_start, denoise_end, item_end = image_progress_window(params, i, batch)
+        cb(item_start, f"image {i + 1}/{batch}")
+        seed, prompt, negative = item_seed_prompts(params, i)
+        model_prompt = _model_prompt(params, prompt, plan, family)
+        warnings: list[str] = []
+        metrics: dict[str, float] = {}
+        try:
+            img = local_image.generate(
+                mode="reference_edit", prompt=model_prompt, negative_prompt=negative,
+                steps=steps, guidance=guidance, seed=seed, width=w, height=h,
+                references=references, quality=tier, model=model,
+                loras=params.get("loras") or [], sampler=params.get("sampler", "default"),
+                report=load_reporter(job_id, "reference_edit"),
+                warnings=warnings, metrics=metrics,
+                progress_cb=lambda f, m, preview=None, _start=item_start, _end=denoise_end: cb(
+                    _start + (_end - _start) * f, m, preview=preview),
+            )
+        except SkipItem:
+            continue
+        gen_w, gen_h = img.size
+        img, post = apply_image_post(
+            img, params, cb, start=denoise_end, end=item_end, metrics=metrics,
+            warnings=warnings)
+        identity = _identity_check(img, params, plan, paths, warnings)
+        meta = image_meta(params, img, prompt=prompt, seed=seed, negative_prompt=negative,
+                          width=gen_w, height=gen_h, post=post,
+                          aspect="Match input" if has_base else params.get("aspect", ""),
+                          mode="reference_edit", model=model, inputs=len(paths),
+                          loras=params.get("loras") or [],
+                          sampler=params.get("sampler", "default"),
+                          effective_steps=local_image.effective_step_count(
+                              "reference_edit", steps, 1.0, model),
+                          **_reference_meta(plan, model_prompt, identity),
+                          **metrics, warnings=warnings)
+        asset_ids.append(persist_image(img, job_id=job_id,
+                                       generator="local_image:reference_edit",
+                                       meta=meta, tag="edit", params=params))
+    return {"asset_ids": asset_ids}
 
 
 def fanout_variants(params: dict) -> list[dict] | None:
@@ -730,11 +905,14 @@ def _remote_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
     for p in paths:
         with open(p, "rb") as f:
             images_b64.append(base64.b64encode(f.read()).decode())
-    seed, prompt, negative = item_seed_prompts(params, 0)
-    prompt = _prompt_for_remote(prompt, params)
+    seed, written, negative = item_seed_prompts(params, 0)
+    plan = list(params.get("reference_plan") or [])
+    prompt = _prompt_for_remote(written, params)
+    model_prompt = _prompt_for_remote(
+        _model_prompt(params, written, plan, family_key(settings.qwen_edit_model)), params)
     cb(0.05, "Remote GPU editing …")
     resp = run_remote("/edit", {
-        "prompt": prompt, "negative_prompt": negative,
+        "prompt": model_prompt, "negative_prompt": negative,
         "steps": int(params.get("steps", 30)), "guidance": float(params.get("guidance", 4.0)),
         "seed": seed, "images_b64": images_b64,
         "speed": bool(params.get("speed_mode", False)),
@@ -745,12 +923,14 @@ def _remote_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
     gen_w, gen_h = raw.size
     warnings: list[str] = []
     img, post = apply_image_post(raw, params, cb, start=0.9, end=1.0, warnings=warnings)
+    identity = _identity_check(img, params, plan, paths, warnings)
     meta = image_meta(params, img, prompt=prompt, seed=seed, inputs=len(paths),
                       negative_prompt=negative,
                       width=gen_w, height=gen_h, post=post, warnings=warnings,
                       model=settings.qwen_edit_model, remote=True,
                       input_fidelity=params.get("input_fidelity", "standard"),
-                      background=params.get("background", "opaque"))
+                      background=params.get("background", "opaque"),
+                      **_reference_meta(plan, model_prompt, identity))
     aid = persist_image(img, job_id=job_id, generator="colab_edit", meta=meta, tag="edit",
                          params=params)
     return {"asset_ids": [aid]}
@@ -877,6 +1057,16 @@ async def gen_edit(payload: str = Form(...), image: UploadFile | None = None,
     if not params["image_paths"]:
         raise HTTPException(status_code=400, detail="input image required")
     return await submit(JobKind.image_edit.value, params, _remote_edit_handler)
+
+
+@router.post("/generate/image/edit-local")
+async def gen_edit_local(payload: str = Form(...), image: UploadFile | None = None) -> dict:
+    require_local_gpu()
+    params = common_params(parse_payload(payload), JobKind.image_edit_local.value)
+    require_model_access(params)
+    attach_inputs(JobKind.image_edit_local.value, params,
+                  [require_upload(await save_upload(image))])
+    return await submit(JobKind.image_edit_local.value, params, _local_edit_handler)
 
 
 @router.post("/generate/image/inpaint-remote")

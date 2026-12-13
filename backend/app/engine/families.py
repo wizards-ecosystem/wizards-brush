@@ -37,12 +37,15 @@ _REQUIRED_FOR: dict[str, Operation] = {
 }
 
 
-def required_for(operation: str) -> Operation | None:
+def required_for(operation: str, backend: str = "local") -> Operation | None:
     """The family capability a job operation needs from its model, if it needs one.
 
-    Outpainting runs on the inpaint pipeline. An operation absent here (a tool,
-    a video, a remote instruction edit) asks nothing of a local model family.
+    Outpainting runs on the inpaint pipeline, and a local edit on the family's
+    reference-edit pipeline. An operation absent here (a tool, a video, the
+    remote instruction edit) asks nothing of a local model family.
     """
+    if operation == "edit":
+        return Operation.REFERENCE_EDIT if backend == "local" else None
     return _REQUIRED_FOR.get(operation)
 
 

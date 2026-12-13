@@ -74,6 +74,7 @@ SEARCH_ALIASES: dict[str, tuple[str, ...]] = {
     "inpaint_remote": ("masked edit", "region", "wand", "fidelity", "identity lock"),
     "outpaint": ("extend", "expand", "uncrop", "zoom out"),
     "image_edit": ("edit", "instruct", "modify"),
+    "image_edit_local": ("edit", "instruct", "reference", "character", "klein"),
     "control_local": ("controlnet", "canny", "depth", "pose", "scribble"),
     "upscale": ("enlarge", "hires", "super resolution", "esrgan"),
     "face_restore": ("gfpgan", "codeformer", "fix faces"),
@@ -180,16 +181,21 @@ def _local_variants_for(operation: Operation) -> list:
     A family that cannot (FLUX.2 klein has no image-to-image pipeline) is not
     offered, so neither the form nor the job API can name the combination.
     """
-    return [v for v in variants.available("local")
-            if for_model(variants.repo_of(v)).allows(operation)]
+    return variants.capable(operation)
 
 
-def _operation_unavailable(operation: Operation) -> dict:
-    """An entry's `unavailable_reason` when no configured model can do `operation`."""
+def _operation_unavailable(operation: Operation, setting: str = "") -> dict:
+    """An entry's `unavailable_reason` when no configured model can do `operation`.
+
+    `setting` names the `.env` slot that would make it available.
+    """
     if _local_variants_for(operation):
         return {}
     model = variants.repo_of(variants.default("local"))
-    return {"unavailable_reason": refusal(for_model(model), operation)}
+    reason = refusal(for_model(model), operation)
+    if setting:
+        reason += f" Set {setting} in .env to a model that can, then restart."
+    return {"unavailable_reason": reason}
 
 
 _SPEED = {"name": "speed_mode", "label": "⚡ Lightning (4-step)", "type": "toggle", "default": False,
@@ -230,6 +236,7 @@ def _loras() -> dict:
     return {**base, "show_if": {"field": "model_variant", "equals": usable}}
 _ASPECT = {"name": "aspect", "label": "Aspect ratio", "type": "aspect", "default": "1:1",
            "options": ASPECT_OPTIONS, "hint_key": "aspect", "tier": "basic"}
+_EDIT_ASPECT = {**_ASPECT, "hint_key": "aspect_edit"}
 _INPUT_ASPECT = {**_ASPECT, "default": "Match input",
                  "options": ["Match input", *ASPECT_OPTIONS], "hint_key": "aspect_input"}
 _WIDTH = {"name": "width", "label": "Width", "type": "number", "default": 1024, "section": "Advanced",
@@ -669,6 +676,34 @@ def _controlnet_entries() -> list[dict]:
     }]
 
 
+def _local_edit_entry() -> dict:
+    """Local editing with references, offered for the models that can reference-edit.
+
+    No negative prompt: FLUX.2 klein's pipeline takes none. Without such a
+    model the entry stays listed, unavailable, naming the setting to fill;
+    its controls then depend on no model picker.
+    """
+    editors = _local_variants_for(Operation.REFERENCE_EDIT)
+    loras = [_loras()] if _local_loras_usable() else []
+    if editors:
+        model: list[dict] = [_model_variant("local", editors)]
+        guidance, sampler = _GUID_LOCAL, _sampler()
+    else:
+        model, guidance, sampler = [], _GUID_CONTROL, _SAMPLER
+        loras = [{k: v for k, v in c.items() if k != "show_if"} for c in loras]
+    return {
+        "id": "image_edit_local", "kind": "image_edit_local", "title": "Image Edit (Local)",
+        "subtitle": "FLUX.2 klein · edit by instruction, with references by role",
+        "endpoint": "/api/generate/image/edit-local", "group": "local",
+        "image_inputs": [{"name": "image", "label": "Image to edit", "required": True}],
+        "controls": [
+            _PROMPT, *model, _quality(), _EDIT_ASPECT, guidance, _SEED, _BATCH, *loras,
+            *_POST, _PROMPT_SYNTAX, sampler, _STEPS_LOCAL, _WIDTH, _HEIGHT, _SEED_MODE,
+        ],
+        **_operation_unavailable(Operation.REFERENCE_EDIT, "LOCAL_IMAGE_MODEL_KLEIN"),
+    }
+
+
 def registry() -> list[dict]:
     """Every generator, with its controls, as the frontend renders them.
 
@@ -789,6 +824,7 @@ def _entries() -> list[dict]:
                 *_POST, _PROMPT_SYNTAX, _STEPS_A100, _SEED_MODE,
             ],
         },
+        _local_edit_entry(),
         *([{
             "id": "inpaint_remote", "kind": "inpaint_remote",
             "title": "Inpaint (Remote GPU)",

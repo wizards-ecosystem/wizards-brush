@@ -223,6 +223,32 @@ def test_speed_mode_on_the_remote_lane_previews_what_runs(client, enqueued, monk
     assert {k: v for k, v in job.params.items() if k != "_v"} == effective
 
 
+def test_an_edit_plan_queues_its_references_in_plan_order(client, enqueued, monkeypatch):
+    from backend.app import remote_gpu_client
+
+    monkeypatch.setitem(remote_gpu_client._LAST_HEALTH, "connected", True)
+    ids = []
+    for colour in ((1, 2, 3), (4, 5, 6), (7, 8, 9)):
+        path = settings.images_dir / f"plan-edit-{uuid.uuid4().hex[:8]}.png"
+        Image.new("RGB", (64, 48), colour).save(path)
+        ids.append(int(db.add_asset("image", path, width=64, height=48, generator="import").id))
+    base, face, coat = ids
+    request = {"operation": "edit", "model": model_resource_id(settings.qwen_edit_model),
+               "prompt": "put her in the coat", "target": "remote", "allow_remote": True,
+               "seed": 4, "inputs": {"images": [base],
+                                     "references": {"outfit": [coat], "identity": [face]}}}
+    plan = client.post("/api/jobs", json={**request, "dry_run": True}).json()["plan"]
+    assert plan["kind"] == "image_edit", plan["readiness"]
+    assert [(e["role"], e["asset_id"]) for e in plan["inputs"]["reference_plan"]] == [
+        ("base", base), ("identity", face), ("outfit", coat)]
+    job = db.get_job(client.post("/api/jobs", json={**request, "request_id": _rid()}).json()["job_id"])
+    assert job.params["reference_plan"] == plan["effective_params"]["reference_plan"]
+    assert job.params["image_paths"] == [str(db.get_asset(i).path) for i in (base, face, coat)]
+    assert job.params["model_prompt"] == (
+        "Edit Picture 1: put her in the coat. Use the person from Picture 2 and the clothing "
+        "from Picture 3.")
+
+
 # ---- dispatch ------------------------------------------------------------------------------
 def test_a_queued_plan_whose_slot_changed_fails_as_stale_and_never_runs(
         client, enqueued, local_ready, monkeypatch):
