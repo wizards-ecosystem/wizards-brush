@@ -174,60 +174,12 @@ async def rerun(job_id: int, reseed: bool = False) -> dict:
     ('generate more'); reseed=False reproduces it exactly ('retry'). The original
     upload (img2img/inpaint/i2v) is reused from the saved params — no re-upload.
 
-    A Retry is a replacement attempt, so once its new job has been accepted the
-    failed row is moved out of the live queue ledger.  Generate more deliberately
-    keeps the source row: it is a creative branch, not a correction of a failure.
-    We only supersede after submit succeeds so a transient enqueue error never
-    hides the useful failure diagnosis.
+    A Retry of a Variant Set child retries its variant, so the set tracks the
+    new attempt. See `reruns` for which row a retry supersedes.
     """
-    from ..utils.seeds import resolve_seed
-    from .common import model_key_for, submit
+    from ..reruns import rerun as rerun_job
 
-    job = db.get_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="job not found")
-    handler = operations.handler(job.kind)
-    if not handler:
-        raise HTTPException(status_code=400, detail=f"kind '{job.kind}' cannot be re-run")
-    if not reseed:
-        # A Retry of a Variant Set child retries its variant, so the set tracks
-        # the new attempt. Generate more (reseed) stays an ordinary creative branch.
-        from ..variant_sets import service as variant_sets
-
-        if variant_sets.is_variant_group(job.group_id):
-            try:
-                redirected = await variant_sets.retry_for_job(job_id)
-            except variant_sets.VariantSetError as error:
-                raise HTTPException(status_code=error.status, detail=error.detail) from None
-            if redirected is not None:
-                # Like an ordinary Retry, the failed attempt leaves the live queue;
-                # the item keeps it in its history.
-                if db.supersede_failed_job(
-                        job_id, f"superseded by retry #{redirected['job_id']}"):
-                    hub.emit({"type": "job", "id": job_id, "kind": job.kind,
-                              "status": JobStatus.canceled.value})
-                return redirected
-    params = dict(job.params)
-    if reseed and "seed" in params:
-        params["seed"] = resolve_seed(None)
-    current_model = model_key_for(job.kind, params)
-    model_warning = ""
-    if job.model_key and current_model and job.model_key != current_model:
-        model_warning = (
-            f"Model slot changed: the original resolved to {job.model_key}, but it now resolves "
-            f"to {current_model}. This rerun follows the saved slot name. Cancel and Edit the "
-            "queued job if that is not what you want."
-        )
-    result = await submit(job.kind, params, handler)
-    if model_warning:
-        result["model_warning"] = model_warning
-    if not reseed and db.supersede_failed_job(job_id, f"superseded by retry #{result['job_id']}"):
-        # The status write is silent; notify connected queue views so
-        # the failed row disappears immediately instead of on their next poll.
-        hub.emit({"type": "job", "id": job_id, "kind": job.kind,
-                  "status": JobStatus.canceled.value})
-        result["replaced_job_id"] = job_id
-    return result
+    return await rerun_job(job_id, reseed=reseed)
 
 
 @router.websocket("/jobs/ws")

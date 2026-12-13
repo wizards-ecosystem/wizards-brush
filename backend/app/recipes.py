@@ -17,10 +17,14 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from . import controls
+from pydantic import BaseModel, ConfigDict, Field
+
+from . import controls, db, log
 from .operations import Inputs
 from .problems import RequestError, close_suggestions
 from .routers.job_api import kind_contract, require_input_asset
+
+logger = log.get("recipes")
 
 _SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _MAX_FIELDS = 32
@@ -762,3 +766,183 @@ def _control_error(error: controls.ControlError) -> RequestError:
         400, str(error), code=error.code, field=error.field,
         valid_options=error.valid_options, suggestions=error.suggestions,
     )
+
+
+# ---- saving and running ------------------------------------------------------------------
+class RecipeInputs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    images: list[int] = Field(default_factory=list, max_length=8)
+    mask: int | None = None
+    last_frame: int | None = None
+
+
+class RecipeStyle(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(max_length=48)
+    text: str = Field(max_length=600)
+
+
+class RecipeWrite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=2000)
+    kind: str = Field(min_length=1)
+    params: dict[str, Any] = Field(default_factory=dict)
+    inputs: RecipeInputs = Field(default_factory=RecipeInputs)
+    expose: list[str] = Field(default_factory=list, max_length=32)
+    slug: str | None = Field(default=None, max_length=64)
+    field_descriptions: dict[str, str] = Field(default_factory=dict)
+    styles: list[RecipeStyle] = Field(
+        default_factory=list, max_length=32,
+        description="Style fragments, in order, composed onto the subject prompt as the "
+                    "form does: subject, then each text, joined by ', '. Text is frozen.")
+
+
+class RecipeRunBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    inputs: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Values for the recipe's exposed fields. Unknown keys are refused. "
+                    "Omitted keys keep the saved default.")
+    dry_run: bool = Field(
+        default=False,
+        description="Validate and return the params that would be queued, without creating a job.")
+    request_id: str | None = Field(
+        default=None,
+        description="Idempotency key (16-128 of A-Z a-z 0-9 _ -), forwarded to the job.")
+
+
+
+def missing(key: str) -> RequestError:
+    return RequestError(
+        404, f"recipe '{key}' was not found",
+        code="not_found", field="recipe",
+        suggestions=["Call GET /api/recipes and pass an id, slug, or name."],
+    )
+
+
+def find(key: str) -> Any:
+    """The recipe with this id, slug, or name."""
+    row = db.find_recipe(key)
+    if row is None or row.id is None:
+        raise missing(key)
+    return row
+
+
+def _conflict(field: str, detail: str) -> RequestError:
+    return RequestError(
+        409, detail, code="conflict", field=field,
+        suggestions=["Choose a different name, or update the existing recipe."],
+    )
+
+
+def _allocate_slug(name: str, *, exclude_id: int | None) -> str:
+    base = slugify(name)
+    slug = base
+    for number in range(2, 1000):
+        if db.recipe_by_slug(slug, exclude_id=exclude_id) is None:
+            return slug
+        slug = f"{base[:60].rstrip('-')}-{number}"
+    raise _conflict("slug", f"no free slug near '{base}'")
+
+
+def _claim_slug(slug: str, *, exclude_id: int | None) -> str:
+    text = check_slug(slug)
+    if db.recipe_by_slug(text, exclude_id=exclude_id) is not None:
+        raise _conflict("slug", f"slug '{text}' is already used")
+    return text
+
+
+def _store(body: RecipeWrite, *, exclude_id: int | None, previous_slug: str | None) -> dict[str, Any]:
+    name = clean_name(body.name)
+    if db.recipe_by_name(name, exclude_id=exclude_id) is not None:
+        raise _conflict("name", f"a recipe named '{name}' already exists")
+    compiled = compile_recipe(
+        body.kind, body.params, list(body.expose), body.inputs.model_dump(), body.field_descriptions,
+        [style.model_dump() for style in body.styles],
+    )
+    validate_assets(compiled["kind"], compiled["inputs"])
+    explicit = (body.slug or "").strip()
+    if explicit:
+        slug = _claim_slug(explicit, exclude_id=exclude_id)
+    elif previous_slug:
+        slug = _claim_slug(previous_slug, exclude_id=exclude_id)
+    else:
+        slug = _allocate_slug(name, exclude_id=exclude_id)
+    return {"name": name, "slug": slug, **compiled, "description": body.description.strip()}
+
+
+def create(body: RecipeWrite, *, client: str) -> Any:
+    """Save a new recipe and return its row."""
+    try:
+        stored = _store(body, exclude_id=None, previous_slug=None)
+        row = db.insert_recipe(
+            name=stored["name"], slug=stored["slug"], description=stored["description"],
+            kind=stored["kind"], params=stored["params"], fields=stored["fields"],
+            inputs=stored["inputs"], defaulted=list(stored["defaulted"]),
+            client=client, styles=list(stored["styles"]),
+        )
+    except db.RecipeConflict as error:
+        raise _conflict("name", "that name or slug is already used") from error
+    logger.info("saved recipe %s (%s)", row.slug, row.kind)
+    return row
+
+
+def update(key: str, body: RecipeWrite) -> Any:
+    """Replace a recipe. The slug stays unless `slug` is sent."""
+    current = find(key)
+    try:
+        kept = None if (body.slug or "").strip() else current.slug
+        stored = _store(body, exclude_id=current.id, previous_slug=kept)
+        row = db.update_recipe(
+            current.id, name=stored["name"], slug=stored["slug"], description=stored["description"],
+            kind=stored["kind"], params=stored["params"], fields=stored["fields"],
+            inputs=stored["inputs"], defaulted=list(stored["defaulted"]),
+            styles=list(stored["styles"]),
+        )
+    except db.RecipeConflict as error:
+        raise _conflict("name", "that name or slug is already used") from error
+    if row is None:
+        raise missing(key)
+    return row
+
+
+async def run(key: str, body: RecipeRunBody) -> dict[str, Any]:
+    """Merge the run's inputs onto the recipe and submit it as an ordinary job.
+
+    The subject is the run's prompt; frozen styles follow it exactly as they
+    did on the form, and the job keeps the parts apart.
+    """
+    from .routers.job_api import (
+        DryRunResult,
+        JobCreate,
+        JobInputs,
+        PreparedPlan,
+        PromptComposition,
+        create_job,
+    )
+
+    row = find(key)
+    params, inputs = merge_run(
+        row.kind, row.params, row.inputs, row.fields, body.inputs, row.defaulted,
+    )
+    composition = None
+    if row.styles:
+        composition = PromptComposition(subject=str(params.pop("prompt", "") or ""),
+                                        styles=row.styles)
+    result = await create_job(JobCreate(
+        kind=row.kind, params=params, inputs=JobInputs.model_validate(inputs),
+        dry_run=body.dry_run, request_id=body.request_id, composition=composition,
+    ))
+    assert not isinstance(result, PreparedPlan)
+    head = {"recipe_id": int(row.id), "slug": row.slug, "name": row.name}
+    if isinstance(result, DryRunResult):
+        return {**head, "kind": result.kind, "dry_run": True, "params": result.params,
+                "would_queue": result.would_queue, "duplicate": result.duplicate,
+                "job_id": result.job_id, "job_ids": list(result.job_ids)}
+    return {**head, "kind": row.kind, "duplicate": result.duplicate, "job_id": result.job_id,
+            "job_ids": list(result.job_ids), "group_id": result.group_id}

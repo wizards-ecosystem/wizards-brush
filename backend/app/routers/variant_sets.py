@@ -10,11 +10,11 @@ generate request.
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from .. import db, finishing, validators
 from ..config import settings
@@ -22,19 +22,16 @@ from ..models import AssetKind
 from ..queue import lane_for, on_job_terminal
 from ..redaction import redact
 from ..spritesheet import ExportProfile as SpriteProfile
-from ..variant_sets import expansion, operations, service, store
+from ..variant_sets import expansion, operations, requests, service, store
 from ..variant_sets.recipe import RecipeError, RecipeSpec, compile_recipe
+from ..variant_sets.requests import CreateSetBody, PreviewBody
 from ..variant_sets.schemas import ItemView, RecipeView, SetDetail, SetView, SetWait
-from .common import MAX_UPLOAD_BYTES, error_responses, load_uploaded_image, normalize_request_id
+from .common import MAX_UPLOAD_BYTES, error_responses, load_uploaded_image
 
 router = APIRouter(tags=["variant-sets"])
 
 # Children finishing is how a set advances to its next stage.
 on_job_terminal(service.LISTENER, service.on_job_terminal)
-
-
-def _http(error: service.VariantSetError) -> HTTPException:
-    return HTTPException(status_code=error.status, detail=error.detail)
 
 
 class RecipeBody(BaseModel):
@@ -43,34 +40,6 @@ class RecipeBody(BaseModel):
     name: str = Field(min_length=1, max_length=service.MAX_NAME_CHARS)
     description: str = Field(default="", max_length=2000)
     recipe: RecipeSpec
-
-
-class CollectionChoice(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    mode: Literal["none", "new", "existing"] = "none"
-    id: int | None = None
-
-
-class CreateSetBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    name: str = Field(default="", max_length=service.MAX_NAME_CHARS)
-    recipe: RecipeSpec | None = None
-    recipe_id: int | None = None
-    # Replaces the recipe's sources, so one saved recipe can run on new material.
-    sources: list[int] | None = Field(default=None, max_length=3)
-    request_id: str | None = None
-    collection: CollectionChoice = Field(default_factory=CollectionChoice)
-
-
-class PreviewBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    recipe: RecipeSpec | None = None
-    recipe_id: int | None = None
-    sources: list[int] | None = Field(default=None, max_length=3)
-    limit: int = Field(default=100, ge=0, le=expansion.HARD_MAX_COMBINATIONS)
 
 
 class RetryBody(BaseModel):
@@ -97,55 +66,6 @@ class RerunBody(BaseModel):
 
     reseed: bool = False
     cascade: bool = False
-
-
-def _recipe_from(body_recipe: RecipeSpec | None, recipe_id: int | None,
-                 sources: list[int] | None) -> tuple[RecipeSpec, int | None]:
-    if (body_recipe is None) == (recipe_id is None):
-        raise HTTPException(status_code=400, detail="give exactly one of `recipe` or `recipe_id`")
-    if body_recipe is None:
-        row = store.get_recipe(int(recipe_id or 0))
-        if row is None:
-            raise HTTPException(status_code=404, detail="recipe not found")
-        try:
-            spec = RecipeSpec.model_validate(row.config)
-        except ValidationError as error:
-            raise HTTPException(status_code=409,
-                                detail=f"the saved recipe no longer validates: {error}") from None
-    else:
-        spec = body_recipe
-    if sources is not None:
-        spec = spec.model_copy(update={"sources": list(sources)})
-    return spec, recipe_id
-
-
-async def _remote_blocker(spec: RecipeSpec) -> str | None:
-    """Why this recipe's Remote GPU stages cannot run now, or None."""
-    from .job_api import remote_blocker, remote_state
-
-    remote = [i + 1 for i, stage in enumerate(spec.stages) if lane_for(stage.operation) == "remote"]
-    if not remote:
-        return None
-    blocker = remote_blocker(await remote_state())
-    if blocker is None:
-        return None
-    which = f"stage {remote[0]}" if len(remote) == 1 else "stages " + ", ".join(map(str, remote))
-    return f"{blocker} ({which} of this set run there.)"
-
-
-def _local_requirements(spec: RecipeSpec) -> None:
-    """The same refusals the generate routes make, made before anything is queued."""
-    from .images import require_local_gpu, require_model_access
-
-    local = [stage for stage in spec.stages if lane_for(stage.operation) == "local"]
-    if not local:
-        return
-    require_local_gpu()
-    variants = {stage.params.get("model_variant") for stage in local}
-    variants |= {overrides.get("model_variant") for stage in local
-                 for per_value in stage.value_params.values() for overrides in per_value.values()}
-    for variant in variants:
-        require_model_access({"model_variant": variant})
 
 
 # ---- capabilities --------------------------------------------------------------------------
@@ -213,7 +133,7 @@ async def list_recipes() -> list[dict[str, Any]]:
 @router.post("/variant-recipes", response_model=RecipeView, responses=error_responses(400))
 async def create_recipe(body: RecipeBody) -> dict[str, Any]:
     row = store.save_recipe(body.name.strip(), body.description, _validate_definition(
-        body.recipe, await _preset_context(body.recipe)))
+        body.recipe, await requests.preset_context(body.recipe)))
     return _recipe_view(row)
 
 
@@ -233,7 +153,7 @@ async def update_recipe(recipe_id: int, body: RecipeBody) -> dict[str, Any]:
     meaning never changes."""
     row = store.save_recipe(body.name.strip(), body.description,
                             _validate_definition(
-                                body.recipe, await _preset_context(body.recipe)),
+                                body.recipe, await requests.preset_context(body.recipe)),
                             recipe_id=recipe_id)
     if row is None:
         raise HTTPException(status_code=404, detail="recipe not found")
@@ -261,37 +181,10 @@ async def delete_recipe(recipe_id: int) -> dict[str, Any]:
 # ---- sets ---------------------------------------------------------------------------------------
 @router.post("/variant-sets/preview", responses=error_responses(400, 404, 409))
 async def preview_set(body: PreviewBody) -> dict[str, Any]:
-    """Every combination, its effective prompt and its output name — without
+    """Every combination, its effective prompt and its output name, without
     creating anything. Naming collisions are reported, not raised, so the form
     can show them."""
-    spec, _ = _recipe_from(body.recipe, body.recipe_id, body.sources)
-    context = await _preset_context(spec)
-    try:
-        result = await asyncio.to_thread(service.preview, spec, limit=body.limit, context=context)
-    except service.VariantSetError as error:
-        raise _http(error) from None
-    if blocker := await _remote_blocker(RecipeSpec.model_validate(result["recipe"])):
-        result["warnings"] = [*result.get("warnings", []), blocker]
-    return result
-
-
-async def _preset_context(spec: RecipeSpec) -> Any:
-    """The resolver context for preset stages, with a fresh Remote GPU state."""
-    if not any(stage.preset is not None for stage in spec.stages):
-        return None
-    from .job_api import plan_context
-
-    return await plan_context()
-
-
-def _expanded(spec: RecipeSpec, context: Any) -> RecipeSpec:
-    """Preset stages expanded and pinned, so lane checks see real operations."""
-    from ..variant_sets import presets
-
-    try:
-        return presets.expand(spec, specs=operations.registry_specs(), context=context)[0]
-    except RecipeError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from None
+    return await requests.preview(body)
 
 
 @router.post("/variant-sets", response_model=SetDetail, response_model_exclude_unset=True,
@@ -300,48 +193,16 @@ async def create_set(body: CreateSetBody) -> dict[str, Any]:
     """Create a set and queue its first stage.
 
     Idempotent on `request_id`: resubmitting it returns the original set with
-    `created: false` instead of queuing it again.
+    `created: false` instead of queuing it again. A set whose stages need an
+    offline Remote GPU is refused, except a resubmitted `request_id`.
     """
-    spec, recipe_id = _recipe_from(body.recipe, body.recipe_id, body.sources)
-    request_id = normalize_request_id(body.request_id)
-    if body.collection.mode == "existing" and body.collection.id is None:
-        raise HTTPException(status_code=400, detail="choose the collection to add results to")
-    if not (request_id and store.set_for_request(request_id)):
-        spec = await asyncio.to_thread(_expanded, spec, await _preset_context(spec))
-    _local_requirements(spec)
-    # The editor refuses a set whose stages need an offline Remote GPU; so does
-    # the API - except a resubmitted request_id, which always returns its set.
-    resubmitted = bool(request_id and store.set_for_request(request_id))
-    if not resubmitted and (blocker := await _remote_blocker(spec)):
-        raise HTTPException(status_code=503, detail=blocker)
-    try:
-        made = await service.create_set(
-            spec, name=body.name, recipe_id=recipe_id, request_id=request_id,
-            collection_id=body.collection.id if body.collection.mode == "existing" else None,
-            new_collection=body.collection.mode == "new",
-        )
-    except service.VariantSetError as error:
-        raise _http(error) from None
-    assert made.set.id is not None
-    return {**service.set_view(made.set), "created": made.created}
+    return await requests.create(body)
 
 
 @router.get("/variant-sets", response_model=list[SetView])
 async def list_sets(limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
     return [service.set_view(r) for r in store.list_sets(limit=max(1, min(limit, 500)),
                                                          offset=max(0, offset))]
-
-
-async def _detail(set_id: int, *, items: bool) -> dict[str, Any]:
-    if store.get_set(set_id) is None:
-        raise HTTPException(status_code=404, detail="variant set not found")
-    await service.reconcile_set(set_id)
-    row = store.get_set(set_id)
-    assert row is not None
-    out = {**service.set_view(row), "recipe": row.recipe}
-    if items:
-        out["items"] = service.item_views(store.items_for_set(set_id))
-    return out
 
 
 @router.get("/variant-sets/{set_id}", response_model=SetDetail,
@@ -352,7 +213,7 @@ async def get_set(set_id: int, items: bool = True) -> dict[str, Any]:
     Reading also reconciles: anything a missed notification left behind is
     settled before it is shown.
     """
-    return await _detail(set_id, items=items)
+    return await requests.detail(set_id, items=items)
 
 
 @router.get("/variant-sets/{set_id}/wait", response_model=SetWait,
@@ -369,17 +230,7 @@ async def wait_set(
     invalid or blocked; `POST .../retry` runs them again) or `canceled`.
     `settled: false` means it is still running; wait again.
     """
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    while True:
-        row = store.get_set(set_id)
-        if row is None:
-            raise HTTPException(status_code=404, detail="variant set not found")
-        if row.status != store.ACTIVE or loop.time() >= deadline:
-            break
-        await asyncio.sleep(min(0.5, max(0.0, deadline - loop.time())))
-    view = await _detail(set_id, items=items)   # reconciles, so the answer is settled truth
-    return {"set": view, "settled": view["status"] != store.ACTIVE}
+    return await requests.wait(set_id, timeout, items=items)
 
 
 @router.get("/variant-sets/{set_id}/items", response_model=list[ItemView],
@@ -416,7 +267,7 @@ async def retry(set_id: int, body: RetryBody | None = None) -> dict[str, Any]:
     try:
         return await service.retry(set_id, include_canceled=bool(body and body.include_canceled))
     except service.VariantSetError as error:
-        raise _http(error) from None
+        raise requests.http_error(error) from None
 
 
 @router.post("/variant-sets/{set_id}/items/{item_id}/rerun", response_model=ItemView,
@@ -427,7 +278,7 @@ async def rerun_item(set_id: int, item_id: int, body: RerunBody | None = None) -
         item = await service.rerun_item(set_id, item_id, reseed=options.reseed,
                                         cascade=options.cascade)
     except service.VariantSetError as error:
-        raise _http(error) from None
+        raise requests.http_error(error) from None
     return service.item_views([item])[0]
 
 
@@ -437,7 +288,7 @@ async def cancel(set_id: int) -> dict[str, Any]:
     try:
         return await service.cancel(set_id)
     except service.VariantSetError as error:
-        raise _http(error) from None
+        raise requests.http_error(error) from None
 
 
 @router.delete("/variant-sets/{set_id}", response_model=OkResult,
@@ -447,7 +298,7 @@ async def delete_set(set_id: int) -> dict[str, Any]:
     try:
         service.delete(set_id)
     except service.VariantSetError as error:
-        raise _http(error) from None
+        raise requests.http_error(error) from None
     return {"ok": True}
 
 
@@ -505,7 +356,7 @@ async def preview_sprites(set_id: int, profile: SpriteProfile) -> dict[str, Any]
     try:
         return await asyncio.to_thread(sprites.preview, set_id, profile)
     except service.VariantSetError as error:
-        raise _http(error) from None
+        raise requests.http_error(error) from None
 
 
 @router.post("/variant-sets/{set_id}/sprites", responses=error_responses(400, 404, 409))
@@ -522,7 +373,7 @@ async def export_sprites(set_id: int, profile: SpriteProfile) -> dict[str, Any]:
             include_generation=settings.effective_bool("embed_metadata"),
             client=client_tag.current())
     except service.VariantSetError as error:
-        raise _http(error) from None
+        raise requests.http_error(error) from None
 
 
 @router.get("/variant-sets/{set_id}/manifest", responses=error_responses(404))
@@ -535,7 +386,7 @@ async def manifest(set_id: int, include_intermediate: bool = False) -> dict[str,
             export.manifest, set_id, include_intermediate=include_intermediate,
             include_generation=settings.effective_bool("embed_metadata"))
     except service.VariantSetError as error:
-        raise _http(error) from None
+        raise requests.http_error(error) from None
 
 
 @router.post("/variant-sets/{set_id}/export", responses=error_responses(404))
@@ -559,7 +410,7 @@ async def export_set(set_id: int, body: ExportBody | None = None) -> FileRespons
                                        include_intermediate=options.include_intermediate,
                                        include_generation=include_generation)
     except service.VariantSetError as error:
-        raise _http(error) from None
+        raise requests.http_error(error) from None
     settings.ensure_dirs()
     fd, tmp = tempfile.mkstemp(suffix=".zip", dir=settings.temp_path)
     os.close(fd)

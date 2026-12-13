@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
+from fastapi import HTTPException
 from sqlmodel import col, select
 
 from . import db, log, validators
@@ -172,6 +173,36 @@ def summaries(asset_ids: list[int]) -> dict[int, dict[str, Any]]:
                 entry["findings"].append({"check": row.check, "issue": issue,
                                           "tier": row.tier, "status": row.status, "count": 1})
     return out
+
+
+def require_image(asset_id: int) -> None:
+    """Refuse an asset that is missing, trashed, or not an image."""
+    asset = db.get_asset(asset_id)
+    if asset is None:
+        raise HTTPException(status_code=404, detail="asset not found")
+    if asset.kind != AssetKind.image.value:
+        raise HTTPException(status_code=400, detail=f"asset {asset_id} is not an image")
+
+
+def read(asset_id: int) -> dict[str, Any]:
+    """The asset's stored evaluations, grouped by check."""
+    if db.get_asset(asset_id) is None:
+        raise HTTPException(status_code=404, detail="asset not found")
+    return grouped(asset_id)
+
+
+def run(asset_id: int, checks: list[str] | None = None) -> dict[str, Any]:
+    """Run the default checks, or the named ones, record them, and return the
+    asset's evaluations."""
+    require_image(asset_id)
+    if checks is not None:
+        known = validators.default_checks()
+        unknown = [name for name in checks if name not in known]
+        if unknown:
+            raise HTTPException(status_code=400,
+                                detail=f"unknown check(s) {unknown}; known: {known}")
+    evaluate_asset(asset_id, source="request", checks=checks)
+    return grouped(asset_id)
 
 
 def stored_hashes(asset_ids: list[int]) -> dict[int, int]:

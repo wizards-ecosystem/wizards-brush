@@ -11,10 +11,10 @@ from fastapi.responses import FileResponse, Response
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from .. import db, evaluations, scoring
+from .. import db, evaluations, gallery, scoring
 from ..asset_paging import InvalidCursor
 from ..config import settings
-from ..models import Asset, AssetKind, AssetRead
+from ..models import AssetKind, AssetRead
 from .common import error_responses
 
 router = APIRouter(tags=["assets"])
@@ -56,67 +56,13 @@ async def list_assets(
         "Only assets whose latest result of some check is a warning or a failure, "
         "measured or estimated. Checks that could not run do not count."))] = False,
 ) -> dict:
-    """The gallery query.
-
-    Every page carries `next_cursor`, null on the last one. `total` is counted
-    only for a first page (no `cursor`): a count reads every matching row,
-    which a client scrolling page after page has no use for.
-
-    `semantic=true` ranks by meaning rather than by whether the caption happened
-    to contain the search word. It falls back to the ordinary text search when
-    embeddings are unavailable — a search that returns keyword matches is far
-    better than one that returns an error. A ranked page has no cursor, so a
-    request carrying one continues the keyword order it came from.
-    """
-    if cursor and offset:
-        raise HTTPException(status_code=400, detail="pass either cursor or offset, not both")
-    if semantic and q and not cursor:
-        ranked = await asyncio.to_thread(_semantic_ids, q, kind)
-        if ranked is not None:
-            page = ranked[offset:offset + limit]
-            rows = db.get_assets(page)
-            by_id = {a.id: a for a in rows}
-            ordered = [by_id[i] for i in page if i in by_id]
-            return {"items": _views(ordered),
-                    "total": len(ranked), "limit": limit, "offset": offset,
-                    "next_cursor": None, "ranked_by": "meaning"}
-    try:
-        found = db.page_assets(
-            kind=kind, generator=generator, exclude_generator=exclude_generator,
-            favorite=favorite, min_rating=min_rating, q=q, since_days=since_days, sort=sort,
-            limit=limit, offset=offset, cursor=cursor, collection_id=collection_id,
-            with_total=not cursor, has_findings=has_findings,
-        )
-    except InvalidCursor as error:
-        raise HTTPException(status_code=400, detail=str(error)) from None
-    return {"items": _views(found.rows),
-            "total": found.total, "limit": limit, "offset": offset,
-            "next_cursor": found.next_cursor}
-
-
-def _views(rows: list[Asset]) -> list[AssetRead]:
-    """A page of assets with their copy counts and evaluation summaries: one
-    query each for the whole page, never one per tile."""
-    ids = [a.id for a in rows if a.id]
-    counts = db.duplicate_counts(ids)
-    summaries = evaluations.summaries(ids)
-    return [AssetRead.of(a, counts.get(a.id or -1, 1), summaries.get(a.id or -1)) for a in rows]
-
-
-def _semantic_ids(q: str, kind: str | None) -> list[int] | None:
-    """Asset ids ranked by similarity to `q`, or None if that is not possible.
-
-    None rather than an empty list: "we cannot do this" and "nothing matched"
-    call for different behaviour, and only the first should fall back to the
-    keyword search.
-    """
-    from .. import enrichment
-
-    vector = enrichment.embed_text(q)
-    if vector is None:
-        return None
-    hits = db.search_by_vector(vector, limit=500, kind=kind)
-    return [aid for aid, _score in hits] if hits else None
+    """The gallery query (see `gallery`). `semantic=true` ranks by meaning and
+    falls back to the keyword search when embeddings are unavailable."""
+    return await asyncio.to_thread(
+        gallery.search, limit=limit, offset=offset, kind=kind, generator=generator,
+        favorite=favorite, min_rating=min_rating, q=q, since_days=since_days, sort=sort,
+        collection_id=collection_id, semantic=semantic, cursor=cursor,
+        exclude_generator=exclude_generator, has_findings=has_findings)
 
 
 @router.post("/assets/{asset_id}/used")
