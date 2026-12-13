@@ -265,7 +265,7 @@ export function Tools() {
               </Button>
               <p className="text-[11px] leading-relaxed text-muted">
                 {regionBlocked ||
-                  "Hair, face, clothes, mouth or eyes from SCHP / BiSeNet (MIT). White = change. Use it with A100 inpaint or a Variant Set."}
+                  "Hair, face, clothes, mouth or eyes from SCHP / BiSeNet (MIT). White = change. Use it with Remote GPU inpaint or a Variant Set."}
               </p>
             </div>
           </div>

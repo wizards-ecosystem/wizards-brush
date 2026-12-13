@@ -44,7 +44,7 @@ vi.mock("../api/client", () => ({
 const editSpec = {
   id: "image_edit",
   kind: "image_edit",
-  title: "Image Edit (A100)",
+  title: "Image Edit (Remote GPU)",
   subtitle: "",
   endpoint: "/api/generate/image/edit",
   output: "image",
@@ -98,7 +98,7 @@ function caps(cap: number): VariantCapabilities {
     operations: [
       {
         kind: "image_edit",
-        title: "Image Edit (A100)",
+        title: "Image Edit (Remote GPU)",
         min_sources: 1,
         max_sources: 3,
         mask: "none",

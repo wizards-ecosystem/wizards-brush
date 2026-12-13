@@ -604,7 +604,7 @@ def _remote_image_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
     negatives = [negative for _seed, _prompt, negative in pairs]
     if params.get("background") == "transparent":
         prompts = [_prompt_for_remote(p, params) for p in prompts]
-    cb(0.05, f"A100 generating {batch} image(s) …")
+    cb(0.05, f"Remote GPU generating {batch} image(s) …")
     from ..generators import variants
 
     # Which configured remote image model to run. Resolved here rather than
@@ -624,7 +624,7 @@ def _remote_image_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
         health = asyncio.run(remote_gpu_health())
         if not health.get("connected") or required_feature not in set(health.get("features") or []):
             raise RuntimeError(
-                f"The connected A100 does not advertise its {remote_variant.name} image slot. "
+                f"The connected Remote GPU does not advertise its {remote_variant.name} image slot. "
                 "Restart the Remote GPU worker with the regenerated runner before queuing this model."
             )
     resp = run_remote("/image", {
@@ -732,7 +732,7 @@ def _remote_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
             images_b64.append(base64.b64encode(f.read()).decode())
     seed, prompt, negative = item_seed_prompts(params, 0)
     prompt = _prompt_for_remote(prompt, params)
-    cb(0.05, "A100 editing …")
+    cb(0.05, "Remote GPU editing …")
     resp = run_remote("/edit", {
         "prompt": prompt, "negative_prompt": negative,
         "steps": int(params.get("steps", 30)), "guidance": float(params.get("guidance", 4.0)),
@@ -800,7 +800,7 @@ def _remote_inpaint_handler(job_id: int, params: dict, cb: ProgressCb,
                 f"{len(extra)} extra reference(s) were not sent.")
 
     def _once(current_seed: int, strength: float) -> Image.Image:
-        cb(0.08, "A100 inpainting …")
+        cb(0.08, "Remote GPU inpainting …")
         work = plan.input_image.resize((work_w, work_h), Image.Resampling.LANCZOS)
         work_mask = plan.input_mask.resize((work_w, work_h), Image.Resampling.NEAREST)
         resp = run_remote("/inpaint", {

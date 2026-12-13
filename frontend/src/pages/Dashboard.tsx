@@ -49,7 +49,7 @@ const PLAIN_TITLES: Record<string, string> = {
   image_colab: "New image",
   img2img: "Remix an image",
   inpaint: "Replace part of an image",
-  inpaint_remote: "Replace part of an image on the A100",
+  inpaint_remote: "Replace part of an image on the Remote GPU",
   outpaint: "Extend past the edges",
   image_edit: "Edit by instruction",
   control_local: "Copy a pose or composition",

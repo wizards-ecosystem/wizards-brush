@@ -41,7 +41,7 @@ class RemoteGPUBackend(RemoteBackend):
         return Health(
             connected=connected,
             reason=str(raw.get("reason") or ""),
-            device=str(raw.get("gpu") or ("A100" if connected else "")),
+            device=str(raw.get("gpu") or ("Remote GPU" if connected else "")),
             build=str(raw.get("build") or ""),
             build_stale=bool(raw.get("build_stale")),
             queue_depth=int(raw.get("queue_depth") or 0),
@@ -125,7 +125,7 @@ class RemoteGPUBackend(RemoteBackend):
             "Uploading a resource to the Remote GPU session needs a receiving endpoint "
             "in the worker, which does not exist yet. Until it does, a job whose "
             "inputs the session does not already hold is refused before it is "
-            "queued rather than failing on the A100."
+            "queued rather than failing on the Remote GPU."
         )
 
 

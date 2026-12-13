@@ -354,7 +354,7 @@ TUNING_HINTS = {
     "aspect_input": "Match input keeps the source framing. Pick another ratio only when you "
                     "deliberately want a center crop.",
     "quality": "Draft / Lightning = interactive. High / Ultra = print. Ultra is a native ~2K "
-               "long-side bucket on the A100, not an ESRGAN upscale. Custom sets steps yourself.",
+               "long-side bucket on the Remote GPU, not an ESRGAN upscale. Custom sets steps yourself.",
     "guidance_turbo": "Z-Image-Turbo is distilled for CFG 0. Negative prompts are ignored; "
                        "use the Quality model when you need true negative steering.",
     "guidance_zimage": "Z-Image base uses real CFG: 3–5 is the useful range and 4 is the balanced default.",
@@ -404,7 +404,7 @@ TUNING_HINTS = {
     "combinatorial": "Queue one job per {a|b|c} combination (capped at 32). "
                      "__wildcards__ remain reproducible seed-keyed picks.",
     "model_variant_colab": "Which configured Remote GPU image model to run (Qwen, HiDream, "
-                           "or an optional ALT/custom slot). The A100 holds one "
+                           "or an optional ALT/custom slot). The Remote GPU holds one "
                            "at a time — switching evicts and reloads, which also costs a "
                            "download on the first use of each model per session.",
     "model_variant": "turbo = Z-Image distilled (8 DiT forwards, CFG 0), fastest · quality = "
@@ -419,7 +419,7 @@ TUNING_HINTS = {
                   "slightly less detail. Needs a Remote GPU worker with the LoRA loaded.",
     "engine": "wan = photoreal humans and motion · hunyuan = physics/dynamics · "
               "ltx = the only open-weights family with synced audio. Switching "
-              "engines downloads and loads the other model on the A100 (minutes, "
+              "engines downloads and loads the other model on the Remote GPU (minutes, "
               "and LTX needs 150-200 GB of free disk).",
     "post_detail": "Detect faces and re-render each at low denoise (ADetailer-style). "
                    "Runs on the local GPU after generation.",

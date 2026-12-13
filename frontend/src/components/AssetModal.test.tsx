@@ -129,10 +129,10 @@ describe("AssetModal refine and wand", () => {
     expect(mocks.toast).toHaveBeenCalledWith("Region mask queued (#41)", "success");
   });
 
-  it("sends the picture to A100 inpaint", async () => {
+  it("sends the picture to Remote GPU inpaint", async () => {
     const user = userEvent.setup();
     renderModal();
-    await user.click(screen.getByRole("button", { name: "A100 inpaint" }));
+    await user.click(screen.getByRole("button", { name: "Remote GPU inpaint" }));
     expect(screen.getByTestId("path")).toHaveTextContent("/g/inpaint_remote");
   });
 });

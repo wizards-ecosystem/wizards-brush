@@ -80,7 +80,7 @@ def _video_handler(kind: str):
         from ..remote_gpu_client import run_remote, save_remote_video
         from ..utils.io import stamp_name
 
-        cb(0.05, f"sending {kind.upper()} request to A100 …")
+        cb(0.05, f"sending {kind.upper()} request to the Remote GPU …")
         seed = int(params.get("seed", 0))
         syntax = str(params.get("prompt_syntax", "literal"))
         prompt = prepare_prompt(params["prompt"], 0, seed=seed, syntax=syntax)

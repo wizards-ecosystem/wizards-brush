@@ -206,7 +206,7 @@ export function Settings() {
             id="connections"
             icon="cloud"
             title="Remote GPU connection"
-            description="Connect the remote compute lane used by A100 image and video processes."
+            description="Connect the Remote GPU lane used for image and video jobs."
           >
             <p className="text-xs leading-relaxed text-muted">
               Run the published worker image{" "}

@@ -773,7 +773,7 @@ def _entries() -> list[dict]:
             **_operation_unavailable(Operation.INPAINT),
         },
         {
-            "id": "image_edit", "kind": "image_edit", "title": "Image Edit (A100)",
+            "id": "image_edit", "kind": "image_edit", "title": "Image Edit (Remote GPU)",
             "subtitle": f"{short_name(settings.qwen_edit_model)} · 1-3 input images",
             "endpoint": "/api/generate/image/edit", "group": "a100",
             "image_inputs": [
@@ -791,7 +791,7 @@ def _entries() -> list[dict]:
         },
         *([{
             "id": "inpaint_remote", "kind": "inpaint_remote",
-            "title": "Inpaint (A100)",
+            "title": "Inpaint (Remote GPU)",
             "subtitle": f"{short_name(settings.qwen_edit_model)} · masked edit, unmasked pixels locked",
             "endpoint": "/api/generate/image/inpaint-remote", "group": "a100",
             "image_inputs": [{"name": "image", "label": "Image", "required": True}],
@@ -837,7 +837,7 @@ def _entries() -> list[dict]:
         },
         {
             "id": "long_video", "kind": "long_video", "title": "Long Video (Extend)",
-            "subtitle": "Chained shots on A100, stitched locally",
+            "subtitle": "Chained shots on the Remote GPU, stitched locally",
             "endpoint": "/api/generate/video/long", "group": "video",
             "controls": [
                 _PROMPT, _NEGATIVE, _AUTO_NEG_VIDEO, _quality(), _CAMERA, _SHOTS, _ORIENT, _RES,

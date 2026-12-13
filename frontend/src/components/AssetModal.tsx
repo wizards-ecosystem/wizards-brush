@@ -741,7 +741,7 @@ export function AssetModal({
                     Inpaint
                   </Button>
                   <Button size="sm" onClick={() => sendTo("inpaint_remote")}>
-                    A100 inpaint
+                    Remote GPU inpaint
                   </Button>
                   <Button size="sm" onClick={() => sendTo("i2v")}>
                     Video
