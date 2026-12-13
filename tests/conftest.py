@@ -25,6 +25,7 @@ os.environ["OUTPUT_DIR"] = str(_OUTPUT_ROOT)
 # installed. Redirected here, before any backend import, for the same reason
 # OUTPUT_DIR is: a test must never be able to reach a real library.
 os.environ["LORA_DIR"] = str(_SESSION_TEMP_ROOT / "loras")
+os.environ["TRAINING_DIR"] = str(_SESSION_TEMP_ROOT / "training")
 os.environ["WARM_UP"] = "false"
 # The startup device probe imports torch to read the GPU's name and VRAM. That
 # is correct in production and fatal here: the heavy-import guard below is what

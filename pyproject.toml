@@ -218,7 +218,7 @@ module = [
     "imageio.*", "imageio_ffmpeg.*", "spandrel.*", "facexlib.*",
     "huggingface_hub.*", "bitsandbytes.*", "nunchaku.*", "mediapipe.*",
     "controlnet_aux.*", "onnxruntime.*", "numpy.*", "cv2.*",
-    "nest_asyncio.*", "safetensors.*", "sageattention.*",
+    "nest_asyncio.*", "safetensors.*", "sageattention.*", "peft.*",
 ]
 ignore_missing_imports = true
 

@@ -26,6 +26,7 @@ named in the last column pin the MCP side.
 | Targets and routing policy | Supported (Settings → Routing, Remote GPU panel) | Supported (`/api/targets`, `PUT /api/targets/policy`) | Read-only by design (`capabilities` `remote_gpu.routing`): an agent cannot widen where inputs may go | `test_mcp_server.py` |
 | Resources: inventory, local import, provider import, remote preparation | Supported (Resources page) | Supported (`/api/resources/*`); provider imports with P07 | Not over MCP: `capabilities` names each kind's models; inventory, rescans and Remote GPU preparation stay on HTTP and the UI | - |
 | Canvas document operations | Supported (Canvas page; Open in canvas from the asset viewer) | Supported (`/api/canvas/*`) | Supported (`canvas` list, get, create, save, flatten, add_layer); edits run through `turn` or `run` and come back with add_layer | `test_canvas.py` |
+| Character adapter training | Not yet (no training page) | Supported (`/api/reference-sets/{id}/training[/plan]`, `/api/training-runs/*`) | Supported (`training` plan, start, list, get, cancel, resume, delete) | `test_adapter_training.py` |
 
 ## Client classes
 

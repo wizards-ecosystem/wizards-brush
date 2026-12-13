@@ -124,8 +124,15 @@ FINGERPRINTS: tuple[Fingerprint, ...] = (
     Fingerprint("flux", "FLUX.1",
                 (r"double_blocks\.\d+\.img_attn", r"vector_in\."),
                 (r"distilled_guidance_layer\.", r"stream_modulation")),
+    # FLUX.2 as diffusers names it. Its single-stream blocks fuse the QKV and MLP
+    # input into one `to_qkv_mlp_proj`, and its feed-forwards are
+    # `ff.linear_in/linear_out`; FLUX.1 has neither, so these rows come first.
+    Fingerprint("flux2", "FLUX.2",
+                (r"single_transformer_blocks\.\d+\.attn\.to_qkv_mlp_proj",)),
+    Fingerprint("flux2", "FLUX.2",
+                (r"transformer_blocks\.\d+\.ff(?:_context)?\.linear_(?:in|out)",)),
     # Flux as diffusers names it, which is what most LoRA trainers now emit and
-    # what `load_lora_weights` consumes directly. The row above only knows the
+    # what `load_lora_weights` consumes directly. The first FLUX.1 row only knows the
     # original BFL/ComfyUI naming (double_blocks / vector_in), so every
     # diffusers-format Flux adapter probed as unknown. `single_transformer_blocks`
     # is the discriminator: Qwen and Z-Image have `transformer_blocks` too, but

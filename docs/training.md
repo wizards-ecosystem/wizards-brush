@@ -1,0 +1,181 @@
+# Training a character adapter
+
+A character reference set (kind `character`, with `identity` entries) can
+train a LoRA adapter on this machine. The routes are in the
+[API guide](api.md#training-a-character-adapter) and the MCP `training` tool in
+the [agents guide](agents.md#training); this page covers what a run does, what
+it costs here and where it stops.
+
+## What a run does
+
+1. **Plan.** The identity references are checked and split. Rejected: images
+   that cannot be read, no face or more than one face, exact or near duplicates
+   (a 64-bit difference hash within 6 bits of an earlier entry), faces that
+   disagree with the rest of the set (the same outlier rule as the identity
+   summary), and images that would need enlarging more than 2x for the chosen
+   resolution. About a fifth of the rest is held out, taken in turn from each
+   framing (close-up, half body, full body by face height), and is never
+   trained on. References whose faces are near-identical (cosine 0.97 or
+   more: one photograph re-exported or cropped; a conservative estimate, not a
+   calibrated threshold) are kept together on one side. The split is seeded
+   and does not depend on entry order. Each
+   training image gets a crop in an aspect bucket of about the chosen area,
+   with the face centred across and in the upper third. Needs at least 8
+   training and 2 held-out references.
+2. **Captions.** Florence-2 (`<MORE_DETAILED_CAPTION>`, CPU) describes each
+   training image. Sentences and clauses about hair, eyes, skin, age and build
+   are removed (they are what the adapter should learn), the person becomes
+   `<trigger> <woman|man|person>`, and everything else (clothing, setting,
+   light, pose, expression) stays so it remains promptable. Every removal is
+   listed on the run. Captions can also be supplied when the run is created.
+3. **Cache.** Images are encoded by the VAE and captions by the text encoder
+   of the klein model the app generates with, one model at a time, and written
+   to one file. Then both are released. A plan whose klein model is not
+   downloaded is refused before the GPU is touched.
+4. **Train.** The undistilled base transformer
+   (`black-forest-labs/FLUX.2-klein-base-4B`, pinned by revision) is loaded in
+   bf16 with gradient checkpointing, and a LoRA (alpha = rank) is trained with
+   AdamW on the flow-matching velocity target, batch 1. An adapter and the
+   optimizer state are saved every `checkpoint_every` steps.
+5. **Evaluate.** Fixed probes (close-up, half body, full body; two seeds; 832
+   x 1216, 4 steps) are rendered through the app's ordinary local klein
+   generation path: once without an adapter, once per checkpoint at scale 1,
+   and for the best checkpoint at 0.75 and 1.25. Each probe's strongest face is
+   compared with the centroid of the held-out references. A checkpoint is not
+   chosen if its probes stop following their prompts (the framings no longer
+   order by face size, or renders of different prompts become too alike) or
+   sit much closer to one training photo than to the held-out set (`copy_gap`
+   more than 0.15 above the baseline's); among the rest the highest held-out
+   likeness wins. Loss is recorded and never used to choose.
+6. **Confirm.** The best of several noisy averages is biased upwards, so the
+   chosen checkpoint and scale, and the model without an adapter, render the
+   same prompts again on four fresh seeds (12 pairs). The adapter passes when
+   the mean paired gain in held-out likeness is at least 0.05 and the paired t
+   statistic at least 2. In a simulation of an adapter that changes nothing
+   (`tests/test_adapter_training.py`), this gate passed 0.9%, 4.1% and 4.1% of
+   2000 runs at a probe noise of 0.05, 0.1 and 0.2; the old rule (best
+   checkpoint above the baseline on the same numbers it was chosen by) passed
+   81% at a noise of 0.05. With 12 pairs it rejects a useless adapter most
+   of the time; it cannot tell a small real gain from noise, and says
+   nothing about anything but the face.
+7. **Attach.** If the confirmation passes, the file is copied to
+   `models/loras/trained/` with a sidecar naming the klein variant and the
+   measured scale, registered as a resource, and appended to the profile's
+   `adapters` as a new revision of the set. Otherwise the run fails with the numbers and nothing is
+   attached. `training.adapters.for_profile(set_id, family)` lists a profile's
+   adapters that apply to a model family and are installed here.
+
+A run is one `adapter_train` job. It holds the local GPU from caching to the
+last probe, so other local jobs (generation, finishing steps, tools) wait
+until it finishes or is canceled; the job says so while it waits for the GPU.
+Cancel stops it within one step, image or caption; a rerun of the job, or
+`POST /api/training-runs/{id}/resume`, continues from the last saved step,
+reusing the cache and every probe already rendered. The run fails before
+using the GPU if a reference file changed since it was planned.
+
+## Where the files go
+
+Everything a run writes is personal data and stays in gitignored storage in
+the app folder:
+
+| Path | Contents |
+| --- | --- |
+| `TRAINING_DIR/<token>/` (default `models/training/`) | crops, the latent and text cache, `state.pt`, probe images |
+| `models/loras/.training/<token>/` | checkpoints (hidden from the LoRA picker) |
+| `models/loras/trained/` | attached adapters and their sidecars |
+
+The run row holds asset ids, content hashes, crops, captions and scores, never
+file paths or face embeddings. Nothing is uploaded. The base weights are the
+only download.
+
+When files are removed:
+
+- A run that finishes keeps only its attached adapter in `trained/`. Its
+  crops, cache, optimizer state, probe images and checkpoints are deleted.
+- An unfinished run (failed, canceled, interrupted) keeps them so it can
+  resume, until it is deleted.
+- `DELETE /api/training-runs/{id}` deletes the run, its files and its
+  adapter. An adapter still attached to a character is refused (`409
+  attached`, naming the character) unless `detach=true`, which first removes
+  it from the profile as a new revision.
+- Purging (emptying from the trash) any reference photo a run was planned
+  from deletes that run's working files and checkpoints; its adapter stays
+  only while a character still uses it. Moving a photo to the trash alone
+  changes nothing. Reference sets cannot be deleted, only archived, which
+  keeps the files.
+
+## Measured
+
+2026-12-12, NVIDIA GeForce RTX 4070 Ti SUPER (16 GB), 20 GB host RAM, WSL2,
+torch 2.11 (CUDA 13.0), diffusers 0.40, peft 0.21. All data was synthetic: a
+16-entry character set rendered by klein from a generated portrait. Each run
+was capped at 14 GB of host memory with no swap.
+
+Training, rank 32, 30 steps per resolution, batch 1:
+
+| Resolution | Seconds per step | Peak VRAM | Peak process RSS |
+| --- | --- | --- | --- |
+| 512 | 0.68 | 8.26 GB | 9.11 GB |
+| 768 | 1.33 | 8.80 GB | 9.11 GB |
+| 1024 | 2.41 | 9.57 GB | 9.24 GB |
+
+Caching peaked at 7.77 GB VRAM. With another GPU workload present, 512 ran at
+1.29 s per step, so these figures hold on an otherwise idle card only.
+
+One whole run: 1000 steps at 768, rank 32, checkpoints every 250, canceled at
+step 400 and resumed:
+
+- The plan kept 10 training and 2 held-out references and rejected 4 near
+  duplicates. It took 204 s on the CPU, most of it Florence captions (about
+  7-8 s per image).
+- The cache took 8.6 s. The resume reused it and reloaded the base
+  transformer in 7.0 s.
+- Training ran at 1.34 s per step, peak VRAM 8.8 GB, peak RSS 9.0 GB.
+- Probes took about 5.2 s each, scoring included.
+- Wall time was 1680 s, cancel and resume included. Time spent waiting for
+  the GPU is not counted.
+
+Held-out face likeness (mean cosine to the held-out centroid, 6 probes each):
+no adapter 0.359, step 250 0.478, step 500 0.467, step 750 0.517, step 1000
+0.502. At step 750 the scales gave 0.513 (0.75), 0.517 (1.0) and 0.513 (1.25).
+The base-trained adapter therefore does transfer to the distilled klein it was
+applied to. The held-out references were variants of the same few renders as
+the training images, which is why the no-adapter baseline is already near the
+0.363 same-person bound and why these numbers overstate generalisation.
+
+The run was made before the confirmation step existed. The step was then run
+on its stored checkpoints with the current code. Step 750 at scale 1.0 and the
+model without an adapter rendered the same prompts on seeds 33, 44, 55 and 66,
+24 probes in 152 s (process peak RSS 9.47 GB). Held-out likeness was 0.492
+with the adapter and 0.357 without it, over 12 pairs. The mean gain was 0.135
+with a paired t of 4.91, so the adapter passes (the thresholds are 0.05 and 2).
+The copy gaps were -0.030 with the adapter and 0.031 without it. These are
+automated estimates on one synthetic character; they show the gate passing
+once, not how often it is right.
+
+## Limits
+
+- One family so far: FLUX.2 klein 4B. A second flow-matching family is a
+  row in `backend/app/training/families.py` plus a conditioning module like
+  `flux2.py`; none is wired yet.
+- Memory and pace are measured at rank 32 only. Other ranks are accepted, but
+  the plan cannot check whether they fit and gives no time estimate.
+- The likeness score compares faces with the app's SFace model. It says
+  nothing about hair, body, clothing or style, and a similar-looking stranger
+  can score well. When held-out references are close variants of training
+  images, held-out likeness overstates how well the adapter generalises;
+  `copy_gap` (nearest training image minus held-out likeness) shows it.
+- Probes are scored only where a face is found; full-body probes often have
+  faces too small to embed.
+- A compiled session turn (MCP `turn`, `POST /api/sessions/{id}/turns`)
+  whose identity is the character applies the adapter when the job's model
+  is the klein variant it is pinned to, and says so in `compiled.decisions`;
+  `state.settings.character_adapters: false` turns that off. The model is
+  never switched to fit the adapter. Other routes (the generator forms,
+  presets, Variant Sets) do not add it on their own; the attached file can
+  be picked in the LoRA picker like any other adapter, and its sidecar
+  recommends the measured scale.
+- One run per character at a time. Training holds the local GPU for the whole
+  run, so other local jobs wait.
+- No Prodigy optimizer, 8-bit Adam or torchao quantization: those would be new
+  dependencies.

@@ -122,12 +122,13 @@ def resolve_model(variant: str | None) -> str:
     return variants.resolve(variant)
 
 
-def free_all() -> None:
+def free_all(reason: str = "") -> None:
     """Drop every resident pipeline and release the GPU allocator's cache.
 
     Called after an out-of-memory failure. Without it the next job inherits a
     fragmented allocator and a model still holding VRAM, so it fails too and the
-    problem looks like the app rather than the one oversized request.
+    problem looks like the app rather than the one oversized request. Training
+    calls it too, before it takes the whole card.
     """
     # A remote-lane error used to clear this dict between a local `_get()` and
     # `_apply_loras()`.  The latter recreated an empty stub with setdefault(),
@@ -138,7 +139,7 @@ def free_all() -> None:
         _STATE.clear()
         _CONTROLNET.clear()
         _free()
-    logger.info("released resident pipelines after a memory failure")
+    logger.info("released resident pipelines%s", f": {reason}" if reason else "")
 
 
 def resident_model() -> str | None:

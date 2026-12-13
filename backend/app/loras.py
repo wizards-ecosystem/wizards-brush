@@ -43,7 +43,7 @@ def adapter_name(path_or_name: str) -> str:
     # collide on the same PEFT key. Preserve the old short name for root files.
     raw = str(path_or_name).replace("\\", "/")
     stem = raw.rsplit(".", 1)[0]
-    safe = _SAFE_NAME.sub("_", stem.replace("/", "_")) or "lora"
+    safe = _SAFE_NAME.sub("_", stem.replace("/", "_").replace(".", "_")) or "lora"
     if len(safe) <= 64:
         return safe
     import hashlib
@@ -166,6 +166,8 @@ def list_loras(model: str | None = None) -> list[dict]:
     out = []
     for p in sorted(d.rglob("*"), key=lambda f: f.name.lower()):
         if not p.is_file() or p.suffix.lower() not in SUFFIXES:
+            continue
+        if any(part.startswith(".") for part in p.relative_to(d).parts[:-1]):
             continue
         try:
             size = p.stat().st_size

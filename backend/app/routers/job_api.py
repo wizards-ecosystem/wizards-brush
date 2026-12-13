@@ -297,7 +297,7 @@ def _catalogue(remote: dict[str, Any] | None = None) -> dict[str, JobKindInfo]:
     out: dict[str, JobKindInfo] = {}
     for kind, spec in registry_specs().items():
         row = operations.find(kind)
-        if row is None or row.category == "tool":
+        if row is None or not row.generates:
             continue
         inputs = inputs_for(kind, spec)
         reason = spec.get("unavailable_reason") or (
@@ -890,7 +890,7 @@ def _contract(kind: str) -> tuple[dict[str, dict[str, Any]], Inputs] | None:
 
     specs = registry_specs()
     row = operations.find(kind)
-    if kind not in specs or row is None or row.category == "tool":
+    if kind not in specs or row is None or not row.generates:
         return None
     spec = specs[kind]
     return _controls_of(spec), inputs_for(kind, spec)

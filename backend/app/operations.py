@@ -18,8 +18,9 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 Backend = Literal["local", "remote"]
-Category = Literal["image", "video", "tool"]
+Category = Literal["image", "video", "tool", "training"]
 AssetOut = Literal["image", "video"]
+Output = Literal["image", "video", "adapter"]
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,7 @@ class Executor:
     operation: str
     backend: Backend
     category: Category
-    output: AssetOut
+    output: Output
     handler: str
     inputs: Inputs = Inputs()
     profile: Profile | None = None
@@ -89,6 +90,12 @@ class Executor:
         """The longest prompt the executor accepts: the Remote GPU worker refuses
         a longer one (`worker/api.py` `Prompt`); a local pipeline takes any."""
         return REMOTE_PROMPT_CHARS if self.backend == "remote" else None
+
+    @property
+    def generates(self) -> bool:
+        """An image or video generator: offered by the resolver, the targets and
+        the job API's generator catalogue. Tools and training are not."""
+        return self.category in ("image", "video")
 
     @property
     def single_input(self) -> bool:
@@ -154,6 +161,8 @@ EXECUTORS: tuple[Executor, ...] = (
     Executor("extend_video", "extend_video", "remote", "tool", "video",
              "routers.tools:_extend_handler", Inputs(1, 1, image_kind="video"),
              composite=True),
+    Executor("adapter_train", "adapter_train", "local", "training", "adapter",
+             "training.job:run_training"),
 )
 
 _BY_KIND: dict[str, Executor] = {e.kind: e for e in EXECUTORS}
@@ -176,8 +185,8 @@ def executors(where: Callable[[Executor], bool] = lambda e: True) -> tuple[Execu
 
 
 def executor_for(operation: str, backend: str) -> Executor | None:
-    """The non-tool executor that runs `operation` on `backend`, if one exists."""
-    return next((e for e in EXECUTORS if e.category != "tool"
+    """The generator that runs `operation` on `backend`, if one exists."""
+    return next((e for e in EXECUTORS if e.generates
                  and e.operation == operation and e.backend == backend), None)
 
 

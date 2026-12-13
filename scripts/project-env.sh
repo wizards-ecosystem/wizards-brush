@@ -116,6 +116,7 @@ export WANDB_CONFIG_DIR="$WB_CONFIG_DIR/wandb"
 export OUTPUT_DIR="$WB_PROJECT_ROOT/output"
 export LORA_DIR="$WB_MODELS_DIR/loras"
 export WEIGHTS_DIR="$WB_MODELS_DIR/weights"
+export TRAINING_DIR="$WB_MODELS_DIR/training"
 export RUNTIME_DIR="$WB_RUNTIME_DIR"
 
 # Check the concrete destination of every writable environment path before the
@@ -134,7 +135,7 @@ for wb_env_name in \
   CCACHE_DIR SCCACHE_DIR \
   NODE_COMPILE_CACHE IPYTHONDIR JUPYTER_CONFIG_DIR WANDB_DIR WANDB_CACHE_DIR \
   WANDB_CONFIG_DIR \
-  OUTPUT_DIR LORA_DIR WEIGHTS_DIR RUNTIME_DIR; do
+  OUTPUT_DIR LORA_DIR WEIGHTS_DIR TRAINING_DIR RUNTIME_DIR; do
   if ! wb_assert_project_path "${!wb_env_name}"; then
     return 1 2>/dev/null || exit 1
   fi
@@ -149,7 +150,7 @@ mkdir -p \
   "$HF_MODULES_CACHE" "$TORCH_HOME" "$TORCH_EXTENSIONS_DIR" \
   "$TORCHINDUCTOR_CACHE_DIR" "$TRITON_CACHE_DIR" "$CUDA_CACHE_PATH" \
   "$NUMBA_CACHE_DIR" "$MPLCONFIGDIR" "$IMAGEIO_USERDIR" "$RUFF_CACHE_DIR" \
-  "$NODE_COMPILE_CACHE" "$WB_CACHE_DIR/typescript" "$LORA_DIR" "$WEIGHTS_DIR"
+  "$NODE_COMPILE_CACHE" "$WB_CACHE_DIR/typescript" "$LORA_DIR" "$WEIGHTS_DIR" "$TRAINING_DIR"
 
 touch "$PIP_CONFIG_FILE" "$NPM_CONFIG_USERCONFIG"
 

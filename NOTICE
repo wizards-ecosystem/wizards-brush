@@ -119,6 +119,19 @@ OpenCV zoo SFace and YuNet:
     scripts/identity_report.py. InsightFace buffalo_l weights are research-only
     and are not used.
 
+Diffusers FLUX.2 klein DreamBooth LoRA example:
+    https://github.com/huggingface/diffusers (examples/dreambooth/
+    train_dreambooth_lora_flux2_klein.py)
+    Copyright 2025 The HuggingFace Inc. team. Licensed under the Apache License,
+    Version 2.0.
+
+    backend/app/training/flux2.py and trainer.py follow its training recipe:
+    latents from the VAE mode, patchified and batch-norm normalised; uniform
+    flow-matching sigmas with the velocity target (noise - latents); the LoRA
+    target layers; AdamW with warmup. Prompt embeddings come from the
+    pipeline's own encoder (hidden layers 9, 18, 27), where the example
+    defaults to 10, 20, 30.
+
 --------------------------------------------------------------------------------
 Read and reimplemented; NOT copied
 --------------------------------------------------------------------------------

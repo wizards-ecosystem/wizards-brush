@@ -130,6 +130,7 @@ then any Host that presents the token is accepted. See
 | `annotate_assets` | Rate, favourite, tag, file into collections, trash or restore. |
 | `evaluate` | What the checks found on an image; run them again; list and run proposed fixes. |
 | `references` | Saved characters, outfits, styles and scenes: list, get, save, archive, identity summary, score. |
+| `training` | Train a character's LoRA adapter here: plan, start, list, get, cancel, resume, delete. |
 | `presets` | Versioned studio presets: list, get, revisions, save, update, clone, archive. |
 | `recipes` | Saved recipes: list, get, save. Run one with `run`. |
 | `variant_set` | Batches over named axes: preview, create, status, cancel, retry, rerun one item. |
@@ -189,6 +190,19 @@ and returns `{session_id, dry_run, state, compiled}`, storing and queueing
 nothing. Omit `session_id` to start a session; a `parent_id` needs its
 session. A session started this way is kept only when the turn is recorded,
 so a dry run or a refusal without `session_id` answers `session_id: null`. The answer waits up to 55 seconds and says `settled`.
+
+When identity is bound to a character with a trained adapter, the compiler
+adds the adapter to the job's `loras` at its stored scale and puts its
+trigger at the front of the prompt, if the job's model is one the adapter
+is for. `compiled.decisions` says so (`adapter_applied`: "Applied adapter
+mira-c38dd7a1 at 1 for Mira; its trigger zqmira was added to the front of
+the prompt.") or says why not (`adapter_not_applied`: another model family,
+the file is no longer installed, or a job kind with no adapters;
+`adapter_off`). The model is never switched to fit an adapter; the decision
+names the `model_variant` setting that would use it. Setting
+`state.settings.character_adapters` to `false` leaves adapters out while
+the reference images are still sent; `null` clears it. The stored job carries the adapter as an
+ordinary `loras` entry, so a rerun replays it.
 
 ### session
 
@@ -307,6 +321,36 @@ Without `reference_set`, `save` creates; with it, `save` takes
 reference faces agree; `score {asset_ids}` compares each asset with the
 character. Neither returns a face vector.
 
+### training
+
+```json
+{"action": "plan", "character": 12, "body": {"settings": {"steps": 1000, "resolution": 768}}}
+```
+
+`plan` reports what a run of that character would do and queues nothing:
+the reference counts, which asset ids train, are held out or are rejected
+and why, the settings, `estimate_minutes`, `peak_vram_gb`, whether it
+`fits` this card (with `would_fit` settings when not) and `problems`, every
+reason it cannot run. `start` takes the same body plus `captions` and
+answers at once with the run id and its job; a run takes tens of minutes and
+holds the local GPU until it finishes or is canceled, so other local jobs
+wait. A repeated `request_id` returns the same run (`duplicate: true`).
+`list` (optionally for one `character`) and `get` give the phase, progress,
+the chosen checkpoint and scale and whether the adapter was `attached`;
+`get` adds the likeness numbers under `estimates`, which are automated
+estimates from the app's face model, never a judgement of the adapter.
+`cancel` cancels the run's job as `job` `cancel` does, and `resume` queues
+an unfinished run again from its last saved checkpoint. `delete {detach}`
+removes the run, its files and its adapter; an attached adapter is refused
+(`attached`, naming the character) unless `detach: true`. Results hold ids,
+counts and scores, never a path, a face vector or an image. Nothing is
+downloaded but the base model from the configured model source, and no
+hardware is rented. `capabilities` lists a character's attached adapters
+under its `characters` entry, with the model `variants` that apply each one.
+A `turn` whose identity is that character applies the adapter when the job's
+model is one of them (see the `character_adapters` setting under `turn`).
+See [training](training.md).
+
 ### presets
 
 ```json
@@ -395,7 +439,7 @@ the real names. Other codes include `missing_input`, `out_of_range`,
 
 ## Removed tool names
 
-The surface went from 53 tools to 16. The old names were removed without
+The surface went from 53 tools to 16 (17 since `training`). The old names were removed without
 aliases.
 
 | Old tool | Use instead |

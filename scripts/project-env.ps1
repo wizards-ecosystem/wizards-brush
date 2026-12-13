@@ -158,6 +158,7 @@ $wbEnv = [ordered]@{
     OUTPUT_DIR = (Join-Path $WbProjectRoot 'output')
     LORA_DIR = (Join-Path $WbModelsDir 'loras')
     WEIGHTS_DIR = (Join-Path $WbModelsDir 'weights')
+    TRAINING_DIR = (Join-Path $WbModelsDir 'training')
     RUNTIME_DIR = $WbRuntimeDir
 }
 $wbFlags = @('WB_PROJECT_ENV_LOADED', 'UV_PYTHON_INSTALL_REGISTRY', 'PYTHONUTF8')

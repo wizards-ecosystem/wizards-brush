@@ -95,6 +95,8 @@ def listing(*, include_archived: bool = False, kind: str | None = None) -> list[
         }
         if head.kind == "character":
             summary["health"] = health[set_id]
+            if adapters := (definition.get("profile") or {}).get("adapters"):
+                summary["adapters"] = adapters
         out.append(summary)
     return out
 

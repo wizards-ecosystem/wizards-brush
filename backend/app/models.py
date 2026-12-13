@@ -130,6 +130,7 @@ class JobKind(str, Enum):
     detail = "detail"
     matte = "matte"
     region_mask = "region_mask"
+    adapter_train = "adapter_train"
 
 
 class AssetKind(str, Enum):
@@ -738,6 +739,66 @@ class Correction(SQLModel, table=True):
     @property
     def region(self) -> list[int] | None:
         return _region(self.region_json)
+
+
+class TrainingRun(SQLModel, table=True):
+    """One character adapter training run (0026).
+
+    Frozen at creation: the character set and revision it reads, the family,
+    base and target models, the settings and the dataset manifest (asset ids,
+    content hashes, roles, crops and captions; never image bytes or paths).
+    Progress is the status, the checkpoints with their scores, the chosen one
+    and the resource id of the attached adapter. `token` names its storage.
+    """
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    id: int | None = Field(default=None, primary_key=True)
+    token: str = Field(unique=True)
+    set_id: int = Field(index=True)
+    set_revision: int
+    set_digest: str = ""
+    family: str
+    base_model: str
+    base_revision: str = ""
+    target_model: str
+    target_revision: str = ""
+    status: str = Field(default="queued", index=True)
+    job_id: int | None = Field(default=None, index=True)
+    settings_json: str = "{}"
+    manifest_json: str = "{}"
+    checkpoints_json: str = "[]"
+    evaluation_json: str = "{}"
+    chosen_step: int | None = None
+    adapter_scale: float | None = None
+    resource_id: str | None = None
+    attached_revision: int | None = None
+    metrics_json: str = "{}"
+    error: str = ""
+    request_id: str | None = Field(default=None, unique=True)
+    created_at: datetime = Field(default_factory=_now)
+    updated_at: datetime = Field(default_factory=_now)
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+    @property
+    def settings(self) -> dict[str, Any]:
+        return _json_or(self.settings_json, {})
+
+    @property
+    def manifest(self) -> dict[str, Any]:
+        return _json_or(self.manifest_json, {})
+
+    @property
+    def checkpoints(self) -> list[dict[str, Any]]:
+        return _json_or(self.checkpoints_json, [])
+
+    @property
+    def evaluation(self) -> dict[str, Any]:
+        return _json_or(self.evaluation_json, {})
+
+    @property
+    def metrics(self) -> dict[str, Any]:
+        return _json_or(self.metrics_json, {})
 
 
 class ReferenceSetRevision(SQLModel, table=True):

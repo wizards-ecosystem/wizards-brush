@@ -61,6 +61,11 @@ def _scan(image: Image.Image) -> FaceScan:
     return found
 
 
+def scan_image(image: Image.Image) -> FaceScan:
+    """The strongest face of an image that is not a library asset, uncached."""
+    return _scan(image)
+
+
 def _pack(vector: Sequence[float] | None) -> bytes | None:
     if vector is None:
         return None

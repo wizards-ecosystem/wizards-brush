@@ -49,6 +49,7 @@ from .routers import (
     system,
     targets,
     tools,
+    training,
     variant_sets,
     videos,
     wildcards,
@@ -435,7 +436,8 @@ for r in (system.router, settings_router.router, remote_gpu_router.router,
           wildcards.router, loras.router, collections.router, grid.router,
           variant_sets.router, recipes.router, studio.router, resources.router,
           resource_imports.router, targets.router, reference_sets.router,
-          artifacts.router, canvas.router, sessions.router, openai_router):
+          artifacts.router, canvas.router, sessions.router, training.router,
+          openai_router):
     app.include_router(r, prefix="/api", responses=error_responses(401))
 
 # Streamable HTTP MCP. The mount matches /api/mcp/ and below. The exact route

@@ -211,7 +211,7 @@ def _free_gpu() -> None:
     try:
         from .generators import local_image
 
-        local_image.free_all()
+        local_image.free_all(reason="a memory failure")
     except Exception:  # noqa: BLE001 — recovery must never mask the original error
         pass
 

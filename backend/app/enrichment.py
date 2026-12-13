@@ -197,7 +197,8 @@ def backfill_hashes(limit: int = 200) -> int:
 
 
 # ---- captioner (Florence-2-base, CPU) ---------------------------------------
-def generate_caption(img: Any) -> str | None:
+def generate_caption(img: Any, task: str = "<CAPTION>") -> str | None:
+    """A Florence-2 caption; `task` is one of its caption prompts."""
     try:
         model = _caption_model()
         if model is None:
@@ -205,15 +206,16 @@ def generate_caption(img: Any) -> str | None:
         import torch
 
         processor = _CAPTION["processor"]
-        inputs = processor(text="<CAPTION>", images=img, return_tensors="pt")
+        inputs = processor(text=task, images=img, return_tensors="pt")
         with torch.no_grad():
             ids = model.generate(input_ids=inputs["input_ids"],
                                  pixel_values=inputs["pixel_values"],
-                                 max_new_tokens=96, num_beams=1, do_sample=False)
+                                 max_new_tokens=96 if task == "<CAPTION>" else 256,
+                                 num_beams=1, do_sample=False)
         text = processor.batch_decode(ids, skip_special_tokens=False)[0]
-        parsed = processor.post_process_generation(text, task="<CAPTION>",
+        parsed = processor.post_process_generation(text, task=task,
                                                    image_size=(img.width, img.height))
-        return str(parsed.get("<CAPTION>", "")).strip()
+        return str(parsed.get(task, "")).strip()
     except Exception as e:  # noqa: BLE001
         logger.warning("caption failed: %s", e)
         return None

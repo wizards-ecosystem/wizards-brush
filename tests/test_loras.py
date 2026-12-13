@@ -40,6 +40,8 @@ def test_adapter_names_include_the_relative_directory():
     assert L.adapter_name("portraits/style.safetensors") != L.adapter_name(
         "landscapes/style.safetensors"
     )
+    assert "." not in L.adapter_name(".training/0a1b/step-000250.safetensors")
+    assert "." not in L.adapter_name("style.v2.safetensors")
 
 
 def test_missing_directory_is_empty_not_an_error(tmp_path, monkeypatch):

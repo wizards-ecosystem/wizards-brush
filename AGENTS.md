@@ -156,6 +156,26 @@
   storage under `output/artifacts/<token>/`, MIME + SHA-256, a 7-day expiry swept at
   startup, downloaded through authenticated `/api/artifacts/{id}/file`. An artifact is
   not a gallery asset, and a frame never shifts index when an earlier one is missing
+- `backend/app/training/` + `routers/training.py` - character adapter (LoRA) training
+  (table `trainingrun`, migration `0026_training_runs`; guide `docs/training.md`). One
+  `adapter_train` job per run on the local lane, under `GPU_LOCK` after `free_all`. The
+  run row is the state: every phase skips what its row and files say is done, so a
+  rerun of the job resumes (optimizer + step in `state.pt`) and never starts over.
+  `families.py` is the data row per trainable family (base repo pinned by revision, the
+  variant the adapter is applied to, measured memory/pace) plus a conditioning module
+  (`flux2.py`); trained on `FLUX.2-klein-base-4B`, applied to the distilled klein.
+  Checkpoints are chosen by held-out face likeness of probes rendered through
+  `local_image.generate`, against a no-adapter baseline, **never by loss**; an adapter
+  that does not beat the baseline on fresh confirmation seeds is not attached. Start,
+  resume and delete are `service.start/resume/remove`, shared by the routes and the MCP
+  `training` tool. Run files live in `TRAINING_DIR`
+  and `models/loras/.training/` (hidden from the LoRA picker), the attached adapter in
+  `models/loras/trained/`: all personal data, all gitignored (a test checks).
+  The intent compiler applies an attached adapter when identity is that character
+  (`intents._apply_adapters`, facts from `adapters.attached` and
+  `images.local_model_for`): only when the job's model fits it, never by switching
+  models, with a `compiled.decisions` line either way; `state.settings.character_adapters:
+  false` is the off switch. The adapter lands in `params.loras`, so rerun replays it
 - `backend/app/canvas.py` + `routers/canvas.py` - canvas projects (migration `0019`):
   a layered document over gallery assets with **append-only revisions** behind a
   `base_revision` compare-and-set. Layers only reference assets - deleting a project
@@ -239,7 +259,7 @@
   one adapter: arguments are checked by the routes' own pydantic models and passed to the
   services the routes call (`sessions`, `reruns`, `gallery`, `evaluations`, `corrections`,
   `recipes`, `variant_sets/requests`, ...), never to router functions - when only a route
-  holds the logic, extract a service first. `mcp_server.py` registers **16 tools** and one
+  holds the logic, extract a service first. `mcp_server.py` registers **17 tools** and one
   resource (`brush://assets/{id}`); a test holds the `tools/list` payload under a ceiling
   and the `docs/agents.md` table to the registered names, so a new tool is a deliberate
   cost - prefer an `action` on an existing one when the arguments are shared. `_tool(title,

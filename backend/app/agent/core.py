@@ -197,6 +197,8 @@ async def capabilities(kind: str | None = None, *, intent_schema: bool = False) 
             entry["character"] = item["character"]["name"]
         if item.get("health"):
             entry["health"] = item["health"]["state"]
+        if item.get("adapters"):
+            entry["adapters"] = await asyncio.to_thread(_character_adapters, int(item["id"]))
         saved[item["kind"]].append(entry)
     schema = intents.schema()
     intent: dict[str, Any] = {
@@ -228,6 +230,16 @@ async def capabilities(kind: str | None = None, *, intent_schema: bool = False) 
                    "fetch_bytes": FETCH_MAX_BYTES, "wait_seconds": WAIT_MAX_SECONDS,
                    "search_page": SEARCH_MAX},
     })
+
+
+def _character_adapters(set_id: int) -> list[dict[str, Any]]:
+    """A character's attached adapters and the local model variants that apply them."""
+    from ..training import adapters
+
+    return [{"resource": a["resource"], "family": a["family"], "scale": a["scale"],
+             "trigger": a["trigger"], "installed": a["path"] is not None,
+             "variants": adapters.usable_variants(a) if a["path"] is not None else []}
+            for a in adapters.attached(set_id)]
 
 
 def _recipes() -> list[Any]:
@@ -1010,3 +1022,117 @@ async def canvas(action: str, project_id: int | None, revision: int | None,
         documents.add_layer, pid, base_revision=layer.base_revision, asset_id=layer.asset_id,
         job_id=layer.job_id, name=layer.name, from_layer=layer.from_layer,
         mask_id=layer.mask_id, client=client_tag.current()))
+
+
+# ---- training ------------------------------------------------------------------------------
+class TrainingDelete(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    detach: bool = Field(default=False, description="Remove the adapter from the character "
+                                                    "first, as a new revision.")
+
+
+_ESTIMATE = ("automated estimate: face likeness to held-out references by the app's face "
+             "model, not a judgement of the adapter")
+
+
+def training_plan_view(plan: dict[str, Any]) -> dict[str, Any]:
+    """What a run would do, without crops, hashes or captions."""
+    data = plan["dataset"]
+    fit = plan["fit"]
+    return {
+        "character": plan["reference_set"], "ready": plan["ready"], "problems": plan["problems"],
+        "references": data["counts"], "framings": data.get("framings", {}),
+        "train": [i["asset_id"] for i in data["items"] if i["role"] == "train"],
+        "holdout": [i["asset_id"] for i in data["items"] if i["role"] == "holdout"],
+        "rejected": [{"asset_id": i["asset_id"], "reason": i.get("reason", "")}
+                     for i in data["items"] if i["role"] == "rejected"],
+        "upscaled": [i["asset_id"] for i in data["items"] if i.get("upscale")],
+        "settings": plan["settings"], "trigger": plan["trigger"],
+        "base_model": plan["base_model"], "target_model": plan["target_model"]["id"],
+        "estimate_minutes": plan["estimate_minutes"],
+        "peak_vram_gb": fit.get("peak_vram_gb"), "fits": fit["fits"],
+        **({"would_fit": fit["would_fit"]} if fit.get("would_fit") else {}),
+        **({"fit_note": fit["note"]} if fit.get("note") else {}),
+        "estimate": plan["estimate"],
+    }
+
+
+def training_view(run: dict[str, Any], *, full: bool) -> dict[str, Any]:
+    """A run from `runs.view`: phase, progress, the chosen checkpoint, its likeness
+    estimates and whether its adapter was attached."""
+    job = run.get("job") or {}
+    adapter = run.get("adapter")
+    out: dict[str, Any] = {
+        "id": run["id"], "character": run["reference_set"]["id"],
+        "status": run["status"], "phase": run["phase"],
+        "progress": round(float(job.get("progress") or 0.0), 3), "job_id": job.get("id"),
+        "chosen": ({"step": run["chosen_step"], "scale": adapter["scale"] if adapter else None}
+                   if run.get("chosen_step") is not None else None),
+        "attached": bool(adapter and adapter.get("attached_revision")),
+    }
+    if run.get("error"):
+        out["error"] = run["error"].strip().splitlines()[-1][:400]
+    if not full:
+        return out
+    evaluation = run.get("evaluation") or {}
+    confirmation = evaluation.get("confirmation") or {}
+    out.update({
+        "message": job.get("message") or "",
+        "settings": {k: run["settings"].get(k) for k in ("steps", "rank", "resolution",
+                                                         "checkpoint_every", "seed")},
+        "trigger": run["trigger"], "references": run["dataset"]["counts"],
+        "checkpoints_saved": [c["step"] for c in run.get("checkpoints") or []],
+        "adapter": ({k: adapter[k] for k in ("resource", "family", "scale", "trigger",
+                                              "attached_revision")} if adapter else None),
+        "created_at": run["created_at"], "finished_at": run["finished_at"],
+    })
+    if evaluation:
+        out["estimates"] = {
+            "label": _ESTIMATE,
+            "baseline_likeness": (evaluation.get("baseline") or {}).get("likeness"),
+            "checkpoints": [{k: c.get(k) for k in ("step", "likeness", "copy_gap", "rejected")}
+                            for c in evaluation.get("checkpoints") or []],
+            "confirmation": ({k: confirmation.get(k) for k in
+                              ("pairs", "gain", "t", "min_gain", "min_t", "passes")}
+                             if confirmation else None),
+        }
+    return out
+
+
+async def training(action: str, character: int | None, run_id: int | None,
+                   body: dict[str, Any] | None, request_id: str | None) -> dict[str, Any]:
+    from ..routers.training import TrainingCreateRequest, TrainingPlanRequest
+    from ..training import runs, service
+
+    if action == "plan":
+        set_id = need(character, "character", action)
+        planning = parse(TrainingPlanRequest, body)
+        return _json(training_plan_view(await asyncio.to_thread(
+            service.plan, set_id, planning.settings, planning.revision,
+            with_captions=planning.captions)))
+    if action == "start":
+        set_id = need(character, "character", action)
+        made = parse(TrainingCreateRequest, body)
+        started = await service.start(
+            set_id, made.settings, made.revision,
+            request_id=request_id or made.request_id,
+            caption_overrides=made.captions)
+        return _json({**training_view(started, full=False), "duplicate": started["duplicate"]})
+    if action == "list":
+        found = await asyncio.to_thread(lambda: [runs.view(r) for r in runs.listing(character)])
+        return _json({"runs": [training_view(r, full=False) for r in found]})
+    rid = need(run_id, "run_id", action)
+    if action == "get":
+        one = await asyncio.to_thread(lambda: runs.view(runs.require(rid)))
+        return _json(training_view(one, full=True))
+    if action == "resume":
+        return _json(training_view(await service.resume(rid), full=False))
+    if action == "cancel":
+        row = await asyncio.to_thread(runs.require, rid)
+        if row.job_id is None:
+            return {"run_id": rid, "state": "already_settled",
+                    "status": runs.effective_status(row), "changed": False, "settled": True}
+        return {"run_id": rid, **await cancel(int(row.job_id))}
+    options = parse(TrainingDelete, body)
+    return _json(await service.remove(rid, detach=options.detach))
