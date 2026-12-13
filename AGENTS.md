@@ -43,7 +43,10 @@
 - `backend/app/db.py` - SQLite via SQLModel; schema changes go in `backend/app/migrations/`
   as a new **append-only** module registered in `MIGRATIONS` (SQLModel never ALTERs an
   existing table). Never reorder or edit one that has shipped; an id the build does not
-  know is fatal, and a backup is taken before the first unapplied one
+  know is fatal, and a backup is taken before the first unapplied one. Asset, job and
+  collection ids are **never reused** (AUTOINCREMENT, `0027`): session state, intents and
+  corrections hold them by value. A table whose ids are stored elsewhere and whose rows are
+  deleted needs `sqlite_autoincrement`; an existing one gets `ops.make_autoincrement`
 - `backend/app/operations.py` - **one executor row per persisted job kind**: `operation`
   (what it does) x `backend` (`local` | `remote`, which is the queue lane), plus its input
   contract, output, category (image / video / tool), sizing profile, handler (a dotted path

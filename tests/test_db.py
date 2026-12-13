@@ -1,10 +1,12 @@
 from pathlib import Path
 
 import pytest
+from sqlalchemy import delete as sa_delete
+from sqlmodel import col, select
 
 from backend.app import db
 from backend.app.config import settings
-from backend.app.models import JobStatus
+from backend.app.models import Correction, Job, JobStatus
 
 
 def setup_module() -> None:
@@ -131,6 +133,44 @@ def test_asset_crud_and_search():
     assert db.delete_asset(a.id) and db.purge_deleted([a.id]) == 1
     assert db.get_asset(a.id, include_deleted=True) is None
     assert not p.exists()  # file removed with the asset
+
+
+def test_a_purged_id_is_never_handed_out_again():
+    """Session state, intents and corrections hold asset ids by value; a recycled
+    id would silently point them at an unrelated image."""
+    newest = db.add_asset("image", _touch("t_recycle_a.png"), width=8, height=8)
+    assert db.delete_asset(newest.id) and db.purge_deleted([newest.id]) == 1
+    after = db.add_asset("image", _touch("t_recycle_b.png"), width=8, height=8)
+    assert after.id > newest.id
+
+    job = db.create_job("image_local", {})
+    with db.session() as s:
+        s.exec(sa_delete(Job).where(col(Job.id) == job.id))  # type: ignore[call-overload]
+        s.commit()
+    assert db.create_job("image_local", {}).id > job.id
+
+    collection = db.create_collection("recycled")
+    assert db.delete_collection(collection.id)
+    assert db.create_collection("fresh").id > collection.id
+
+
+def test_purge_drops_corrections_that_name_the_asset_anywhere():
+    root, fixed, output = (db.add_asset("image", _touch(f"t_corr_{n}.png"), width=8, height=8)
+                           for n in range(3))
+    with db.session() as s:
+        for asset, out in ((root, fixed), (fixed, output)):
+            s.add(Correction(root_asset_id=root.id, asset_id=asset.id, finding="f", check="c",
+                             issue="i", tool="detail", output_asset_id=out.id))
+        s.commit()
+    db.delete_assets([output.id])
+    db.purge_deleted([output.id])
+    with db.session() as s:
+        left = list(s.exec(select(Correction).where(col(Correction.root_asset_id) == root.id)))
+    assert [(c.asset_id, c.output_asset_id) for c in left] == [(root.id, fixed.id)]
+    db.delete_assets([fixed.id])
+    db.purge_deleted([fixed.id])
+    with db.session() as s:
+        assert not list(s.exec(select(Correction).where(col(Correction.root_asset_id) == root.id)))
 
 
 def test_history_dedups_consecutive():

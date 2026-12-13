@@ -141,6 +141,8 @@ class AssetKind(str, Enum):
 # Tables
 # --------------------------------------------------------------------------
 class Job(SQLModel, table=True):
+    __table_args__ = {"sqlite_autoincrement": True}
+
     id: int | None = Field(default=None, primary_key=True)
     kind: str
     status: str = Field(default=JobStatus.queued.value, index=True)
@@ -256,6 +258,8 @@ class AssetContent(SQLModel, table=True):
 
 
 class Asset(SQLModel, table=True):
+    __table_args__ = {"sqlite_autoincrement": True}
+
     id: int | None = Field(default=None, primary_key=True)
     kind: str
     path: str                                   # absolute path on disk
@@ -349,6 +353,8 @@ class Collection(SQLModel, table=True):
     `int | None` rather than `Optional[int]`: with `from __future__ import
     annotations` SQLModel leaves the latter an unresolved ForwardRef and dies
     building the column. Same trap as Asset.deleted_at."""
+    __table_args__ = {"sqlite_autoincrement": True}
+
     id: int | None = Field(default=None, primary_key=True)
     name: str = ""
     created_at: datetime = Field(default_factory=_now, index=True)

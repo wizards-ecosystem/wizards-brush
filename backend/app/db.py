@@ -612,7 +612,9 @@ def purge_deleted(ids: list[int] | None = None, older_than_days: int | None = No
             s.execute(sa_delete(FaceEmbedding).where(
                 FaceEmbedding.asset_id.in_(gone)))  # type: ignore[attr-defined]
             s.execute(sa_delete(Evaluation).where(col(Evaluation.asset_id).in_(gone)))
-            s.execute(sa_delete(Correction).where(col(Correction.root_asset_id).in_(gone)))
+            s.execute(sa_delete(Correction).where(or_(
+                col(Correction.root_asset_id).in_(gone), col(Correction.asset_id).in_(gone),
+                col(Correction.output_asset_id).in_(gone))))
         s.commit()
         return len(rows)
 
