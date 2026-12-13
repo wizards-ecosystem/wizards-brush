@@ -15,7 +15,8 @@ const GridView = lazyPage(() => import("./pages/GridView"), "GridView");
 const Canvas = lazyPage(() => import("./pages/Canvas"), "Canvas");
 const Gallery = lazyPage(() => import("./pages/Gallery"), "Gallery");
 const Trash = lazyPage(() => import("./pages/Trash"), "Trash");
-const Characters = lazyPage(() => import("./pages/ReferenceSets"), "ReferenceSets");
+const Characters = lazyPage(() => import("./pages/Characters"), "Characters");
+const ReferenceSets = lazyPage(() => import("./pages/ReferenceSets"), "ReferenceSets");
 const VariantSets = lazyPage(() => import("./pages/VariantSets"), "VariantSets");
 const VariantSetCreate = lazyPage(() => import("./pages/VariantSetCreate"), "VariantSetCreate");
 const VariantSetDetail = lazyPage(() => import("./pages/VariantSetDetail"), "VariantSetDetail");
@@ -56,7 +57,8 @@ export function AppRoutes() {
         </Route>
 
         <Route path="/characters" element={<Characters />} />
-        <Route path="/characters/:id" element={<Characters />} />
+        <Route path="/characters/sets" element={<ReferenceSets />} />
+        <Route path="/characters/sets/:id" element={<ReferenceSets />} />
 
         <Route element={<SectionLayout label="Collections" tabs={COLLECTION_TABS} />}>
           <Route path="/collections" element={<VariantSets />} />

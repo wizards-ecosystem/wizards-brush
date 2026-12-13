@@ -378,7 +378,7 @@ export function ReferenceSets() {
         title="Reference sets"
         description="Ordered references by role for presets that take them. A set is reference material: it is not training, and no model is promised to keep an identity."
         actions={
-          <Button icon="plus" onClick={() => navigate(paths.character("new"))}>
+          <Button icon="plus" onClick={() => navigate(paths.referenceSet("new"))}>
             New set
           </Button>
         }
@@ -405,7 +405,7 @@ export function ReferenceSets() {
               {sets.map((set) => (
                 <Link
                   key={set.id}
-                  to={paths.character(set.id)}
+                  to={paths.referenceSet(set.id)}
                   className={`flex items-center gap-2 px-3 py-2 text-sm ${String(set.id) === id ? "bg-accent/12" : "hover:bg-panel2"}`}
                 >
                   {set.representatives[0] ? <Thumb id={set.representatives[0]} className="size-8" /> : null}
@@ -446,7 +446,7 @@ export function ReferenceSets() {
                 onSaved={(read) => {
                   setOpen(read);
                   void load();
-                  navigate(paths.character(read.id));
+                  navigate(paths.referenceSet(read.id));
                 }}
               />
             </>

@@ -13,7 +13,8 @@ export const paths = {
   trash: "/library/trash",
 
   characters: "/characters",
-  character: (id: number | string) => `/characters/${id}`,
+  referenceSets: "/characters/sets",
+  referenceSet: (id: number | string) => `/characters/sets/${id}`,
 
   collections: "/collections",
   newVariantSet: "/collections/new",
@@ -54,8 +55,8 @@ export const LEGACY_REDIRECTS: Array<{ from: string; to: (params: Record<string,
   { from: "/variants", to: () => paths.collections },
   { from: "/variants/new", to: () => paths.newVariantSet },
   { from: "/variants/:id", to: (p) => paths.variantSet(p.id) },
-  { from: "/references", to: () => paths.characters },
-  { from: "/references/:id", to: (p) => paths.character(p.id) },
+  { from: "/references", to: () => paths.referenceSets },
+  { from: "/references/:id", to: (p) => paths.referenceSet(p.id) },
   { from: "/resources", to: () => paths.models },
   { from: "/diagnosis", to: () => paths.diagnosis },
 ];
