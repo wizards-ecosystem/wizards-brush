@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CompiledTurn, TurnSummary } from "../api/types";
-import { branchLeaf, describePlan, jobProblem, pathTo, relativeTime, siblingsOf } from "./conversation";
+import { branchLeaf, describePlan, imageCount, jobProblem, pathTo, relativeTime, siblingsOf } from "./conversation";
 
 const turn = (id: number, parent_id: number | null, children: number[] = []): TurnSummary => ({
   id,
@@ -84,6 +84,17 @@ describe("describePlan", () => {
     expect(line).toBe(
       "2 images on the Remote GPU with image_colab, reusing the prompt that made the chosen image",
     );
+  });
+
+  it("counts what the server says will be made when a prompt fans out", () => {
+    const fanned = compiled({
+      jobs: [{ kind: "image_colab", params: { prompt: "a {red|blue} cup", combinatorial: true }, inputs: {} }],
+      backend: "remote",
+      images: 2,
+      job_count: 2,
+    });
+    expect(imageCount(fanned)).toBe(2);
+    expect(describePlan(fanned, names)).toBe("2 images on the Remote GPU with image_colab");
   });
 });
 

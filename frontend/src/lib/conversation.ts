@@ -75,8 +75,9 @@ export function roleList(roles: readonly ProfileRole[]): string {
   return joinWords(roles.map((r) => ROLE_WORD[r]));
 }
 
-/** How many images the compiled jobs make: each job's batch, or one. */
+/** How many images the compiled jobs make: the server's count, else each job's batch, or one. */
 export function imageCount(compiled: CompiledTurn): number {
+  if (compiled.images != null) return compiled.images;
   return compiled.jobs.reduce((sum, job) => {
     const batch = Number(job.params.batch ?? job.params.count ?? 1);
     return sum + (Number.isFinite(batch) && batch > 0 ? batch : 1);

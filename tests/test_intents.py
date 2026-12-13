@@ -22,8 +22,8 @@ from backend.app.problems import RequestError
 from backend.app.sessions import Intent, State, StateChange
 
 CONTROLS = {
-    "image_local": {"prompt", "batch", "aspect", "seed", "steps"},
-    "image_colab": {"prompt", "batch", "aspect", "seed", "steps"},
+    "image_local": {"prompt", "batch", "aspect", "seed", "steps", "combinatorial"},
+    "image_colab": {"prompt", "batch", "aspect", "seed", "steps", "combinatorial"},
     "image_edit_local": {"prompt", "batch", "aspect", "seed"},
     "image_edit": {"prompt", "seed", "input_fidelity"},
     "inpaint": {"prompt", "batch", "strength", "seed"},
@@ -280,6 +280,16 @@ def test_a_kind_without_batch_makes_one_job_per_image():
                    "seeds 5 to 7."}
 
 
+def test_a_combinatorial_prompt_makes_its_combinations_and_leaves_the_count_unused():
+    state = {"settings": {"combinatorial": True}}
+    fanned = _compile({"operation": "generate", "count": 4}, state, text="a {red|blue} cup")
+    assert fanned.jobs == [{"kind": "image_local", "inputs": {},
+                            "params": {"combinatorial": True, "prompt": "a {red|blue} cup"}}]
+    assert "intent.count" in _unused(fanned)
+    plain = _compile({"operation": "generate", "count": 4}, state, text="a red cup")
+    assert plain.jobs[0]["params"]["batch"] == 4 and plain.unused == []
+
+
 def test_the_schema_covers_every_role_and_operation():
     document = intents.schema()
     assert {r["role"] for r in document["roles"]} == set(typing.get_args(sessions.ReferenceRole))
@@ -400,6 +410,20 @@ def test_a_dry_run_stores_and_queues_nothing(client, no_queue, cast):
     assert len(preview["compiled"]["reference_plan"]) == 3
     assert (_turns(), len(db.list_jobs(limit=10_000))) == (turns, jobs)
     assert _ok(client.get(f"/api/sessions/{sid}"))["head_turn_id"] is None
+
+
+def test_the_compiled_turn_counts_the_images_its_jobs_make(client, no_queue):
+    sid = _session(client)
+    turn = _ok(_post(client, sid, compile=True, text="a {red|blue} cup",
+                     intent={"operation": "generate", "count": 4},
+                     state={"settings": {"backend": "remote", "combinatorial": True}}))
+    made = [db.get_job(j["id"]) for j in turn["jobs"]]
+    assert sum(int(j.params.get("batch") or 1) for j in made) == 2
+    assert (turn["compiled"]["images"], turn["compiled"]["job_count"]) == (2, 2)
+    assert "intent.count" in {u["field"] for u in turn["compiled"]["unused"]}
+    batch = _ok(_post(client, sid, compile=True, dry_run=True, text="a cup",
+                      intent={"operation": "generate", "count": 3}))
+    assert (batch["compiled"]["images"], batch["compiled"]["job_count"]) == (3, 1)
 
 
 def test_a_retried_request_returns_the_stored_compilation(client, no_queue, monkeypatch):

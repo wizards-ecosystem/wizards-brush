@@ -31,6 +31,7 @@ export function HowMade({ view }: { view: TurnView }) {
   const { sets } = useWorkspace();
   const specs = useStore((s) => s.specs);
   const compiled = view.compiled;
+  const jobCount = compiled?.job_count ?? compiled?.jobs.length ?? 0;
   const setName = (id: number) => sets.get(id)?.name;
   const kindName = (kind: string) => specs.find((s) => s.kind === kind || s.id === kind)?.title;
   const modelKey = view.jobs.find((j) => j.model_key)?.model_key;
@@ -67,8 +68,8 @@ export function HowMade({ view }: { view: TurnView }) {
                 )}
                 <dt className="text-fg-subtle">Images</dt>
                 <dd className="text-fg">
-                  {imageCount(compiled)} in {compiled.jobs.length}{" "}
-                  {compiled.jobs.length === 1 ? "job" : "jobs"}
+                  {imageCount(compiled)} in {jobCount}{" "}
+                  {jobCount === 1 ? "job" : "jobs"}
                   {compiled.jobs.length > 0 && (
                     <span className="text-fg-muted">
                       {" "}

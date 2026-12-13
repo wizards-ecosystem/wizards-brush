@@ -30,6 +30,7 @@ from typing import Any, Literal
 
 from . import operations
 from .problems import RequestError
+from .prompt_engine import count_variants
 from .references import ROLES
 from .sessions import Intent, SetBinding, State, StateChange
 
@@ -418,15 +419,26 @@ def compile(intent: Intent, state: State, context: Context, *, text: str = "",
     if op == "inpaint":
         inputs["mask"] = intent.mask
         build.blame["inputs.mask"] = "intent.mask"
-    jobs = _spread(build, row.kind, params, inputs, intent.count, known)
+    jobs = _spread(build, row, params, inputs, intent.count, known)
     return Compiled(jobs=jobs, backend=backend, backend_reason=reason, prompt=prompt,
                     prompt_source=source, decisions=build.decisions, unused=build.unused,
                     blame=build.blame)
 
 
-def _spread(build: _Build, kind: str, params: dict[str, Any], inputs: dict[str, Any],
-            count: int, known: Collection[str]) -> list[dict[str, Any]]:
-    """`count` images: one job with a batch when the kind has one, else one job each."""
+def _spread(build: _Build, row: operations.Executor, params: dict[str, Any],
+            inputs: dict[str, Any], count: int, known: Collection[str]) -> list[dict[str, Any]]:
+    """`count` images: one job with a batch when the kind has one, else one job each.
+
+    A combinatorial prompt on a kind that fans out makes one image per
+    combination whatever the count, so the count is listed as unused.
+    """
+    kind = row.kind
+    combinations = (count_variants(str(params.get("prompt") or ""))
+                    if row.fans_out and params.get("combinatorial") else 1)
+    if count > 1 and combinations > 1:
+        build.leave("intent.count", f"The prompt is combinatorial, so one image is made for "
+                                    f"each of its {combinations} combinations.")
+        return [{"kind": kind, "params": params, "inputs": inputs}]
     if count == 1 or "batch" in known:
         if "batch" in known and count > 1:
             params = {**params, "batch": count}

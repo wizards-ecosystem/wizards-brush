@@ -1124,6 +1124,9 @@ queued, and the answer is `{"dry_run": true, "state": ..., "compiled": ...}`.
 `compiled` holds:
 
 - `jobs`: the `POST /api/jobs` kind-form bodies that ran (`kind`, `params`, `inputs`);
+- `images` and `job_count`: how many images and jobs those bodies make once a
+  `combinatorial` prompt fans out into one batch-1 job per combination. With
+  such a prompt, `intent.count` is listed in `unused`;
 - `backend` (`local` or `remote`) and `backend_reason`, one sentence;
 - `prompt`: `{text, source}`, where `source` is `intent.prompt`, `text`,
   `target`, `ancestor` or `none`;

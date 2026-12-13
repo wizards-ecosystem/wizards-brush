@@ -1717,6 +1717,10 @@ export interface CompiledTurn {
   model_prompt?: string;
   decisions: { code: string; message: string }[];
   unused: CompiledUnused[];
+  /** Images and jobs that will be made once a combinatorial prompt fans out. Absent on
+   *  turns compiled before the server counted them. */
+  images?: number;
+  job_count?: number;
 }
 
 export type TurnStatus = "empty" | "queued" | "running" | "done" | "failed" | "partial" | "canceled";

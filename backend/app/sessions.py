@@ -651,6 +651,9 @@ def _compiled_view(compiled: Any, planned: list[dict[str, Any]]) -> dict[str, An
         view["model_prompt"] = first.get("model_prompt", "")
     if "reference_skipped" in first:
         view["reference_skipped"] = first["reference_skipped"]
+    children = [child for job in planned for child in job.get("children") or []]
+    view["job_count"] = len(children)
+    view["images"] = sum(max(1, int(child.get("batch") or 1)) for child in children)
     return view
 
 
