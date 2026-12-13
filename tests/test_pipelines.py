@@ -72,7 +72,8 @@ def test_a_download_that_cannot_finish_is_refused_before_it_starts():
         pipelines.plan("Qwen/Qwen-Image-2512", working=0, sizes=cold, device=tight)
 
 
-def test_no_cuda_and_unknown_sizes():
+def test_no_cuda_and_unknown_sizes(monkeypatch):
+    monkeypatch.setattr(pipelines, "weights", lambda repo: None)
     with pytest.raises(DoesNotFit, match="needs a CUDA GPU"):
         pipelines.plan("m", working=0, sizes=QWEN,
                        device=Device(cuda=False, vram=None, host_ram=None, disk=None))
@@ -116,6 +117,99 @@ def test_a_cached_snapshot_is_sized_from_its_headers(tmp_path):
           {"w": {"dtype": "BF16", "shape": [2], "data_offsets": [0, 4]}})
     found = pipelines._cached_weights(snap)
     assert found is not None and dict(found.components) == {"transformer": 32, "vae": 4}
+
+
+# ---- an uncached model is sized before anything downloads ---------------------------
+class _Sibling:
+    def __init__(self, name: str, size: int) -> None:
+        self.rfilename, self.size = name, size
+
+
+def _hub(monkeypatch, files: dict[str, int] | None, calls: list[str]) -> None:
+    """The Hub as `HfApi` sees it: `files` by path, or None for offline. Any
+    download fails the test."""
+    import huggingface_hub
+    from huggingface_hub.errors import OfflineModeIsEnabled
+
+    class FakeApi:
+        def __init__(self, token=None) -> None:
+            pass
+
+        def model_info(self, repo, revision=None, files_metadata=False):
+            calls.append(f"model_info {repo} {files_metadata}")
+            if files is None:
+                raise OfflineModeIsEnabled("Cannot reach https://huggingface.co: offline mode "
+                                           "is enabled.\nTo disable it, unset HF_HUB_OFFLINE.")
+            return type("Info", (), {"siblings": [_Sibling(n, z) for n, z in files.items()]})
+
+        def parse_safetensors_file_metadata(self, *args, **kwargs):
+            raise RuntimeError("headers are not part of this fake")
+
+    def download(*args, **kwargs):
+        raise AssertionError("a download started")
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", FakeApi)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
+
+
+QWEN_FILES = {"model_index.json": 400, "transformer/diffusion_pytorch_model.safetensors":
+              int(40.9 * GIB), "text_encoder/model.safetensors": int(15.4 * GIB),
+              "vae/diffusion_pytorch_model.safetensors": int(0.25 * GIB),
+              "transformer/diffusion_pytorch_model.fp16.safetensors": int(40.9 * GIB)}
+
+
+def test_an_uncached_model_too_big_for_the_device_is_refused_before_any_download(monkeypatch):
+    calls: list[str] = []
+    _hub(monkeypatch, QWEN_FILES, calls)
+    monkeypatch.setattr(pipelines, "device_memory", lambda: THIS_MACHINE)
+    monkeypatch.setattr(base, "claim_device", lambda owner: calls.append("claim"))
+    with pytest.raises(DoesNotFit) as refused:
+        pipelines._claim("Qwen/Qwen-Image-2512", working=2 * GIB)
+    assert "needs 59.5 GiB of GPU memory" in str(refused.value)
+    assert "this device has 15.0 GiB of GPU memory" in str(refused.value)
+    assert calls == ["model_info Qwen/Qwen-Image-2512 True"]
+
+
+def test_an_uncached_model_that_fits_proceeds_with_its_download_counted(monkeypatch):
+    calls: list[str] = []
+    _hub(monkeypatch, QWEN_FILES, calls)
+    found = pipelines.weights("Qwen/Qwen-Image-2512")
+    assert found is not None and found.download == int(40.9 * GIB) + int(15.4 * GIB) + int(
+        0.25 * GIB)
+    assert set(found.components) == {"transformer", "text_encoder", "vae"}
+    decided = pipelines.plan("Qwen/Qwen-Image-2512", working=2 * GIB, device=A100)
+    assert decided.placement == "gpu" and decided.warnings == []
+
+
+def test_an_uncached_model_with_the_hub_unreachable_is_refused_in_one_line(monkeypatch):
+    calls: list[str] = []
+    _hub(monkeypatch, None, calls)
+    snap = settings.hf_hub_path / "models--org--partial" / "snapshots" / "abc"
+    snap.mkdir(parents=True, exist_ok=True)
+    (snap / "model_index.json").write_text('{"transformer": ["diffusers", "X"]}')
+    for repo in ("org/absent", "org/partial"):
+        with pytest.raises(DoesNotFit) as refused:
+            pipelines.plan(repo, working=0, device=A100)
+        message = str(refused.value)
+        assert message == (f"{repo} is not in the model cache and the Hub could not be reached "
+                           "to size it (Cannot reach https://huggingface.co: offline mode is "
+                           "enabled.), so it was not downloaded.")
+        assert getattr(refused.value, "refusal", False)
+
+
+def test_a_whole_cached_model_without_readable_sizes_still_loads_with_a_warning(monkeypatch):
+    calls: list[str] = []
+    _hub(monkeypatch, None, calls)
+    snap = settings.hf_hub_path / "models--org--whole" / "snapshots" / "abc"
+    (snap / "transformer").mkdir(parents=True, exist_ok=True)
+    (snap / "model_index.json").write_text('{"transformer": ["diffusers", "X"]}')
+    (snap / "transformer" / "config.json").write_text("{}")
+    (snap / "transformer" / "w.safetensors").write_bytes(
+        (10).to_bytes(8, "little") + b"{not json}")
+    assert pipelines._complete(snap)
+    decided = pipelines.plan("org/whole", working=0, device=A100)
+    assert decided.placement == "gpu" and "could not be sized" in decided.warnings[0]
 
 
 # ---- one manager owns the card ----------------------------------------------------------

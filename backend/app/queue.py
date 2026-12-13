@@ -629,7 +629,7 @@ class JobQueue:
             tip = errors.tip_for(e, kind)
             if errors.clears_gpu(e, kind):
                 _free_gpu()
-            err = f"{e}\n{traceback.format_exc()}"
+            err = str(e) if getattr(e, "refusal", False) else f"{e}\n{traceback.format_exc()}"
             result = terminal_result()
             db.mark_error(job_id, err, tip=tip, result=result)
             hub.emit({"type": "job", "id": job_id, "kind": kind,

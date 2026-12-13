@@ -339,7 +339,7 @@ def admit(kind: str, params: Mapping[str, Any], uploaded: Mapping[str, str],
     row = operations.find(kind)
     if row is None or not row.host_runnable:
         reason = row.host_refusal if row is not None and row.host_refusal else (
-            "only kinds whose executor runs locally can be sent to a session host")
+            "it is not a job kind a session host runs")
         raise RequestError(400, f"{kind} cannot run on a session host: {reason}",
                            code="invalid_request", field="kind")
     if kind not in runnable_kinds():

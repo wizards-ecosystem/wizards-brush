@@ -70,24 +70,30 @@ REFUSALS = {
                       "one of its control's options.",
     "out_of_range": "a setting is outside its control's range (field state.settings.<key>).",
     "invalid_type": "a setting has the wrong type (field state.settings.<key>).",
-    "no_executor": "the backend asked for has no executor for the operation.",
+    "no_executor": "no kind runs the operation on the device asked for (a session host "
+                   "never trains adapters).",
     "over_capacity": "the bound and kept roles need more images than the edit model takes.",
     "unavailable": "503: nothing can run the operation now (field intent.operation or "
                    "state.settings.backend).",
-    "remote_offline": "503: state.settings.backend asks for the Remote GPU and it is not "
-                      "connected.",
+    "remote_offline": "503: state.settings.backend asks for the Remote GPU and no connected "
+                      "session host runs the operation.",
 }
 TOOLS = {"upscale": "upscale", "remove_background": "matte"}
 NEEDS_TARGET = frozenset({"edit", "variations", "inpaint", "outpaint", *TOOLS})
 _NAMES = {"local": "the local GPU", "remote": "the Remote GPU"}
 
 
+def _cap(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
 @dataclass(frozen=True)
 class Context:
     """What the compiler asks the app.
 
-    `unavailable(kind)` says why a kind cannot run here now, or None when it
-    can. `controls(kind)` names its settings. `target_prompt(asset)` is the
+    `unavailable(kind)` says why a kind cannot run on this machine now, or
+    None when it can; `host_runs(kind)` whether the connected session host
+    runs it. `controls(kind)` names its settings. `target_prompt(asset)` is the
     prompt that made an asset, if one is known, and `ancestor_prompt` the
     prompt of the nearest earlier turn that had one.
     """
@@ -290,69 +296,93 @@ class _Build:
 
     # ---- where it runs -----------------------------------------------------------------
     def backend(self, op: str) -> tuple[operations.Executor, Backend, str]:
+        """The kind and the device it runs on. Every kind takes a device, so an
+        asked-for device uses any kind of the operation that can run there, its
+        own default kind first; the fit check on that device is what refuses a
+        model too large for it. With nothing asked, a kind runs on its default
+        device when that is available, else on the other one."""
         asked = self.state.settings.get(BACKEND_KEY)
         if asked is not None and asked not in ("local", "remote"):
             raise RequestError(400, f"state.settings.backend is {asked!r}; it may be local, "
                                     "remote, or absent for automatic", code="invalid_option",
                                field="state.settings.backend", valid_options=["local", "remote"])
+        rows = [row for row in (executor(op, "local"), executor(op, "remote")) if row is not None]
+        if not rows:
+            raise _bad(f"Nothing here runs {self.intent.operation}", "intent.operation",
+                       "no_executor")
         if asked is not None:
-            row = executor(op, asked)
-            if row is None and asked == "remote" and (hosted := self.on_host(
-                    op, f"The Remote GPU has no executor of its own for {self.intent.operation}"
-            )) is not None:
-                return hosted, "remote", (f"state.settings.backend asks for {_NAMES['remote']}; "
-                                          f"the session host runs {hosted.kind}.")
-            if row is None:
-                other = "remote" if asked == "local" else "local"
-                raise _bad(f"{_NAMES[asked].capitalize()} has no executor for "
-                           f"{self.intent.operation}", "state.settings.backend", "no_executor",
-                           [f"Set state.settings.backend to {other}, or clear it with null."])
-            why = self.context.unavailable(row.kind)
-            if why and asked == "remote" and (hosted := self.on_host(
-                    op, f"The Remote GPU cannot run {row.kind} now ({why})")) is not None:
-                return hosted, "remote", (f"state.settings.backend asks for {_NAMES['remote']}; "
-                                          f"the session host runs {hosted.kind}.")
-            if why:
-                raise RequestError(
-                    503, f"state.settings.backend asks for {_NAMES[asked]}, which cannot run "
-                         f"{row.kind} now: {why}",
-                    code="remote_offline" if asked == "remote" else "unavailable",
-                    field="state.settings.backend",
-                    suggestions=["Clear state.settings.backend to let the server choose."])
-            return row, asked, f"state.settings.backend asks for {_NAMES[asked]}."
-        local, remote = executor(op, "local"), executor(op, "remote")
-        local_why = (self.context.unavailable(local.kind) if local is not None
-                     else "it has no executor for this operation")
-        if local is not None and not local_why:
-            return local, "local", (f"No backend was asked for, and {_NAMES['local']} can run "
-                                    f"{local.kind}.")
-        remote_why = (self.context.unavailable(remote.kind) if remote is not None
-                      else "it has no executor for this operation")
-        if remote is not None and not remote_why:
-            return remote, "remote", (f"No backend was asked for, and {_NAMES['local']} "
-                                      f"cannot run this ({local_why}), so {_NAMES['remote']} "
-                                      f"runs {remote.kind}.")
-        if (hosted := self.on_host(op, f"{_NAMES['local'].capitalize()} cannot run this "
-                                       f"({local_why}) and {_NAMES['remote']} has no "
-                                       f"usable executor ({remote_why})")) is not None:
-            return hosted, "remote", (f"No backend was asked for, and {_NAMES['local']} cannot "
-                                      f"run this ({local_why}), so the session host runs "
-                                      f"{hosted.kind}.")
+            return self._asked(op, rows, asked)
+        for row in rows:
+            if self._why_not(row, row.backend) is None:
+                if row.backend == "local":
+                    return row, "local", (f"No backend was asked for, and {_NAMES['local']} "
+                                          f"can run {row.kind}.")
+                local_why = self._local_why(rows)
+                return row, "remote", (f"No backend was asked for, and {_NAMES['local']} "
+                                       f"cannot run this ({local_why}), so {_NAMES['remote']} "
+                                       f"runs {row.kind}.")
+        for row in rows:
+            other: Backend = "remote" if row.backend == "local" else "local"
+            if self._why_not(row, other) is None:
+                why = self._why_not(row, row.backend)
+                self._moved(row, other, f"{row.kind} cannot run on {_NAMES[row.backend]} now "
+                                        f"({why})")
+                return row, other, (f"No backend was asked for, and {row.kind} cannot run on "
+                                    f"{_NAMES[row.backend]} ({why}), so it runs with device "
+                                    f"{other}.")
+        local_why = self._local_why(rows)
+        remote_why = "; ".join(f"{row.kind}: {self._why_not(row, 'remote')}" for row in rows)
         raise RequestError(
-            503, f"Nothing can run {self.intent.operation} now. {_NAMES['local'].capitalize()}:"
-                 f" {local_why} {_NAMES['remote'].capitalize()}: {remote_why}",
+            503, f"Nothing can run {self.intent.operation} now. {_cap(_NAMES['local'])}:"
+                 f" {local_why} {_cap(_NAMES['remote'])}: {remote_why}",
             code="unavailable", field="intent.operation",
             suggestions=["Connect a session host or configure the local model, then retry."])
 
-    def on_host(self, op: str, why: str) -> operations.Executor | None:
-        """The local executor for `op` when the connected session host runs it."""
-        local = executor(op, "local")
-        if local is None or not local.host_runnable or not self.context.host_runs(local.kind):
-            return None
-        self.decide("device_remote",
-                    f"{why}, so {local.kind} runs on the connected session host with "
-                    "device remote.")
-        return local
+    def _asked(self, op: str, rows: list[operations.Executor],
+               asked: Backend) -> tuple[operations.Executor, Backend, str]:
+        ordered = sorted(rows, key=lambda row: row.backend != asked)
+        for row in ordered:
+            if self._why_not(row, asked) is None:
+                if row.backend != asked:
+                    own = next((r for r in ordered if r.backend == asked), None)
+                    why = (f"{_cap(_NAMES[asked])} has no executor of its own for "
+                           f"{self.intent.operation}" if own is None else
+                           f"{own.kind} cannot run on {_NAMES[asked]} now "
+                           f"({self._why_not(own, asked)})")
+                    self._moved(row, asked, why)
+                    return row, asked, (f"state.settings.backend asks for {_NAMES[asked]}; "
+                                        f"{row.kind} runs there with device {asked}.")
+                return row, asked, f"state.settings.backend asks for {_NAMES[asked]}."
+        if asked == "remote" and rows and all(row.host_refusal for row in rows):
+            raise _bad(f"{self.intent.operation} cannot run on a session host: "
+                       f"{rows[0].host_refusal}", "state.settings.backend", "no_executor",
+                       ["Set state.settings.backend to local, or clear it with null."])
+        reasons = "; ".join(f"{row.kind}: {self._why_not(row, asked)}" for row in ordered)
+        raise RequestError(
+            503, f"state.settings.backend asks for {_NAMES[asked]}, which cannot run "
+                 f"{self.intent.operation} now: {reasons}",
+            code="remote_offline" if asked == "remote" else "unavailable",
+            field="state.settings.backend",
+            suggestions=["Clear state.settings.backend to let the server choose."])
+
+    def _why_not(self, row: operations.Executor, device: str) -> str | None:
+        """Why `row` cannot run on `device` now, or None when it can."""
+        if device == "local":
+            return self.context.unavailable(row.kind)
+        if row.host_refusal:
+            return row.host_refusal
+        return None if self.context.host_runs(row.kind) else "no connected session host runs it"
+
+    def _local_why(self, rows: list[operations.Executor]) -> str:
+        local = next((row for row in rows if row.backend == "local"), None)
+        if local is None:
+            return "it has no executor for this operation"
+        return self._why_not(local, "local") or "it can"
+
+    def _moved(self, row: operations.Executor, device: Backend, why: str) -> None:
+        where = ("on the connected session host" if device == "remote" else "on this machine")
+        self.decide(f"device_{device}", f"{why}, so {row.kind} runs {where} with device "
+                                        f"{device}.")
 
     # ---- what it says ------------------------------------------------------------------
     def prompt(self, takes_prompt: bool) -> tuple[str, str]:

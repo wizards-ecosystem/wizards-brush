@@ -286,17 +286,59 @@ def _hub_weights(repo: str) -> Weights | None:
     return Weights(components, download) if components else None
 
 
+def _complete(snapshot: Path) -> bool:
+    """Whether a cached snapshot holds a whole pipeline: its `model_index.json`,
+    a folder for every component it names, weights in every folder that has a
+    model config, and every shard a safetensors index lists. A snapshot that
+    holds only `model_index.json` (read to judge capabilities) is not a model."""
+    try:
+        index = json.loads((snapshot / "model_index.json").read_text())
+    except (OSError, ValueError):
+        return False
+    for name, value in index.items():
+        if name.startswith("_") or not isinstance(value, list) or None in value:
+            continue
+        folder = snapshot / name
+        if not folder.is_dir():
+            return False
+        files = [p.name for p in folder.iterdir()]
+        if "config.json" in files and not any(f.endswith(_WEIGHT_SUFFIXES) for f in files):
+            return False
+        for shard_index in folder.glob("*.safetensors.index.json"):
+            try:
+                shards = set(json.loads(shard_index.read_text()).get("weight_map", {}).values())
+            except (OSError, ValueError):
+                return False
+            if any(not (folder / shard).exists() for shard in shards):
+                return False
+    return True
+
+
 def weights(repo: str) -> Weights | None:
-    """The model's size, from the cache when it is there, else from the Hub.
-    None when neither can say."""
+    """The model's size: from its headers when the whole pipeline is cached,
+    else from the Hub's file metadata, before anything is downloaded.
+
+    None only for a cached model whose sizes cannot be read, which loads with a
+    warning. A model that is not cached and cannot be sized is refused: loading
+    it would start a download whose size nobody checked.
+    """
     snapshot = _local_snapshot(repo)
-    if snapshot is not None and (found := _cached_weights(snapshot)) is not None:
+    cached = snapshot is not None and _complete(snapshot)
+    if cached and snapshot is not None and (found := _cached_weights(snapshot)) is not None:
         return found
     try:
-        return _hub_weights(repo)
+        found = _hub_weights(repo)
     except Exception as error:  # noqa: BLE001 — offline, gated or unknown: cannot size
-        logger.info("could not size %s from the Hub: %s", repo, error)
-        return None
+        if cached:
+            logger.info("could not size %s from the Hub: %s", repo, error)
+            return None
+        reason = (str(error).strip().splitlines() or [type(error).__name__])[0][:200]
+        raise DoesNotFit(f"{repo} is not in the model cache and the Hub could not be reached "
+                         f"to size it ({reason}), so it was not downloaded.") from None
+    if found is None and not cached:
+        raise DoesNotFit(f"{repo} is not in the model cache and the Hub lists no weights for "
+                         "it, so it was not downloaded.")
+    return found
 
 
 @dataclass(frozen=True)
@@ -321,6 +363,8 @@ def device_memory() -> Device:
 class DoesNotFit(RuntimeError):
     """Refused before any download or load, naming the need and what the device has."""
 
+    refusal = True
+
 
 def _gb(n: int | None) -> str:
     return "unknown" if n is None else f"{n / GIB:.1f} GiB"
@@ -340,13 +384,14 @@ def plan(repo: str, *, working: int, offloadable: bool = True,
     with Diffusers model offload when its largest component plus `working` fits
     there; either way all of its weights must fit host RAM, which a pipeline is
     built in before it moves to the GPU; otherwise refused. A model whose
-    size cannot be read loads on the GPU, with a warning that it was not sized.
+    cached model whose size cannot be read loads on the GPU, with a warning that
+    it was not sized; an uncached one is sized from the Hub or refused.
     `LOCAL_OFFLOAD` on forces offload and off forbids it.
     """
-    sizes = sizes if sizes is not None else weights(repo)
     device = device if device is not None else device_memory()
     if not device.cuda:
         raise DoesNotFit(f"{repo} needs a CUDA GPU and this device has none.")
+    sizes = sizes if sizes is not None else weights(repo)
     mode = str(settings.local_offload)
     if sizes is None:
         return Plan("offload" if mode == "on" and offloadable else "gpu",

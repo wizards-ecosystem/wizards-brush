@@ -689,11 +689,12 @@ async def _compile(intent: Intent, change: StateChange, carried: State, parent: 
 
     from .remote import client
 
+    host = await client.status()
     context = intents.Context(unavailable=unavailable, controls=controls,
                               target_prompt=_asset_prompt,
                               ancestor_prompt=_nearest_prompt(parent),
                               character=_character_adapters, model=_local_model,
-                              host_runs=client.can_run)
+                              host_runs=lambda kind: client.blocker(kind, host) is None)
     compiled = intents.compile(intent, carried, context, text=text, change=change)
     return compiled, [TurnJob.model_validate(job) for job in compiled.jobs]
 

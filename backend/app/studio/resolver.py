@@ -885,20 +885,17 @@ def _adapters(request: ResolveRequest, preset: contracts.PresetDefinition | None
                 block("incompatible_resource",
                       f"adapter {index + 1} declares it is for {', '.join(pinned)}, not "
                       f"{slot.variant}", "Choose a model it is made for, or remove it.")
-            if target == "remote":
-                block("adapters_unsupported_on_target",
-                      "the Remote GPU models do not apply your adapters yet; they would be "
-                      "dropped", "Run on Local, or remove the adapters.")
-            elif target == "local":
+            if known and "loras" not in known:
+                block("adapters_unsupported_for_model",
+                      f"{model['repo'] or 'this model'} does not take user adapters here (its "
+                      "pipeline or its loaded quantization cannot apply them); they would be "
+                      "dropped", "Choose a model that takes adapters, or remove them.")
+            elif target is not None:
                 path = ctx.adapter_path(rid)
                 entry["library_path"] = path
                 if path is None:
                     block("resource_not_ready", f"adapter {index + 1} has no copy in the LoRA "
                           "library", "Import the adapter, or rescan the library.")
-                elif known and "loras" not in known:
-                    block("adapters_unsupported_for_model",
-                          "this model's loaded quantization cannot merge adapters",
-                          "Change LOCAL_QUANT, choose another model, or remove the adapters.")
                 elif entry["status"] == "ok":
                     lora: dict[str, Any] = {"path": path, "weight": adapter.strength}
                     if adapter.text_encoder_strength is not None:

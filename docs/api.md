@@ -330,10 +330,13 @@ ordinary assets with `meta.ran_on.device = "remote"`, and the job sits on the
 - Variant Set stages and grid cells take `device` the same way.
 - The host refuses with 409 `model_mismatch` when its `model_variant` resolves
   to a different repo than this install's, rather than running another model.
-- A conversation turn that asks for `state.settings.backend = "remote"` uses the
-  local kind with `device: "remote"` when there is no remote kind for the
-  operation, or cannot run it now, and a session host can.
-  `compiled.decisions` says so (`device_remote`).
+- A conversation turn's `state.settings.backend` is the device: see
+  [Compiled turns](#compiled-turns) below.
+- A model that is not in the cache is sized from the Hub's file listing before
+  anything downloads, so a model too large for the device is refused before a
+  byte is fetched. When the Hub cannot be reached it is refused in one line:
+  `Qwen/Qwen-Image-2512 is not in the model cache and the Hub could not be
+  reached to size it (...), so it was not downloaded.`
 
 Two refused requests and their answers:
 
@@ -803,8 +806,8 @@ naming the field (`settings.guidance`, `styles.1`,
 with `ready: false` and blockers such as `resource_not_ready`,
 `target_unavailable`, `access_required`, `incompatible_resource` (an adapter
 for another model family, kept in the plan with `status: blocked`),
-`adapters_unsupported_on_target` (the Remote GPU does not apply your adapters,
-so they are refused instead of dropped) or `remote_not_allowed`. No model is
+`adapters_unsupported_for_model` (the model's pipeline does not take user
+adapters, on either device, so they are refused instead of dropped) or `remote_not_allowed`. No model is
 ever substituted to make a plan runnable.
 
 **Submitting.** The same body without `dry_run` resolves the request again and
@@ -1286,11 +1289,15 @@ The rules:
   not put in the state; it is recorded in `compiled.prompt`, which is where
   later turns find it. `generate`, `edit` and `variations` with no prompt
   anywhere are `400 missing_input` on `intent.prompt`.
-- **Backend.** `state.settings.backend` is `local`, `remote` or absent. Absent
-  means the local kind when it can run now, else the remote kind when a
-  session host is connected, else `503 unavailable`. An asked-for backend is never
-  swapped: it is used, or refused with `no_executor` (400) or `remote_offline`
-  / `unavailable` (503) on `state.settings.backend`.
+- **Backend.** `state.settings.backend` is the device: `local`, `remote` or
+  absent. Asked for, any kind of the operation that can run on that device is
+  used, its own default kind first; a kind that defaults to the other device
+  gets `params.device` and a `device_local` or `device_remote` decision (so
+  `text_to_video` with `local` runs here, and the fit check refuses a model too
+  large for this machine, with numbers). Nothing that can run there is
+  `remote_offline` / `unavailable` (503) on `state.settings.backend`. Absent,
+  each kind runs on its default device when that is available (the local kind
+  first), else on the other device if it can run there, else `503 unavailable`.
 - **Count.** A kind with a `batch` setting gets `batch: count`; one without
   (`image_edit`, `inpaint_remote`) gets `count` jobs (`one_job_per_image`),
   with consecutive seeds when `state.settings.seed` is fixed. Tools make one
