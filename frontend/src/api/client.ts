@@ -38,7 +38,10 @@ import type {
   CanvasFlatten,
   CanvasRead,
   CanvasSummary,
+  IdentityReport,
+  IdentityScoreResult,
   ReferenceSetDefinition,
+  ReferenceSetKind,
   ReferenceSetRead,
   ReferenceSetSummary,
   RemotePrepare,
@@ -427,16 +430,22 @@ export const api = {
     postJson(`/api/jobs/${jobId}/replay`, { mode }).then((r) => j<{ job_id: number; job_ids: number[] }>(r)),
   resources: (kind?: "model" | "adapter") =>
     get(`/api/resources${kind ? `?kind=${kind}` : ""}`).then((r) => j<ResourceView[]>(r)),
-  referenceSets: (includeArchived = false) =>
-    get(`/api/reference-sets${includeArchived ? "?include_archived=true" : ""}`).then((r) =>
-      j<ReferenceSetSummary[]>(r),
-    ),
+  referenceSets: (includeArchived = false, kind?: ReferenceSetKind) => {
+    const query = new URLSearchParams();
+    if (includeArchived) query.set("include_archived", "true");
+    if (kind) query.set("kind", kind);
+    const search = query.toString();
+    return get(`/api/reference-sets${search ? `?${search}` : ""}`).then((r) => j<ReferenceSetSummary[]>(r));
+  },
   referenceSet: (id: number, revision?: number) =>
     get(`/api/reference-sets/${id}${revision ? `?revision=${revision}` : ""}`).then((r) =>
       j<ReferenceSetRead>(r),
     ),
-  createReferenceSet: (name: string, definition: ReferenceSetDefinition) =>
-    postJson("/api/reference-sets", { name, definition }).then((r) => j<ReferenceSetRead>(r)),
+  createReferenceSet: (
+    name: string,
+    definition: ReferenceSetDefinition,
+    kind: ReferenceSetKind = "generic",
+  ) => postJson("/api/reference-sets", { name, kind, definition }).then((r) => j<ReferenceSetRead>(r)),
   /** Save the next revision; a stale base is an ApiError with code revision_conflict. */
   updateReferenceSet: (id: number, definition: ReferenceSetDefinition, baseRevision: number, name?: string) =>
     safeFetch(`/api/reference-sets/${id}`, {
@@ -448,6 +457,17 @@ export const api = {
     postJson(`/api/reference-sets/${id}/${archived ? "archive" : "unarchive"}`, {}).then((r) =>
       j<ReferenceSetRead>(r),
     ),
+  /** How a character's identity references agree. The first read of an image can take seconds. */
+  referenceSetIdentity: (id: number, revision?: number, signal?: AbortSignal) =>
+    safeFetch(`/api/reference-sets/${id}/identity${revision ? `?revision=${revision}` : ""}`, {
+      headers: authHeaders(),
+      signal,
+    }).then((r) => j<IdentityReport>(r)),
+  scoreReferenceSetIdentity: (id: number, assetIds: number[], revision?: number) =>
+    postJson(`/api/reference-sets/${id}/identity/score`, {
+      asset_ids: assetIds,
+      ...(revision ? { revision } : {}),
+    }).then((r) => j<IdentityScoreResult>(r)),
   canvases: (includeArchived = false) =>
     get(`/api/canvas${includeArchived ? "?include_archived=true" : ""}`).then((r) => j<CanvasSummary[]>(r)),
   canvas: (id: number, revision?: number) =>

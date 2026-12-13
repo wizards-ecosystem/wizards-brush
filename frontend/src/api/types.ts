@@ -1184,16 +1184,105 @@ export interface ReferenceRoleEntries {
   entries: ReferenceEntry[];
 }
 
+/** Fixed at creation. A profile kind (every kind but generic) takes only ProfileRole roles. */
+export type ReferenceSetKind = "generic" | "character" | "outfit" | "style" | "scene";
+export type ProfileRole = "identity" | "outfit" | "pose" | "scene" | "style";
+
+export interface ReferenceAdapterRef {
+  /** A resource id (local:sha256:..., hf:...), never a file path. */
+  resource: string;
+  family: string;
+  scale?: number;
+  trigger?: string;
+}
+
+export interface ReferenceProfile {
+  /** Sent to the image model verbatim; at most 600 characters. */
+  prompt?: string;
+  adapters?: ReferenceAdapterRef[];
+  /** Character only: the face similarity a match must reach. Absent means the general bound. */
+  identity_min?: number | null;
+  /** Outfit only: the live character set this outfit belongs to. */
+  character?: number | null;
+}
+
 export interface ReferenceSetDefinition {
   description?: string;
   notes?: string;
   roles: ReferenceRoleEntries[];
   representatives?: number[];
+  profile?: ReferenceProfile | null;
+}
+
+export type IdentityStatus = "ok" | "no_face" | "multiple_faces" | "too_small" | "unreadable";
+
+export interface IdentityEntry {
+  asset_id: number;
+  status: IdentityStatus;
+  face_count: number;
+  face_px?: number;
+  confidence?: number;
+  box?: number[];
+  error?: string;
+}
+
+export interface IdentityDistribution {
+  n: number;
+  mean?: number;
+  std?: number;
+  min?: number;
+  p5?: number;
+  p25?: number;
+  median?: number;
+  p75?: number;
+  p95?: number;
+  max?: number;
+}
+
+export interface IdentityThreshold {
+  value: number;
+  source: "profile" | "general";
+}
+
+export interface IdentityReport {
+  id: number;
+  name: string;
+  revision: number;
+  digest: string;
+  embedding_model: string;
+  threshold: IdentityThreshold;
+  entries: IdentityEntry[];
+  usable: number;
+  agreement: {
+    leave_one_out: { asset_id: number; similarity: number }[];
+    leave_one_out_distribution: IdentityDistribution;
+    pairwise_distribution: IdentityDistribution;
+    outlier_rule: string;
+  } | null;
+  outliers: number[];
+  note?: string;
+}
+
+export interface IdentityScore extends IdentityEntry {
+  similarity: number | null;
+  passes: boolean | null;
+  nearest_reference?: number;
+  nearest_similarity?: number;
+  near_copy?: boolean | null;
+}
+
+export interface IdentityScoreResult {
+  id: number;
+  revision: number;
+  threshold: IdentityThreshold;
+  usable: number;
+  scores: IdentityScore[];
 }
 
 export interface ReferenceSetSummary {
   id: number;
   name: string;
+  kind: ReferenceSetKind;
   head_revision: number;
   archived: boolean;
   description: string;
@@ -1272,6 +1361,8 @@ export interface CanvasFlatten {
 export interface ReferenceSetRead {
   id: number;
   name: string;
+  kind: ReferenceSetKind;
+  adapters?: { resource: string; status: "ok" | "missing" | "not_adapter" }[];
   revision: number;
   head_revision: number;
   digest: string;
