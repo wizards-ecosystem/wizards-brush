@@ -623,3 +623,6 @@ These are development tools, not part of the product.
   hidden, so every job runs on the stand-in. `stop <name>` stops both.
 - `scripts/mcp_cli.py` lists the tools and calls them over streamable HTTP,
   printing what a client receives and logging each call.
+
+`benchmarks/mcp/` uses all three to measure how well an agent completes
+ordinary requests through MCP.
