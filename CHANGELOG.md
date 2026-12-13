@@ -18,6 +18,17 @@ contributors know which user-facing changes need release notes.
   checks that through the app's own class resolution. huggingface_hub moves to 1.33.0, which diffusers 0.42 requires.
   The Remote GPU worker's lock moves with the app, so its build id changes and
   a new worker image is needed.
+- React Router 7.18.7 closes two high advisories (GHSA-2rq8-3rm6-2w8f,
+  GHSA-qhgm-jj2j-75wj). React Router ships in the app bundle.
+- filelock 4.5.3 closes its open advisories (low and medium), and
+  opentelemetry-api 1.46.1 closes GHSA-mf5v-w3w3-f6cg (medium). Both are in
+  the Remote GPU worker's lock, so its build id changes and a new worker image
+  is needed.
+- Development-only: cross-spawn 7.1.2 (GHSA-ghv9-86vm-4v8m, critical, and
+  GHSA-w3gc-668g-rf8f and GHSA-m6qr-m48x-3xhh, high; all Windows only) and
+  minimatch 11.0.13 (GHSA-c859-jr93-m5j4, GHSA-g3hv-75wg-m249) in the
+  frontend toolchain, with eslint 10.17.0 and typescript-eslint 8.75.0.
+  Neither ships in the app bundle.
 
 ### Added
 
@@ -99,6 +110,9 @@ contributors know which user-facing changes need release notes.
 - FastAPI 0.159.1, filelock 4.2.4, setuptools 84.2.1 (the torch override is
   smoke-tested again), zustand 5.0.16, Vite 8.3.5 and the frontend tooling
   group. The Remote GPU worker's lock follows the app's.
+- zustand 5.1.0, Vite 8.4.2, Vitest 5.1.2, jsdom 31, jest-dom 8 and the rest
+  of the frontend tooling group; upload-artifact 7.0.2, download-artifact
+  8.0.2 and CodeQL 4.39.5 in the workflows.
 - The MCP server has 16 tools instead of 53, and its `tools/list` answer is
   about a quarter of the size (11.5k characters instead of 47k). `capabilities`
   is the one discovery call, `turn` sends a session turn compiled from an intent

@@ -10,13 +10,13 @@ React 19.3.1, React DOM 19.3.1, and Scheduler 0.28.0
 Copyright (c) Meta Platforms, Inc. and affiliates.
 https://github.com/facebook/react
 
-React Router 7.18.4 and React Router DOM 7.18.4
+React Router 7.18.7 and React Router DOM 7.18.7
 Copyright (c) React Training LLC 2015-2019
 Copyright (c) Remix Software Inc. 2020-2021
 Copyright (c) Shopify Inc. 2022-2023
 https://github.com/remix-run/react-router
 
-Zustand 5.0.16
+Zustand 5.1.0
 Copyright (c) 2019 Paul Henschel
 https://github.com/pmndrs/zustand
 
@@ -25,19 +25,19 @@ Copyright (c) 2012-2014 Roman Shtylman <shtylman@gmail.com>
 Copyright (c) 2015 Douglas Christopher Wilson <doug@somethingdoug.com>
 https://github.com/jshttp/cookie
 
-set-cookie-parser 2.7.2
+set-cookie-parser 2.7.3
 Copyright (c) 2015 Nathan Friedly <nathan@nfriedly.com>
 https://github.com/nfriedly/set-cookie-parser
 
-Tailwind CSS 4.3.3 and @tailwindcss/postcss 4.3.3
+Tailwind CSS 4.3.5 and @tailwindcss/postcss 4.3.5
 Copyright (c) Tailwind Labs, Inc.
 https://github.com/tailwindlabs/tailwindcss
 
-Vite 8.3.5
+Vite 8.4.2
 Copyright (c) 2019-present, VoidZero Inc. and Vite contributors
 https://github.com/vitejs/vite
 
-Rolldown 1.2.15
+Rolldown 1.4.0
 Copyright (c) 2024-present VoidZero Inc. & Contributors
 https://github.com/rolldown/rolldown
 
