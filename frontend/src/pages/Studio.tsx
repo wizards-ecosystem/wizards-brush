@@ -6,7 +6,7 @@ import { AssetCard } from "../components/AssetCard";
 import { AssetModal } from "../components/AssetModal";
 import { DynamicControls } from "../components/DynamicControls";
 import { FinishingStepsEditor } from "../components/FinishingStepsEditor";
-import { ProgressBar } from "../components/ProgressBar";
+import { PreviewedProgressBar } from "../components/ProgressBar";
 import { AdapterStack } from "../components/studio/AdapterStack";
 import { EffectiveSetup } from "../components/studio/EffectiveSetup";
 import { InputPickers } from "../components/studio/InputPickers";
@@ -24,7 +24,9 @@ import {
 } from "../lib/studioDraft";
 import { usePreparedRun } from "../lib/usePreparedRun";
 import { useSessionResults } from "../lib/useSessionResults";
+import { useJobsById } from "../store/selectors";
 import { useStore } from "../store/useStore";
+import { paths } from "../routes/paths";
 
 /** Settings the plan owns through their own fields, not as plain controls. */
 const MANAGED = new Set([
@@ -67,8 +69,6 @@ export function Studio() {
   const toast = useStore((s) => s.toast);
   const specById = useStore((s) => s.specById);
   const presetsLibrary = useStore((s) => s.presets);
-  const jobs = useStore((s) => s.jobs);
-  const previews = useStore((s) => s.previews);
   const controlsRevision = useStore((s) => s.controlsRevision);
 
   const [initial] = useState(() => loadDraft(localStorage));
@@ -94,6 +94,7 @@ export function Studio() {
   const run = usePreparedRun(request);
   const plan = run.state.preview.plan;
   const results = useSessionResults(submitted);
+  const liveJobs = useJobsById(submitted);
 
   useEffect(() => saveDraft(localStorage, draft), [draft]);
 
@@ -231,7 +232,7 @@ export function Studio() {
         ]
       : []
   ).filter((m) => m.role === (ROLE_FOR[operation] ?? "image"));
-  const sessionJobs = submitted.map((id) => jobs[id] ?? results[id]?.job).filter(Boolean);
+  const sessionJobs = submitted.map((id, i) => liveJobs[i] ?? results[id]?.job).filter(Boolean);
   const active = sessionJobs.filter((j) => j && (j.status === "queued" || j.status === "running"));
   const outputs = submitted
     .flatMap((id) => results[id]?.assets ?? [])
@@ -269,7 +270,7 @@ export function Studio() {
                   Make {output === "image" ? "an image" : "a video"}
                 </h1>
               </div>
-              <Link to="/processes" className="text-xs text-muted underline-offset-2 hover:underline">
+              <Link to={paths.processes} className="text-xs text-muted underline-offset-2 hover:underline">
                 All processes
               </Link>
             </div>
@@ -649,7 +650,7 @@ export function Studio() {
               <div className="mb-6 grid gap-3 border-l-[3px] border-accent bg-panel px-4 py-3 xl:grid-cols-2">
                 {active.map((job) => (
                   <div key={job!.id} className="min-w-0">
-                    <ProgressBar job={job!} preview={previews[job!.id]} />
+                    <PreviewedProgressBar job={job!} />
                     <Button
                       variant="quiet"
                       size="sm"

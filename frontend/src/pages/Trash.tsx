@@ -66,7 +66,7 @@ export function Trash() {
         kicker="Recoverable storage"
         title="Trash"
         meta={`${total} items`}
-        description="Gallery deletions remain recoverable here until you explicitly purge their files."
+        description="Library deletions remain recoverable here until you explicitly purge their files."
         actions={
           total ? (
             <Button variant="danger" icon="trash" onClick={() => setConfirming("all")}>

@@ -5,12 +5,12 @@ import type { Asset, GridResult } from "../api/types";
 import { AssetModal } from "../components/AssetModal";
 import { Icon } from "../components/icons";
 import { Button, EmptyState, PageHeader, Spinner } from "../components/ui";
+import { useJob } from "../store/selectors";
 import { useStore } from "../store/useStore";
 
 /** Interactive result grid for an X/Y sweep: sticky axis labels, live cells. */
 export function GridView() {
   const { groupId } = useParams();
-  const jobs = useStore((s) => s.jobs);
   const [grid, setGrid] = useState<GridResult | null>(null);
   const [open, setOpen] = useState<Asset | null>(null);
   const [error, setError] = useState("");
@@ -37,7 +37,7 @@ export function GridView() {
 
   // Re-fetch when any of this grid's jobs completes (WS keeps `jobs` fresh);
   // fall back to a slow poll while cells are pending.
-  const cellJobStatuses = (grid?.cells || []).map((c) => jobs[c.job_id]?.status).join(",");
+  const cellJobStatuses = useStore((s) => (grid?.cells || []).map((c) => s.jobs[c.job_id]?.status).join(","));
   useEffect(() => {
     if (!grid) return;
     // Debounce: a large sweep finishing cell-by-cell would otherwise fire one
@@ -125,7 +125,6 @@ export function GridView() {
             xs={xs}
             yParam={grid.y_param}
             cellFor={cellFor}
-            jobs={jobs}
             onOpen={setOpen}
           />
         ))}
@@ -143,14 +142,12 @@ function FragmentRow({
   xs,
   yParam,
   cellFor,
-  jobs,
   onOpen,
 }: {
   y: string;
   xs: string[];
   yParam?: string;
   cellFor: (x: string, y: string) => import("../api/types").GridCell | undefined;
-  jobs: Record<number, import("../api/types").Job>;
   onOpen: (a: Asset) => void;
 }) {
   return (
@@ -161,36 +158,50 @@ function FragmentRow({
       >
         {y}
       </div>
-      {xs.map((x) => {
-        const cell = cellFor(x, y);
-        const live = cell ? jobs[cell.job_id] : undefined;
-        const status = live?.status ?? cell?.status;
-        return (
-          <div key={`c${x}|${y}`} className="media-tile relative aspect-square min-w-[140px] bg-bg">
-            {cell?.asset ? (
-              <button className="w-full h-full" onClick={() => onOpen(cell.asset!)}>
-                <img
-                  src={cell.asset.thumb_url || cell.asset.url}
-                  alt={`${x}/${y}`}
-                  className="w-full h-full object-cover"
-                  loading="lazy"
-                />
-              </button>
-            ) : (
-              <div className="technical flex h-full w-full flex-col items-center justify-center gap-2 text-[10px] text-muted">
-                {status === "error" || status === "canceled" ? (
-                  <span className="text-danger">{status}</span>
-                ) : (
-                  <>
-                    <Spinner />
-                    {live?.progress ? `${Math.round(live.progress * 100)}%` : status || "…"}
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-        );
-      })}
+      {xs.map((x) => (
+        <GridCellView key={`c${x}|${y}`} x={x} y={y} cell={cellFor(x, y)} onOpen={onOpen} />
+      ))}
     </>
+  );
+}
+
+/** One cell; subscribes to its own job so another cell's progress leaves it be. */
+function GridCellView({
+  x,
+  y,
+  cell,
+  onOpen,
+}: {
+  x: string;
+  y: string;
+  cell: import("../api/types").GridCell | undefined;
+  onOpen: (a: Asset) => void;
+}) {
+  const live = useJob(cell?.job_id);
+  const status = live?.status ?? cell?.status;
+  return (
+    <div className="media-tile relative aspect-square min-w-[140px] bg-bg">
+      {cell?.asset ? (
+        <button className="w-full h-full" onClick={() => onOpen(cell.asset!)}>
+          <img
+            src={cell.asset.thumb_url || cell.asset.url}
+            alt={`${x}/${y}`}
+            className="w-full h-full object-cover"
+            loading="lazy"
+          />
+        </button>
+      ) : (
+        <div className="technical flex h-full w-full flex-col items-center justify-center gap-2 text-[10px] text-muted">
+          {status === "error" || status === "canceled" ? (
+            <span className="text-danger">{status}</span>
+          ) : (
+            <>
+              <Spinner />
+              {live?.progress ? `${Math.round(live.progress * 100)}%` : status || "…"}
+            </>
+          )}
+        </div>
+      )}
+    </div>
   );
 }

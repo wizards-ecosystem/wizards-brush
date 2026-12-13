@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { JobWait } from "../api/types";
 import { useStore } from "../store/useStore";
@@ -14,14 +14,11 @@ const SETTLED = new Set(["done", "error", "canceled"]);
  * of a batch that failed partway.
  */
 export function useSessionResults(jobIds: number[]): Record<number, JobWait> {
-  const jobs = useStore((s) => s.jobs);
   const assetRevision = useStore((s) => s.assetRevision);
   const [results, setResults] = useState<Record<number, JobWait>>({});
-  // Refetch a job when its status changes, or when an asset event lands.
-  const signature = useMemo(
-    () => jobIds.map((id) => `${id}:${jobs[id]?.status ?? "?"}`).join(","),
-    [jobIds, jobs],
-  );
+  // Refetch a job when its status changes, or when an asset event lands. A
+  // string, so progress events (which change no status) do not re-render.
+  const signature = useStore((s) => jobIds.map((id) => `${id}:${s.jobs[id]?.status ?? "?"}`).join(","));
 
   useEffect(() => {
     let alive = true;

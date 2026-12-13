@@ -1,5 +1,7 @@
+import { memo } from "react";
 import type { Job } from "../api/types";
 import { laneOf } from "../lib/generators";
+import { useJob, usePreview } from "../store/selectors";
 import { useStore } from "../store/useStore";
 import { Icon } from "./icons";
 
@@ -78,4 +80,17 @@ export function ProgressBar({ job, preview }: { job: Job; preview?: string }) {
       </div>
     </div>
   );
+}
+
+/** A job's progress by id, subscribed to that job and its preview alone, so a
+ *  list of these re-renders only the row whose job moved. */
+export const LiveProgressBar = memo(function LiveProgressBar({ id }: { id: number }) {
+  const job = useJob(id);
+  return job ? <PreviewedProgressBar job={job} /> : null;
+});
+
+/** A job's progress with its live preview, which only this subscribes to. */
+export function PreviewedProgressBar({ job }: { job: Job }) {
+  const preview = usePreview(job.id);
+  return <ProgressBar job={job} preview={preview} />;
 }

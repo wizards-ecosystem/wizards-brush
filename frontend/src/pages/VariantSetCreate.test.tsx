@@ -124,12 +124,12 @@ function caps(cap: number): VariantCapabilities {
   };
 }
 
-function renderCreate(path = "/variants/new") {
+function renderCreate(path = "/collections/new") {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
-        <Route path="/variants/new" element={<VariantSetCreate />} />
-        <Route path="/variants/:id" element={<div>set page</div>} />
+        <Route path="/collections/new" element={<VariantSetCreate />} />
+        <Route path="/collections/:id" element={<div>set page</div>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -317,7 +317,7 @@ describe("Variant Set editor", () => {
         ],
       },
     });
-    renderCreate("/variants/new?from_set=9");
+    renderCreate("/collections/new?from_set=9");
     expect(await screen.findByDisplayValue("Finish study (again)")).toBeInTheDocument();
     expect(screen.getByLabelText("Instruction template")).toHaveValue("Make it {{finish}}");
     expect(screen.getByTestId("variant-total")).toHaveTextContent("2 variants");

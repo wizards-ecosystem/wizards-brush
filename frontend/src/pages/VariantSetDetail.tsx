@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
-import type { Asset, VariantItem, VariantSetDetail as SetDetail } from "../api/types";
+import type { Asset, Job, VariantItem, VariantSetDetail as SetDetail } from "../api/types";
 import { AssetModal } from "../components/AssetModal";
 import { Icon } from "../components/icons";
 import { SpriteExportDialog } from "../components/SpriteExportDialog";
@@ -15,7 +15,9 @@ import {
   Spinner,
 } from "../components/ui";
 import { ITEM_STATE_LABEL, liveState, settledFraction, stateTone } from "../lib/variantSets";
+import { useJobsById } from "../store/selectors";
 import { useStore } from "../store/useStore";
+import { paths } from "../routes/paths";
 
 type Filter = "all" | "succeeded" | "problems" | "active" | "blocked" | "canceled";
 
@@ -59,7 +61,6 @@ export function VariantSetDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const setId = Number(id);
-  const jobs = useStore((s) => s.jobs);
   const revision = useStore((s) => s.variantRevision);
   const toast = useStore((s) => s.toast);
   const [detail, setDetail] = useState<SetDetail | null>(null);
@@ -86,6 +87,20 @@ export function VariantSetDetail() {
       })
       .catch((e) => setError(String(e).replace(/^Error: /, "")));
   }, [setId]);
+
+  // This set's jobs only: a progress event elsewhere in the queue leaves the page alone.
+  const itemJobIds = useMemo(
+    () => (detail?.items ?? []).flatMap((item) => (item.job_id != null ? [item.job_id] : [])),
+    [detail],
+  );
+  const setJobs = useJobsById(itemJobIds);
+  const jobs = useMemo(() => {
+    const byJob: Record<number, Job> = {};
+    setJobs.forEach((job) => {
+      if (job) byJob[job.id] = job;
+    });
+    return byJob;
+  }, [setJobs]);
 
   // Refresh when the set announces a change, or when one of its jobs does —
   // debounced, because a set finishing child by child would otherwise fetch
@@ -133,7 +148,7 @@ export function VariantSetDetail() {
           title="Variant set not found"
           description={error}
           action={
-            <Link to="/variants" className="btn">
+            <Link to={paths.collections} className="btn">
               All variant sets
             </Link>
           }
@@ -180,7 +195,7 @@ export function VariantSetDetail() {
     try {
       await api.deleteVariantSet(setId);
       toast("Variant set deleted; its images stay in the gallery", "success");
-      navigate("/variants");
+      navigate(paths.collections);
     } catch (e) {
       toast(`Delete failed: ${String(e).replace(/^Error: /, "")}`, "error");
     } finally {
@@ -278,7 +293,7 @@ export function VariantSetDetail() {
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
           {detail.collection_id != null ? (
             <Link
-              to={`/gallery?collection=${detail.collection_id}`}
+              to={paths.libraryCollection(detail.collection_id)}
               className="inline-flex items-center gap-1 text-xs text-accent"
             >
               <Icon name="gallery" size={13} /> Open the results collection
@@ -292,7 +307,7 @@ export function VariantSetDetail() {
               variant="quiet"
               icon="copy"
               disabled={!detail.recipe}
-              onClick={() => navigate(`/variants/new?from_set=${setId}`)}
+              onClick={() => navigate(`${paths.newVariantSet}?from_set=${setId}`)}
               title="Open this set's recipe in the editor to run it again, changed or not"
             >
               Duplicate as new set

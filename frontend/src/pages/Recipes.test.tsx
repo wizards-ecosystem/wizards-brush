@@ -106,7 +106,7 @@ describe("Recipes page", () => {
       }),
     );
     expect(mocks.refreshJobs).toHaveBeenCalled();
-    expect(screen.getByRole("link", { name: "job #19" })).toHaveAttribute("href", "/queue");
+    expect(screen.getByRole("link", { name: "job #19" })).toHaveAttribute("href", "/system/queue");
   });
 
   it("says when the recipe is not on this machine", async () => {

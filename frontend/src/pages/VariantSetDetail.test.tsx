@@ -128,11 +128,11 @@ const recipe = {
 
 function renderDetail() {
   return render(
-    <MemoryRouter initialEntries={["/variants/9"]}>
+    <MemoryRouter initialEntries={["/collections/9"]}>
       <Routes>
-        <Route path="/variants/:id" element={<DetailPage />} />
-        <Route path="/variants/new" element={<div>editor</div>} />
-        <Route path="/variants" element={<div>all sets</div>} />
+        <Route path="/collections/:id" element={<DetailPage />} />
+        <Route path="/collections/new" element={<div>editor</div>} />
+        <Route path="/collections" element={<div>all sets</div>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -207,7 +207,7 @@ describe("Variant Set detail", () => {
     expect(screen.getByText(/alpha: an alpha channel is required/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /results collection/ })).toHaveAttribute(
       "href",
-      "/gallery?collection=4",
+      "/library?collection=4",
     );
   });
 

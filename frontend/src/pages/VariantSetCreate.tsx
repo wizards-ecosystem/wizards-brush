@@ -30,6 +30,7 @@ import {
   type SetDraft,
 } from "../lib/variantSets";
 import { useStore } from "../store/useStore";
+import { paths } from "../routes/paths";
 
 const DRAFT_KEY = "variant-set-draft-v1";
 
@@ -332,7 +333,7 @@ export function VariantSetCreate() {
       } catch {
         /* nothing to clean */
       }
-      navigate(`/variants/${made.id}`);
+      navigate(paths.variantSet(made.id));
     } catch (e) {
       toast(`Couldn't create the set: ${String(e).replace(/^Error: /, "")}`, "error");
     } finally {

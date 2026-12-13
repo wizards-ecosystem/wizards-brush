@@ -8,6 +8,7 @@ import { Icon } from "./icons";
 import { Button, ConfirmDialog, IconButton, Modal, StarRating } from "./ui";
 import { VideoPlayer } from "./VideoPlayer";
 import { ZoomableImage } from "./ZoomableImage";
+import { paths } from "../routes/paths";
 
 // Rendered on their own above, so they must not also appear in the generic
 // key/value dump below.
@@ -250,7 +251,7 @@ export function AssetModal({
   const prefill = (values: Record<string, any>, reuseNote = "") => {
     if (!specId) return;
     markUsed(asset.id);
-    navigate(`/g/${specId}`, { state: { prefillValues: values, reuseNote } });
+    navigate(paths.process(specId), { state: { prefillValues: values, reuseNote } });
   };
   // "All settings" starts from the job that made this file when it still
   // exists: its params carry the finishing request, adapters and inputs that
@@ -345,7 +346,7 @@ export function AssetModal({
         ],
       });
       onClose();
-      navigate(`/canvas/${made.id}`);
+      navigate(paths.canvasProject(made.id));
     } catch (error) {
       toast(`Could not open a canvas: ${error}`, "error");
     }
@@ -353,7 +354,7 @@ export function AssetModal({
 
   const sendTo = (target: "img2img" | "i2v" | "inpaint" | "inpaint_remote") => {
     markUsed(asset.id);
-    navigate(`/g/${target}`, {
+    navigate(paths.process(target), {
       state: {
         prefillValues: { prompt: meta.prompt || "" },
         fromAsset: { url: asset.url, filename: asset.filename },
@@ -362,7 +363,7 @@ export function AssetModal({
   };
   const extendVideo = () => {
     markUsed(asset.id);
-    navigate("/g/i2v", {
+    navigate(paths.process("i2v"), {
       state: {
         prefillValues: { prompt: meta.prompt || "" },
         fromAsset: { url: `/api/assets/${asset.id}/frame?which=last`, filename: "last-frame.png" },
@@ -519,7 +520,7 @@ export function AssetModal({
                 className="mt-1 text-accent underline underline-offset-2"
                 onClick={() => {
                   onClose();
-                  navigate(`/variants/${meta.variant.set_id}`);
+                  navigate(paths.variantSet(meta.variant.set_id));
                 }}
               >
                 Open set #{meta.variant.set_id}

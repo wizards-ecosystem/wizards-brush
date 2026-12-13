@@ -7,10 +7,10 @@ import { Icon } from "../components/icons";
 import { ProgressBar } from "../components/ProgressBar";
 import { Button, EmptyState, PageHeader } from "../components/ui";
 import { useAssetFeed, useDebounced } from "../lib/assetFeed";
+import { useJob } from "../store/selectors";
 import { useStore } from "../store/useStore";
 
 export function Tools() {
-  const jobs = useStore((s) => s.jobs);
   const toast = useStore((s) => s.toast);
   const [sel, setSel] = useState<Asset | null>(null);
   const [scale, setScale] = useState(4);
@@ -65,7 +65,7 @@ export function Tools() {
   };
 
   const isImg = sel?.kind === "image";
-  const job = lastJob != null ? jobs[lastJob] : null;
+  const job = useJob(lastJob);
 
   // When the tool job finishes, load its result for the before/after compare.
   const resultId = job?.status === "done" ? job.result?.asset_ids?.[0] : undefined;

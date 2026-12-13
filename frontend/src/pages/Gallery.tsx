@@ -211,8 +211,8 @@ export function Gallery() {
   return (
     <div className="page-shell page-pad mx-auto max-w-[1800px]">
       <PageHeader
-        kicker="Library"
-        title="Gallery"
+        kicker="Everything you have made"
+        title="Library"
         meta={`${total} items`}
         description="Search the work, build collections, and send promising material back through the workshop."
       />
@@ -220,7 +220,7 @@ export function Gallery() {
       <div className="sticky top-0 z-20 -mx-4 mt-5 border-y border-edge bg-bg/96 px-4 py-3 sm:-mx-6 sm:px-6 xl:-mx-8 xl:px-8">
         <div className="flex items-center gap-2">
           <label className="relative min-w-0 flex-1">
-            <span className="sr-only">Search gallery</span>
+            <span className="sr-only">Search library</span>
             <Icon
               name="search"
               size={17}
