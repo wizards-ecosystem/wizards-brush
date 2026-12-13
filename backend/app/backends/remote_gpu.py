@@ -18,7 +18,8 @@ from typing import Any
 
 from .. import remote_gpu_client
 from ..config import settings
-from ..modelprobe import family_of_model, short_name
+from ..engine.identify import family_key
+from ..modelprobe import short_name
 from .base import BackendKind, Health, ModelInfo, RemoteBackend
 
 
@@ -66,7 +67,7 @@ class RemoteGPUBackend(RemoteBackend):
         reported = raw.get("models")
         loaded = set(raw.get("models_loaded") or ())
         if isinstance(reported, list) and reported:
-            return [_model_info(m, loaded, family_of_model) for m in reported]
+            return [_model_info(m, loaded, family_key) for m in reported]
         configured = [
             (settings.a100_image_model, "image"),
             (settings.a100_image_model_hidream, "image"),
@@ -79,7 +80,7 @@ class RemoteGPUBackend(RemoteBackend):
         return [
             ModelInfo(id=mid, label=short_name(mid), kind=kind,
                       ready=mid in loaded, status="ready" if mid in loaded else "unknown",
-                      family=family_of_model(mid))
+                      family=family_key(mid))
             for mid, kind in configured if mid
         ]
 

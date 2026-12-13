@@ -26,6 +26,8 @@ from PIL import Image
 
 from .. import log
 from ..config import settings
+from ..engine.families import Guidance, Operation, by_class
+from ..engine.identify import family_key, for_model, refusal
 from ..errors import is_oom, raise_non_oom
 from ..model_sources import revision_for
 from ..modelprobe import short_name
@@ -155,8 +157,8 @@ def resident_model() -> str | None:
 
 
 def resolve_classes(model: str, *, local_files_only: bool = False):
-    """Return (base, img2img, inpaint) pipeline classes for the model by reading
-    its declared _class_name and substituting the task variants.
+    """Return (base, img2img, inpaint) pipeline classes for the model, from the
+    task classes its family declares. None means the family cannot do that task.
 
     Public because `quant.preflight` runs it in a subprocess: a kernel mismatch
     SIGABRTs the process, so the check happens somewhere expendable. Reaching
@@ -178,15 +180,27 @@ def resolve_classes(model: str, *, local_files_only: bool = False):
         idx = json.load(fh)
     base_name = idx.get("_class_name", "DiffusionPipeline")
     base = getattr(diffusers, base_name)
+    spec = by_class(base_name)
+    if spec is None:
+        return (base, *_derived_task_classes(diffusers, base_name))
+
+    def task(operation: Operation):
+        name = spec.class_for(operation)
+        return getattr(diffusers, name) if name else None
+
+    return base, task(Operation.IMAGE_TO_IMAGE), task(Operation.INPAINT)
+
+
+def _derived_task_classes(diffusers: Any, base_name: str) -> tuple[Any, Any]:
+    """Task classes guessed from a pipeline name the family registry does not know."""
     img2img = getattr(diffusers, base_name.replace("Pipeline", "Img2ImgPipeline"), None)
     inpaint_name = {
-        "Flux2KleinPipeline": "Flux2KleinInpaintPipeline",
         "Flux2Pipeline": "Flux2KleinInpaintPipeline",
     }.get(base_name, base_name.replace("Pipeline", "InpaintPipeline"))
     inpaint = getattr(diffusers, inpaint_name, None)
     if inpaint is None and "Klein" in base_name:
         inpaint = getattr(diffusers, "Flux2KleinInpaintPipeline", None)
-    return base, img2img, inpaint
+    return img2img, inpaint
 
 
 def _is_missing_checkpoint(e: BaseException) -> bool:
@@ -566,11 +580,8 @@ def _pipeline_policy(cls: type) -> dict[str, object]:
 
 def _quant_components(model: str) -> list[str]:
     """Architecture-specific component names understood by Diffusers."""
-    from ..modelprobe import family_of_model
-
-    if family_of_model(model) == "sdxl":
-        return ["unet", "text_encoder_2"]
-    return ["transformer", "text_encoder"]
+    spec = for_model(model).spec
+    return list(spec.quantizable) if spec else ["transformer", "text_encoder"]
 
 
 def _supported_call_kwargs(pipe: Any, values: dict[str, Any]) -> dict[str, Any]:
@@ -584,18 +595,22 @@ def _supported_call_kwargs(pipe: Any, values: dict[str, Any]) -> dict[str, Any]:
     return {name: value for name, value in values.items() if name in parameters}
 
 
-def _cfg_call_kwargs(pipe: Any, guidance: float, negative_prompt: str) -> dict[str, Any]:
-    """Wire CFG without silently discarding Flux-family negative prompts.
+def _cfg_call_kwargs(pipe: Any, guidance: float, negative_prompt: str,
+                     mode: Guidance | None = None) -> dict[str, Any]:
+    """Wire CFG as the model family takes it.
 
-    Recent Flux pipelines have two distinct controls: ``guidance_scale`` is the
+    Flux-style pipelines have two distinct controls: ``guidance_scale`` is the
     model's distilled guidance embedding, while ``true_cfg_scale`` enables the
     conditional/unconditional branch that actually encodes ``negative_prompt``.
-    Keep the former tuned value and add the latter only when the explicit
-    pipeline signature supports it. Conventional pipelines receive the one
-    guidance keyword they have always used.
+    A known family says which it is; for an unknown one the latter is added only
+    when the explicit pipeline signature supports it.
     """
     values: dict[str, Any] = {"guidance_scale": guidance}
     if not negative_prompt:
+        return values
+    if mode is not None:
+        if mode in (Guidance.EMBEDDED_WITH_TRUE_CFG, Guidance.TRUE_CFG):
+            values["true_cfg_scale"] = guidance
         return values
     try:
         parameters = inspect.signature(pipe.__call__).parameters
@@ -661,14 +676,14 @@ def _apply_loras(pipe, model: str, loras: list[dict]) -> LoraResult:
     cached per resident model; a model swap clears _STATE and takes them with it.
     """
     from .. import loras as lora_lib
-    from ..modelprobe import compatible, family_of_model
+    from ..modelprobe import compatible
     from . import loraconv, variants
 
     entry = _STATE.get(model)
     if entry is None or not _complete_entry(entry):
         raise RuntimeError("resident model state vanished before LoRAs could be applied")
     loaded: dict[str, tuple[str, int, int]] = entry.setdefault("loras", {})
-    target_family = family_of_model(model)
+    target_family = family_key(model)
 
     prepared = []
     for item in loras:
@@ -1119,11 +1134,16 @@ def effective_step_count(mode: str, steps: int, strength: float, model: str | No
     if mode == "txt2img":
         return requested
     scaled = requested * max(0.0, min(float(strength), 1.0))
-    from ..modelprobe import family_of_model
-
-    if family_of_model(model or "") == "sdxl":
+    if family_key(model or "") == "sdxl":
         return max(1, min(requested, int(scaled)))
     return max(1, min(requested, math.ceil(scaled)))
+
+
+_MODE_OPERATION = {
+    "txt2img": Operation.TEXT_TO_IMAGE,
+    "img2img": Operation.IMAGE_TO_IMAGE,
+    "inpaint": Operation.INPAINT,
+}
 
 
 # What each mode cannot run without. Stated as data so the check and the message
@@ -1198,12 +1218,16 @@ def generate(
     which is exactly why this cannot be an exception, and exactly why it must
     not be only a log line either.
     """
+    _require_inputs(mode, image, mask)
+    model = model or settings.local_image_model
+    identified = for_model(model)
+    if not identified.allows(_MODE_OPERATION[mode]):
+        raise ValueError(refusal(identified, _MODE_OPERATION[mode]))
+
     import torch
 
-    _require_inputs(mode, image, mask)
     if not width or not height:
         width, height = res_for(resolution, orientation)
-    model = model or settings.local_image_model
 
     if progress_cb:
         progress_cb(0.0, f"loading local model {model} (first run may download weights)")
@@ -1232,13 +1256,17 @@ def generate(
             "generator": gen,
             "callback_on_step_end": _callback(progress_cb, actual_steps, width, height, model),
         }
-        kwargs.update(_cfg_call_kwargs(pipe, guidance, negative_prompt))
+        guidance_mode = identified.spec.guidance if identified.spec else None
+        kwargs.update(_cfg_call_kwargs(pipe, guidance, negative_prompt, guidance_mode))
         from . import variants
 
         if ((variant := variants.by_repo(model))
                 and variant.cfg_truncation < 1.0 and guidance > 0):
             kwargs["cfg_truncation"] = variant.cfg_truncation
-        if negative_prompt:
+        if negative_prompt and guidance_mode is Guidance.CFG_EMPTY_NEGATIVE:
+            if warnings is not None:
+                warnings.append("This model takes no negative prompt; it was ignored.")
+        elif negative_prompt:
             kwargs["negative_prompt"] = negative_prompt
             if kwargs.get("true_cfg_scale", 2.0) <= 1.0 and warnings is not None:
                 warnings.append(

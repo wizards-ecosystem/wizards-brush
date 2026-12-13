@@ -126,7 +126,7 @@ def model_resource_id(repo: str) -> str:
 def register_configured_models() -> int:
     """Record every configured slot's model. No network, no hashing."""
     from ..backends.local import _cache_status
-    from ..modelprobe import family_of_model
+    from ..engine.identify import family_key
 
     by_repo: dict[str, list[Slot]] = {}
     for slot in configured_slots():
@@ -136,7 +136,7 @@ def register_configured_models() -> int:
         existing = store.get(rid)
         revision = rid.rsplit("@", 1)[1]
         store.upsert(
-            rid, kind="model", family=family_of_model(repo), provider="hf", provider_ref=repo,
+            rid, kind="model", family=family_key(repo), provider="hf", provider_ref=repo,
             revision="" if revision == "unpinned" else revision, format="diffusers",
             label=repo.rsplit("/", 1)[-1],
             access="gated" if any(s.gated for s in slots) else (
@@ -338,11 +338,11 @@ def annotate_source(rid: str, *, provider: str, provider_ref: str, revision: str
 def register_hub_model(repo: str, commit: str, files: list[dict[str, Any]], *,
                        license: dict[str, Any], access: str, verified: bool) -> Any:
     """Record a Diffusers repository downloaded at an exact commit."""
-    from ..modelprobe import family_of_model
+    from ..engine.identify import family_key
 
     rid = resource_id("hf", repo, commit)
     store.upsert(
-        rid, kind="model", family=family_of_model(repo), provider="hf", provider_ref=repo,
+        rid, kind="model", family=family_key(repo), provider="hf", provider_ref=repo,
         revision=commit, format="diffusers", label=repo.rsplit("/", 1)[-1],
         size_bytes=sum(int(f.get("size") or 0) for f in files),
         files=[{"path": f["path"], "size": int(f.get("size") or 0),

@@ -57,8 +57,18 @@
   `_common_params` all read it, so adding a model is one row rather than four edits that
   drift. A variant is offered only when its `.env` setting names a repo. **Variant names are
   persisted in job params and replayed on rerun - they are API, never rename one.**
-- `backend/app/generators/local_image.py` - model-agnostic local pipeline (resolves classes
-  from model_index.json), keyed by model id. Only ONE model is resident: `_get()` clears
+- `backend/app/engine/` - torch-free model **families** as data (`families.py` `FamilySpec`):
+  pipeline classes, the diffusers class per operation (absent = cannot; FLUX.2 klein has no
+  image-to-image but has reference editing), denoiser, text encoders, quantised components,
+  scheduler kind, guidance semantics, adapter key. `identify.for_model()` identifies a model
+  by the `_class_name` in its **cached** `model_index.json` and falls back to the repo name
+  only when none is readable, reporting which (`Evidence`); it never downloads. Ask it, not
+  the repo name, about a model: `modelprobe` matches names only for an adapter's declared
+  base-model string. Family ids are the persisted keys (`zimage`, `flux2`, `sdxl`, ...) -
+  never rename one. The registry offers a model only for operations its family has, and
+  `common_params` / `local_image.generate` refuse the rest by name
+- `backend/app/generators/local_image.py` - model-agnostic local pipeline (task classes from
+  the model's family; derived from the class name only for an unknown family), keyed by model id. Only ONE model is resident: `_get()` clears
   `_STATE` and reports a "swapping" stage before loading a different one. Quantization comes
   from `generators/quant.py`; LoRA adapters are applied per generation and **always reset
   first**, since `_pipe_for` hands out pipelines backed by shared components

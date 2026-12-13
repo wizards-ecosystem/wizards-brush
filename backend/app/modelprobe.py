@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from . import log
+from .engine.families import guess_from_name
 
 logger = log.get("modelprobe")
 
@@ -220,8 +221,7 @@ _DECLARED_KEYS = (
 def _declared_family(header: dict[str, Any]) -> str:
     """The family a file declares in its own metadata, or "" if it declares none.
 
-    Reuses `family_of_model` so a declared string is matched exactly the way a
-    repo id is — one substring table, not two that drift.
+    Matched by `engine.families.guess_from_name`, the one substring table.
     """
     meta = header.get("__metadata__") or {}
     if not isinstance(meta, dict):
@@ -229,7 +229,7 @@ def _declared_family(header: dict[str, Any]) -> str:
     for key in _DECLARED_KEYS:
         value = str(meta.get(key) or "").strip()
         if value:
-            family = family_of_model(value)
+            family = guess_from_name(value)
             if family != "unknown":
                 return family
     return ""
@@ -334,22 +334,3 @@ def compatible(adapter_family: str, model_family: str) -> bool:
     if adapter_family == "unknown" or model_family == "unknown":
         return True
     return adapter_family in _COMPATIBLE.get(model_family, frozenset({model_family}))
-
-
-def family_of_model(model_id: str) -> str:
-    """Best-effort architecture of a model repo id, from its name.
-
-    A cheap heuristic, used only to decide which LoRAs to *suggest*. Wrong
-    answers cost a warning that should not have appeared, never a failed job.
-    """
-    name = model_id.lower()
-    for needle, family in (
-        ("z-image", "zimage"), ("zimage", "zimage"),
-        ("qwen", "qwen"), ("flux.2", "flux2"), ("flux2", "flux2"),
-        ("flux", "flux"), ("chroma", "chroma"),
-        ("wan", "wan"), ("hunyuan", "hunyuan_video"), ("ltx", "ltx"),
-        ("sdxl", "sdxl"), ("stable-diffusion-xl", "sdxl"), ("sd3", "sd3"),
-    ):
-        if needle in name:
-            return family
-    return "unknown"

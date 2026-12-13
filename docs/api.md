@@ -215,6 +215,13 @@ the kinds and settings available on yours.
 | `interpolate` | local | 1 video | Multiply the frame rate (`factor`, `method`) |
 | `extend_video` | remote | 1 video | Continue a clip from its last frame |
 
+A kind offers in `model_variant` only the models whose family can run it. The
+family comes from the `_class_name` in the model's `model_index.json`, and
+from the repository name only until the model is downloaded. FLUX.2 klein has
+no image-to-image pipeline, so `img2img` does not offer it and a request that
+names it is 400. The `sampler` choices are flow-matching samplers; for an SDXL
+model the job runs the model's own scheduler.
+
 ## Queuing a job
 
 ```

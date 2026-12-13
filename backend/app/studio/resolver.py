@@ -33,6 +33,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..engine.families import Operation as FamilyOperation
+from ..engine.identify import Evidence, for_model
 from ..problems import RequestError
 from . import contracts
 
@@ -558,22 +560,32 @@ def _model_facts(model_id: str, row: Any) -> dict[str, Any]:
     repo, revision = "", ""
     if model_id.startswith("hf:"):
         repo, _, revision = model_id[3:].rpartition("@")
-    from ..modelprobe import family_of_model
-
-    if row is not None:
-        verification = row.verification
-        family = row.family or family_of_model(repo)
+    identified = for_model(repo)
+    verification = row.verification if row is not None else "unverified"
+    if identified.evidence is not Evidence.CLASS_NAME and row is not None and row.family:
+        family = row.family
     else:
-        verification = "unverified"
-        family = family_of_model(repo) if repo else "unknown"
+        family = identified.family
     if revision == "unpinned":
         verification = "legacy_unverified"
     return {"resource": model_id, "repo": repo, "revision": "" if revision == "unpinned" else revision,
             "family": family, "verification": verification, "known": row is not None}
 
 
+_FAMILY_OPERATION = {
+    "text_to_image": FamilyOperation.TEXT_TO_IMAGE,
+    "image_to_image": FamilyOperation.IMAGE_TO_IMAGE,
+    "inpaint": FamilyOperation.INPAINT,
+    "outpaint": FamilyOperation.INPAINT,
+    "control": FamilyOperation.CONTROL,
+}
+
+
 def _serves(slot: Slot, operation: str, target: str, model_id: str, ctx: Context) -> bool:
     if slot.target != target or ctx.resource_for_repo(slot.repo) != model_id:
+        return False
+    needed = _FAMILY_OPERATION.get(operation)
+    if target == "local" and needed is not None and not for_model(slot.repo).allows(needed):
         return False
     if operation == "edit" or (operation == "inpaint" and target == "remote"):
         return slot.role == "edit"

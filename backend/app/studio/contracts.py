@@ -29,7 +29,7 @@ PRESET_SCHEMA_VERSION = 2
 PLAN_SCHEMA = "wizards-brush/plan"
 PLAN_SCHEMA_VERSION = 1
 # Bumped whenever the resolver's output for an unchanged input could change.
-RESOLVER_VERSION = "1"
+RESOLVER_VERSION = "2"
 
 # Every persisted job kind. Rows on disk carry these strings forever, so the
 # set only grows; tests/test_studio_contracts.py fails if one disappears.

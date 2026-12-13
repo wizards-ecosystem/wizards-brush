@@ -1,6 +1,6 @@
 """Sampler (scheduler) selection for the local pipeline.
 
-Only samplers from the model's own family are offered. Diffusers will happily
+Only samplers of the model's own scheduler kind are offered. Diffusers will happily
 build most schedulers `from_config` and then produce noise, which is the failure
 mode this whole codebase keeps running into: something that looks like it worked.
 Z-Image is a flow-match model, so the list is flow-match only.
@@ -11,6 +11,8 @@ and the registry must stay torch-free.
 from __future__ import annotations
 
 from .. import log
+from ..engine.families import SchedulerKind
+from ..engine.identify import family_key, for_model
 
 logger = log.get("schedulers")
 
@@ -33,6 +35,21 @@ SAMPLERS: dict[str, tuple[str, str]] = {
 
 OPTIONS = list(SAMPLERS)
 
+# The model kind each explicit sampler serves; "default" suits any model.
+SAMPLER_KIND: dict[str, SchedulerKind] = {
+    "euler": SchedulerKind.FLOW,
+    "lcm": SchedulerKind.FLOW,
+    "flowmap": SchedulerKind.FLOW,
+}
+
+_KIND_WORDS = {SchedulerKind.FLOW: "flow-matching", SchedulerKind.EPSILON: "noise-prediction"}
+
+
+def usable(sampler: str, kind: SchedulerKind | None) -> bool:
+    """Whether `sampler` suits a model of scheduler `kind`; None (unknown) allows all."""
+    wanted = SAMPLER_KIND.get(sampler)
+    return wanted is None or kind is None or wanted is kind
+
 
 def apply(pipe, sampler: str, *, model: str = "") -> str:
     """Swap `pipe`'s scheduler. Returns the name actually in effect.
@@ -47,6 +64,12 @@ def apply(pipe, sampler: str, *, model: str = "") -> str:
     cls_name = SAMPLERS[name][0]
     if not cls_name:
         return _apply_model_default(pipe, model)
+    spec = for_model(model).spec if model else None
+    if spec is not None and not usable(name, spec.scheduler_kind):
+        raise ValueError(
+            f"The {name} sampler is for {_KIND_WORDS[SAMPLER_KIND[name]]} models and "
+            f"{spec.label} is not one. Use the Default sampler for this model."
+        )
 
     import diffusers
 
@@ -73,9 +96,7 @@ def _apply_model_default(pipe, model: str) -> str:
     This is intentionally SDXL-only. Flow-matching schedulers are part of how
     Z-Image/Flux-family models were trained and must remain untouched.
     """
-    from ..modelprobe import family_of_model
-
-    if family_of_model(model) != "sdxl":
+    if family_key(model) != "sdxl":
         return "default"
     try:
         from diffusers import DPMSolverMultistepScheduler

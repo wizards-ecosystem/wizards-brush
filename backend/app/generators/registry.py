@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from .. import backends
 from ..config import settings
+from ..engine.families import Operation, SchedulerKind
+from ..engine.identify import family_key, for_model, refusal
 from ..modelprobe import short_name
 from ..presets import ASPECT_OPTIONS, CAMERA_OPTIONS, QUALITY_TIERS
 from ..remote_gpu_client import remote_gpu_seen
@@ -117,6 +119,23 @@ _SEED = {"name": "seed", "label": "Seed (-1 random)", "type": "number", "default
 # Local lane only: the Remote GPU worker keeps the scheduler its model ships with.
 _SAMPLER = {"name": "sampler", "label": "Sampler", "type": "select", "default": "default",
             "options": SAMPLER_OPTIONS, "section": "Advanced", "hint_key": "sampler"}
+
+
+def _sampler() -> dict:
+    """The sampler picker, shown only for models whose scheduler kind it serves.
+
+    Every explicit sampler is flow-matching, so a noise-prediction model (SDXL)
+    keeps its own scheduler; the hidden default still ships.
+    """
+    configured = variants.available("local")
+    flow = [v.name for v in configured
+            if (spec := for_model(variants.repo_of(v)).spec) is None
+            or spec.scheduler_kind is SchedulerKind.FLOW]
+    if len(flow) == len(configured):
+        return _SAMPLER
+    return {**_SAMPLER, "show_if": {"field": "model_variant", "equals": flow}}
+
+
 _SEED_MODE = {"name": "seed_mode", "label": "Batch seed mode", "type": "select", "default": "increment",
               "options": ["increment", "fixed", "random"], "section": "Advanced", "hint_key": "seed_mode"}
 _COMBINATORIAL = {"name": "combinatorial", "label": "All {a|b|c} combos as separate jobs",
@@ -148,11 +167,31 @@ def _model_variant(lane: str = "local", configured=None) -> dict:
     names = [v.name for v in configured]
     return {"name": "model_variant", "label": "Model",
             "type": "segmented" if len(names) <= 4 else "select",
-            "default": variants.default(lane).name, "options": names,
+            "default": names[0] if names else variants.default(lane).name, "options": names,
             "option_labels": {v.name: _option_label(v) for v in configured},
             "option_hints": {v.name: v.note for v in configured},
             "hint_key": f"model_variant_{lane}" if lane != "local" else "model_variant",
             "tier": "basic"}
+
+
+def _local_variants_for(operation: Operation) -> list:
+    """Configured local variants whose model family can perform `operation`.
+
+    A family that cannot (FLUX.2 klein has no image-to-image pipeline) is not
+    offered, so neither the form nor the job API can name the combination.
+    """
+    return [v for v in variants.available("local")
+            if for_model(variants.repo_of(v)).allows(operation)]
+
+
+def _operation_unavailable(operation: Operation) -> dict:
+    """An entry's `unavailable_reason` when no configured model can do `operation`."""
+    if _local_variants_for(operation):
+        return {}
+    model = variants.repo_of(variants.default("local"))
+    return {"unavailable_reason": refusal(for_model(model), operation)}
+
+
 _SPEED = {"name": "speed_mode", "label": "⚡ Lightning (4-step)", "type": "toggle", "default": False,
           "hint_key": "speed_mode", "tier": "basic"}
 _BATCH = {"name": "batch", "label": "Batch count", "type": "slider", "default": 1,
@@ -399,7 +438,7 @@ def _img_controls(
     advanced: list[dict] = [_PROMPT_SYNTAX, steps, *([_WIDTH, _HEIGHT] if aspect else []),
                             _SEED_MODE, _COMBINATORIAL]
     if group == "local":
-        advanced.insert(0, _SAMPLER)
+        advanced.insert(0, _sampler())
     if any(c.get("name") == "speed_mode" for c in (extra or [])):
         reason = "Lightning fixes this value to its distilled 4-step recipe."
         forced: dict[str, object] = {
@@ -462,10 +501,8 @@ def _guid_remote_image() -> dict:
 
     Only this lane — the edit generator is a separate (Qwen) model with no picker.
     """
-    from ..modelprobe import family_of_model
-
     configured = _available_remote_variants()
-    families = {family_of_model(variants.repo_of(v)) for v in configured}
+    families = {family_key(variants.repo_of(v)) for v in configured}
     group, top = ("a100_sdxl", 8.0) if "sdxl" in families else ("a100", 12.0)
     control = _guidance(group, variants.default("colab").guidance, top, 0.5)
     if len(configured) > 1:
@@ -694,8 +731,11 @@ def _entries() -> list[dict]:
             "subtitle": f"{short_name(settings.local_image_model)} · transform an input image",
             "endpoint": "/api/generate/image/img2img", "output": "image",
             "group": "local", "device": "local", "needs_image": True, "needs_remote": False,
-            "controls": _img_controls("local", guidance=_GUID_LOCAL, steps=_STEPS_LOCAL,
-                                      extra=[_STRENGTH, _model_variant()], aspect=_INPUT_ASPECT),
+            "controls": _img_controls(
+                "local", guidance=_GUID_LOCAL, steps=_STEPS_LOCAL, aspect=_INPUT_ASPECT,
+                extra=[_STRENGTH, _model_variant(
+                    "local", _local_variants_for(Operation.IMAGE_TO_IMAGE))]),
+            **_operation_unavailable(Operation.IMAGE_TO_IMAGE),
         },
         {
             "id": "inpaint", "kind": "inpaint", "title": "Inpaint (Local)",
@@ -703,10 +743,12 @@ def _entries() -> list[dict]:
             "endpoint": "/api/generate/image/inpaint", "output": "image",
             "group": "local", "device": "local", "needs_image": True, "needs_mask": True,
             "needs_remote": False,
-            "controls": _img_controls("local", guidance=_GUID_LOCAL, steps=_STEPS_LOCAL,
-                                      extra=[_STRENGTH, _INPAINT_AREA, _model_variant(),
-                                             _MASK_GROW, _MASK_PADDING, _MASK_BLUR],
-                                      aspect=None),
+            "controls": _img_controls(
+                "local", guidance=_GUID_LOCAL, steps=_STEPS_LOCAL, aspect=None,
+                extra=[_STRENGTH, _INPAINT_AREA,
+                       _model_variant("local", _local_variants_for(Operation.INPAINT)),
+                       _MASK_GROW, _MASK_PADDING, _MASK_BLUR]),
+            **_operation_unavailable(Operation.INPAINT),
         },
         {
             "id": "outpaint", "kind": "outpaint", "title": "Outpaint (Local)",
@@ -720,9 +762,10 @@ def _entries() -> list[dict]:
                 _PROMPT, _NEGATIVE, _AUTO_NEG_IMAGE, _DIRECTION, _EXPAND, _quality(),
                 _GUID_LOCAL, _SEED, _BATCH,
                 *([_loras()] if _local_loras_usable() else []),
-                _model_variant(), _OUT_STRENGTH,
-                *_POST, _PROMPT_SYNTAX, _SAMPLER, _STEPS_LOCAL, _SEED_MODE,
+                _model_variant("local", _local_variants_for(Operation.INPAINT)), _OUT_STRENGTH,
+                *_POST, _PROMPT_SYNTAX, _sampler(), _STEPS_LOCAL, _SEED_MODE,
             ],
+            **_operation_unavailable(Operation.INPAINT),
         },
         {
             "id": "image_edit", "kind": "image_edit", "title": "Image Edit (A100)",

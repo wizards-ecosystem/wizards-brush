@@ -12,10 +12,11 @@ from PIL import Image
 
 from .. import finishing
 from ..config import settings
+from ..engine.families import Operation, SchedulerKind
+from ..engine.identify import family_key, for_model, refusal
+from ..generators import schedulers
 from ..generators.base import batch_for, dims_for, dims_for_ratio
-from ..generators.schedulers import OPTIONS as SAMPLER_OPTIONS
 from ..loras import sanitize as sanitize_loras
-from ..modelprobe import family_of_model
 from ..models import JobKind
 from ..outpaint import DEFAULT_PCT, DIRECTIONS, MAX_PCT, MIN_PCT, OUTPAINT_STRENGTH
 from ..presets import QUALITY_STEPS, TRANSPARENT_BG_INVARIANT, quality_steps
@@ -58,6 +59,13 @@ _PROFILE = {
     "image_colab": ("a100", "a100", 4.0, 30),
     "image_edit": ("a100", "a100", 4.0, 30),
     "inpaint_remote": ("a100", "a100", 4.0, 30),
+}
+
+# The family operation each local kind needs beyond text-to-image.
+_LOCAL_OPERATION = {
+    JobKind.img2img.value: Operation.IMAGE_TO_IMAGE,
+    JobKind.inpaint.value: Operation.INPAINT,
+    JobKind.outpaint.value: Operation.INPAINT,
 }
 
 
@@ -105,13 +113,14 @@ def common_params(p: dict, kind: str) -> dict:
     # SDXL needs different numbers from Qwen-Image on every axis: area, steps and
     # CFG. Resolved from the model's own family rather than assumed.
     family = ""
+    scheduler_kind = None
     if device == "a100":
         from ..generators import variants
 
         # image_edit has no picker — it is a separate model — so it resolves to
         # the lane default and behaves exactly as before.
         remote_variant = variants.get(p.get("model_variant"), lane="colab")
-        family = family_of_model(variants.repo_of(remote_variant))
+        family = family_key(variants.repo_of(remote_variant))
         if kind == "image_colab":
             group, def_guidance, def_steps = (remote_variant.steps_group,
                                               remote_variant.guidance,
@@ -129,7 +138,12 @@ def common_params(p: dict, kind: str) -> dict:
         # The local lane serves several architectures now, so it needs the same
         # family-aware sizing the Remote GPU lane does — an SDXL checkpoint must keep
         # its ~1.05 MP bucket rather than inherit the card's DiT-shaped budget.
-        family = family_of_model(variants.repo_of(variant))
+        identified = for_model(variants.repo_of(variant))
+        family = identified.family
+        operation = _LOCAL_OPERATION.get(kind)
+        if operation is not None and not identified.allows(operation):
+            raise HTTPException(status_code=400, detail=refusal(identified, operation))
+        scheduler_kind = identified.spec.scheduler_kind if identified.spec else None
     # Lightning speed mode (Remote GPU): distilled 4-step regime, CFG 1, no negative.
     speed = bool(p.get("speed_mode", False)) and group == "a100"
     if speed:
@@ -169,9 +183,10 @@ def common_params(p: dict, kind: str) -> dict:
         # too. sanitize() drops anything that no longer resolves.
         "loras": sanitize_loras(p.get("loras")) if device == "local" else [],
         # Unknown values are rejected in schedulers.apply(); normalise here so a
-        # stale draft cannot smuggle one through to a rerun.
-        "sampler": (str(p.get("sampler", "default")).lower()
-                    if str(p.get("sampler", "default")).lower() in SAMPLER_OPTIONS else "default"),
+        # stale draft cannot smuggle one through to a rerun, and so a sampler
+        # left selected while the hidden picker followed a model switch does not
+        # reach a model of the other scheduler kind.
+        "sampler": _sampler_for(p.get("sampler"), scheduler_kind),
         "steps": max(1, min(steps, 100)),
         "guidance": as_float(p.get("guidance"), def_guidance, 0.0, 30.0),
         "seed": resolve_seed(p.get("seed")),
@@ -280,6 +295,13 @@ def control_extras(params: dict, raw: dict) -> dict:
     return params
 
 
+def _sampler_for(raw: object, scheduler_kind: SchedulerKind | None) -> str:
+    name = str(raw or "default").lower()
+    if name not in schedulers.OPTIONS or not schedulers.usable(name, scheduler_kind):
+        return "default"
+    return name
+
+
 def outpaint_extras(params: dict, raw: dict) -> dict:
     """Outpaint's direction and growth, read from the raw payload."""
     params["direction"] = (raw.get("direction") if raw.get("direction") in DIRECTIONS else "all")
@@ -313,7 +335,7 @@ def _match_input_dimensions(params: dict, image: Image.Image, model: str) -> tup
     quality = str(params.get("quality", "Standard"))
     tier = quality if quality in {"Draft", "Standard", "High", "Ultra"} else "Standard"
     width, height = dims_for_ratio(
-        image.width, image.height, tier=tier, device="local", family=family_of_model(model),
+        image.width, image.height, tier=tier, device="local", family=family_key(model),
     )
     params["width"], params["height"] = width, height
     return width, height
@@ -500,11 +522,10 @@ def _outpaint_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
     # canvas and scale only the invented surroundings back; composite() restores
     # the original source pixels at their native resolution afterwards.
     from ..generators.base import dims_for
-    from ..modelprobe import family_of_model
 
     work_w, work_h = dims_for(
         device="local", tier=str(params.get("quality") or "Standard"),
-        width=p.canvas_w, height=p.canvas_h, family=family_of_model(model),
+        width=p.canvas_w, height=p.canvas_h, family=family_key(model),
     )
     asset_ids = []
     batch = max(1, int(params.get("batch", 1)))
@@ -750,7 +771,6 @@ def _remote_inpaint_handler(job_id: int, params: dict, cb: ProgressCb,
                             *, from_edit: bool = False) -> dict:
     from ..generators.base import dims_for_ratio
     from ..inpaint import plan_inpaint
-    from ..modelprobe import family_of_model
     from ..remote_gpu_client import decode_remote_image, run_remote
 
     source_path = params.get("image_path") or (params.get("image_paths") or [None])[0]
@@ -774,7 +794,7 @@ def _remote_inpaint_handler(job_id: int, params: dict, cb: ProgressCb,
     )
     quality = str(params.get("quality") or "Standard")
     tier = quality if quality in {"Draft", "Standard", "High", "Ultra"} else "Standard"
-    family = family_of_model(settings.qwen_edit_model)
+    family = family_key(settings.qwen_edit_model)
     work_w, work_h = dims_for_ratio(
         plan.input_image.width, plan.input_image.height, tier=tier, device="a100",
         family=family,

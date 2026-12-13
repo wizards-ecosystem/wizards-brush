@@ -44,9 +44,10 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from backend.app.engine.identify import family_key
 from backend.app.generators import variants
 from backend.app.loras import list_loras
-from backend.app.modelprobe import compatible, family_of_model
+from backend.app.modelprobe import compatible
 from scripts.benchmark_prompts import load_single, load_suite
 
 ENDPOINT = "/api/generate/image/local"
@@ -100,7 +101,7 @@ def combinations() -> list[tuple[str, dict | None]]:
     adapters = list_loras()
     out: list[tuple[str, dict | None]] = []
     for variant in variants.available("local"):
-        family = family_of_model(variants.repo_of(variant))
+        family = family_key(variants.repo_of(variant))
         out.append((variant.name, None))
         for adapter in adapters:
             if not compatible(adapter.get("family", ""), family):

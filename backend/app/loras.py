@@ -156,12 +156,13 @@ def list_loras(model: str | None = None) -> list[dict]:
     uses this to group rather than to hide: a file the user put there is always
     listed, even when we think it will not work.
     """
-    from .modelprobe import compatible, family_of_model
+    from .engine.identify import family_key
+    from .modelprobe import compatible
 
     d = settings.loras_dir
     if not d.exists():
         return []
-    target = family_of_model(model) if model else "unknown"
+    target = family_key(model) if model else "unknown"
     out = []
     for p in sorted(d.rglob("*"), key=lambda f: f.name.lower()):
         if not p.is_file() or p.suffix.lower() not in SUFFIXES:
