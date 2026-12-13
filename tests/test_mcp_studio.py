@@ -183,6 +183,11 @@ def test_import_then_annotate_and_trash(client):
     keepers = next(c for c, _n in db.list_collections() if c.name == "Keepers")
     found = _ok("search_assets", {"collection": keepers.id})["items"]
     assert [a["id"] for a in found] == [asset_id]
+    assert _ok("search_assets", {"collection": "Keepers"})["items"] == found
+    listed = _ok("capabilities", {})["collections"]
+    assert {"id": keepers.id, "name": "Keepers", "assets": 1} in listed
+    unknown = _problem(_call("search_assets", {"collection": "Nope"}))
+    assert unknown["code"] == "not_found" and "Keepers" in unknown["valid_options"]
     trashed = _ok("annotate_assets", {"asset_ids": [asset_id], "trash": True})
     assert trashed["assets"][0]["trashed"] is True
     edit = _problem(_call("annotate_assets", {"asset_ids": [asset_id], "rating": 1}))

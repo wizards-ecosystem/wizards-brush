@@ -365,8 +365,8 @@ async def capabilities(
     intent_schema: bool = False,
 ) -> CallToolResult:
     """Call first. What can run where (operation x backend x model, and why not when
-    unavailable), the turn intent vocabulary, saved characters, outfits, styles, scenes,
-    presets and recipes by id, and limits."""
+    unavailable), the turn intent vocabulary, saved references, presets, recipes and
+    collections by id, and limits."""
     return _result(await core.capabilities(kind, intent_schema=intent_schema))
 
 
@@ -509,7 +509,7 @@ async def search_assets(
     kind: Literal["image", "video"] | None = None,
     favorite: bool | None = None,
     min_rating: int = 0,
-    collection: int | None = None,
+    collection: int | str | None = None,
     semantic: bool = False,
     has_findings: bool = False,
     limit: int = 20,
@@ -735,8 +735,8 @@ async def export(
         "max_width, max_height, allow_multiple_pages}"))] = None,
     artifact: int | None = None,
 ) -> CallToolResult:
-    """files: save assets into a folder where you work (atomic; never replaces a file unless
-    overwrite); answers with paths, bytes and sizes. sprites: sheets from a variant set as
+    """files: write assets into a folder (atomic; overwrite replaces files) and
+    answer paths, bytes and sizes. sprites: sheets from a variant set as
     artifacts; artifact and fetch read one."""
     if action == "files":
         ids = core.need(asset_ids, "asset_ids", action)

@@ -189,7 +189,7 @@ async def capabilities(kind: str | None = None, *, intent_schema: bool = False) 
     """What runs where, the intent vocabulary, saved references by name, limits."""
     if kind is not None:
         return await describe(kind)
-    from .. import finishing, intents, profiles, reference_summaries, references, sessions
+    from .. import db, finishing, intents, profiles, reference_summaries, references, sessions
     from ..backends import local as local_backend
     from ..studio import catalogue as presets
     from ..studio import targets
@@ -248,6 +248,8 @@ async def capabilities(kind: str | None = None, *, intent_schema: bool = False) 
         "presets": [{"id": p["id"], "name": p["name"], "operation": p["operation"]}
                     for p in presets.listing()],
         "recipes": [{"slug": r.slug, "name": r.name, "kind": r.kind} for r in _recipes()],
+        "collections": [{"id": c.id, "name": c.name, "assets": n}
+                        for c, n in await asyncio.to_thread(db.list_collections)],
         "finishing": [p["name"] for p in finishing.describe() if p["available"]],
         "limits": {"count": 8, "turn_jobs": sessions.MAX_JOBS,
                    "references_per_role": sessions.MAX_REFERENCE_IDS,
@@ -604,8 +606,14 @@ async def import_asset(data_url: str, *, role: Literal["source", "mask"],
 
 
 # ---- the gallery ---------------------------------------------------------------------------
+def _collection_id(value: int | str | None) -> int | None:
+    if value is None or isinstance(value, int):
+        return value
+    return int(_collection(value, "collection", create=False))
+
+
 async def search(*, q: str | None, kind: str | None, favorite: bool | None, min_rating: int,
-                 collection: int | None, semantic: bool, limit: int, cursor: str | None,
+                 collection: int | str | None, semantic: bool, limit: int, cursor: str | None,
                  trashed: bool, full: bool, has_findings: bool = False) -> dict[str, Any]:
     from .. import db, gallery
     from ..asset_paging import InvalidCursor
@@ -622,7 +630,7 @@ async def search(*, q: str | None, kind: str | None, favorite: bool | None, min_
     else:
         result = await asyncio.to_thread(
             gallery.search, limit=limit, kind=kind, favorite=favorite, min_rating=min_rating,
-            q=q, collection_id=collection, semantic=semantic, cursor=cursor,
+            q=q, collection_id=_collection_id(collection), semantic=semantic, cursor=cursor,
             has_findings=has_findings)
         items = result["items"]
         page = {k: result.get(k) for k in ("total", "next_cursor", "ranked_by") if k in result}

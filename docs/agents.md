@@ -314,7 +314,9 @@ settles, `settled` is false. `timeout` waits for that. Saved outputs are kept.
 ```
 
 `semantic: true` ranks by meaning. At most 50 a page; pass `next_cursor` as
-`cursor`. `trashed: true` lists the trash. `has_findings: true` keeps assets
+`cursor`. `trashed: true` lists the trash. `collection` takes an id or a
+name; `capabilities` lists every collection with its id and asset count.
+`has_findings: true` keeps assets
 whose latest result of some check is a warning or a failure. In each
 `evaluation`, `worst` counts only checks that ran: one that could not run is
 in `counts` as `unavailable`, never the worst result.
