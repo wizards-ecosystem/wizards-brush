@@ -221,7 +221,7 @@ the kinds and settings available on yours.
 | `region_mask` | local | 1 image | SCHP / BiSeNet mask for hair, face, clothes, mouth or eyes (`region`, or `click_x` / `click_y`) |
 | `interpolate` | local | 1 video | Multiply the frame rate (`factor`, `method`) |
 | `extend_video` | remote | 1 video | Continue a clip from its last frame |
-| `adapter_train` | local | a character reference set | Train a character adapter. Not taken by `POST /api/jobs` and not listed by `/api/jobs/kinds`: [training routes](#training-a-character-adapter) create it |
+| `adapter_train` | local | a character reference set | Train a character adapter, here or on the session host. Not taken by `POST /api/jobs` and not listed by `/api/jobs/kinds`: [training routes](#training-a-character-adapter) create it |
 
 A kind offers in `model_variant` only the models whose family can run it. The
 family comes from the `_class_name` in the model's `model_index.json`, and
@@ -1041,7 +1041,7 @@ themselves are never returned by any route, exported or written into images.
 ### Training a character adapter
 
 A character set can train a LoRA adapter for FLUX.2 klein 4B on this
-machine's GPU. The adapter is trained on the undistilled
+machine's GPU or on the connected session host. The adapter is trained on the undistilled
 `FLUX.2-klein-base-4B` (fetched once, about 7.8 GB) and applied to the
 distilled klein model the app generates with. See [training](training.md) for
 what a run does and what it costs.
@@ -1062,6 +1062,7 @@ POST /api/reference-sets/7/training
 
 GET /api/training-runs/3
 POST /api/training-runs/3/resume
+{"device": "remote"}
 DELETE /api/training-runs/3?detach=false
 ```
 
@@ -1093,6 +1094,20 @@ Progress, the probe previews and cancel are that job's: `POST
 checkpoint. `POST /api/training-runs/{id}/resume` (or a rerun of the job)
 continues from what the run saved; a run whose references changed since it
 was planned fails and must be planned again.
+
+`device` on `plan`, create and resume is `local` (default) or `remote`. A
+remote run trains on the connected session host: `plan` judges that host's
+card and does not need the klein model downloaded here, create and resume are
+`503 remote_offline` (field `device`) while no host can take it, and resume
+without a body continues on the device of the run's last job. The host gets
+the train and held-out images (uploaded by content), the plan's decisions
+about them and the settings, never a face embedding; the run row here mirrors
+its phase, checkpoints, captions and evaluation while the job's progress is
+the host's, and the chosen adapter is downloaded and attached here as a local
+run's is. The run view's `device` says where its last job ran, and
+`metrics.restarts` lists every time training started again from step 0
+because its state was on another device or the host no longer had it. See
+[training](training.md#on-a-session-host).
 
 A run's `status` is its phase (`queued`, `preparing`, `caching`, `training`,
 `evaluating`, `attaching`, `done`), `failed`, `canceled`, or `interrupted`

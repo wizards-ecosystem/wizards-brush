@@ -144,7 +144,7 @@ then any Host that presents the token is accepted. See
 | `annotate_assets` | Rate, favourite, tag, file into collections, trash or restore. |
 | `evaluate` | What the checks found on an image; run them again; list and run proposed fixes. |
 | `references` | Saved characters, outfits, styles and scenes: list, get, save, archive, identity summary, score. |
-| `training` | Train a character's LoRA adapter here: plan, start, list, get, cancel, resume, delete. |
+| `training` | Train a character's LoRA adapter here or on the session host: plan, start, list, get, cancel, resume, delete. |
 | `presets` | Versioned studio presets: list, get, revisions, save, update, clone, archive. |
 | `recipes` | Saved recipes: list, get, save. Run one with `run`. |
 | `variant_set` | Batches over named axes: preview, create, status, cancel, retry, rerun one item. |
@@ -453,19 +453,25 @@ and why, the settings, `estimate_minutes`, `peak_vram_gb`, whether it
 `fits` this card (with `would_fit` settings when not) and `problems`, every
 reason it cannot run. `start` takes the same body plus `captions` and
 answers at once with the run id and its job; a run takes tens of minutes and
-holds the local GPU until it finishes or is canceled, so other local jobs
-wait. A repeated `request_id` returns the same run (`duplicate: true`).
-`list` (optionally for one `character`) and `get` give the phase, progress,
+holds its device's GPU until it finishes or is canceled, so other jobs on that
+device wait. `device` in the body of `plan`, `start` and `resume` is `local`
+(the default) or `remote`: the connected session host trains, judged by its
+card, while the run here mirrors its phase, checkpoints and estimates, and the
+adapter is attached here. `remote` with no host is `remote_offline`; `resume`
+without `device` continues where the last job ran. A repeated `request_id`
+returns the same run (`duplicate: true`).
+`list` (optionally for one `character`) and `get` give the phase, `device`, progress,
 the chosen checkpoint and scale and whether the adapter was `attached`;
 `get` adds the likeness numbers under `estimates`, which are automated
-estimates from the app's face model, never a judgement of the adapter.
+estimates from the app's face model, never a judgement of the adapter, and
+`restarts` when training started again on another device.
 `cancel` cancels the run's job as `job` `cancel` does, and `resume` queues
 an unfinished run again from its last saved checkpoint. `delete {detach}`
 removes the run, its files and its adapter; an attached adapter is refused
 (`attached`, naming the character) unless `detach: true`. Results hold ids,
 counts and scores, never a path, a face vector or an image. Nothing is
 downloaded but the base model from the configured model source, and no
-hardware is rented. `capabilities` lists a character's attached adapters
+hardware is rented: a remote run uses a host that is already connected. `capabilities` lists a character's attached adapters
 under its `characters` entry, with the model `variants` that apply each one.
 A `turn` whose identity is that character applies the adapter when the job's
 model is one of them (see the `character_adapters` setting under `turn`).

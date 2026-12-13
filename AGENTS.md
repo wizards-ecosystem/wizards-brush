@@ -61,7 +61,9 @@
   Torch-free. `tests/test_operations.py` holds every surface to it. **Where a job runs is
   `operations.device(kind, params)`**: `params.device` (`local` | `remote`) for any
   kind, else the row's backend, so a job stored without it replays as before.
-  `device: "remote"` runs on the session host (`host_refusal` excludes `adapter_train`);
+  `device: "remote"` runs on the session host (a row's `host_refusal` would exclude it;
+  none does now); a row's `host_handler` replaces the generic `remote.client.run` for a
+  kind whose work is not image or video outputs (`adapter_train`);
   `job_api.with_device` stores it only when it differs from the row's backend
 - `backend/app/queue.py` - two lanes, chosen by the job's device (`lane_of(job)`), not its kind: `local` (DB-priority-ordered, serialized) and `remote` (Remote GPU, network-bound; a local kind sent to a session host runs here through `remote.client.run` instead of its handler); `GPU_LOCK` in `generators/base.py` serializes ALL local GPU ops; cooperative cancel + skip via sets checked in `progress_cb`; `progress_cb(frac, msg, preview=...)` takes raw JPEG **bytes** and fans them out as a binary WebSocket frame only (never the DB, never base64 - see `app/wsframe.py`, which must stay in step with `frontend/src/lib/wsframe.ts`)
 - `backend/app/generators/registry.py` - **single source of truth for UI controls**; the frontend renders `GET /api/models` dynamically - never hardcode generator controls in React. New generator = registry entry + `JobKind` + an executor row in `operations.py` naming its module-level handler (that's what makes rerun and restart work) + route. Another backend for an existing operation is the same list with the same `operation`; `studio/contracts.Operation` grows only for a new operation. Controls carry `tier`: `"basic"` ones make up the **Simple form** (the default), everything else appears only under "Full controls". Hiding a control never changes the request - its default still ships - so every non-basic control must have a sane `default`, and a test asserts every generator's Simple form at least has a prompt
@@ -211,9 +213,21 @@
   not a gallery asset, and a frame never shifts index when an earlier one is missing
 - `backend/app/training/` + `routers/training.py` - character adapter (LoRA) training
   (table `trainingrun`, migration `0026_training_runs`; guide `docs/training.md`). One
-  `adapter_train` job per run on the local lane, under `GPU_LOCK` after `free_all`. The
-  run row is the state: every phase skips what its row and files say is done, so a
-  rerun of the job resumes (optimizer + step in `state.pt`) and never starts over.
+  `adapter_train` job per run, under `GPU_LOCK` after `free_all` on the device that
+  trains. The run row is the state: every phase skips what its row and files say is
+  done, so a rerun of the job resumes (optimizer + step in `state.pt`) and never starts
+  over. `job.execute` is the phases, with where images and face embeddings come from
+  passed in. **`device: "remote"`** (`training/remote.py` here, `training/hosted.py` on
+  the host): the run row here stays the run; the host keeps its own run row keyed by
+  this run's token (`runs.HOSTED_PREFIX`, never listed), runs `execute` on uploaded
+  images with embeddings it makes itself (no vector ever travels; the tests walk every
+  payload), and its state is mirrored into the row here on every poll through
+  `remote.client.Exchange`. The chosen checkpoint is downloaded, the host run
+  released (files, uploads and the plan in its job params deleted; 6 h TTL otherwise),
+  and attaching happens here. State never moves between devices: `metrics.state_on`
+  names the holder and `job.move_state` clears and records a restart when it changes
+  or the host lost it. A new host job for a run takes over one still live
+  (`host.live_for`), so a dropped connection loses nothing within the lease.
   `families.py` is the data row per trainable family (base repo pinned by revision, the
   variant the adapter is applied to, measured memory/pace) plus a conditioning module
   (`flux2.py`); trained on `FLUX.2-klein-base-4B`, applied to the distilled klein.

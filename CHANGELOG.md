@@ -25,6 +25,13 @@ chosen per job.
   A model that is not cached is sized from the Hub before anything downloads,
   and refused in one line when the Hub cannot be reached.
 - A remote job shows its model's load stages.
+- Character adapter training runs on a connected session host too
+  (`device: "remote"` on the training routes and the MCP `training` tool).
+  The run here mirrors the host's phase, checkpoints and evaluation, the
+  chosen adapter is downloaded and attached here, and the host deletes the
+  run's images and files once this install has the adapter, after 6 hours
+  otherwise. No face embedding is sent; the host makes its own from the
+  images.
 
 ### Changed
 
