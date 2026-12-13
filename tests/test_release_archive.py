@@ -10,7 +10,14 @@ from pathlib import Path
 import pytest
 
 from backend.app.config import Settings
-from scripts.build_release import REQUIRED_BUNDLE_FILES, smoke_environment, verify_archive
+from backend.app.version import BUILD_FILES
+from scripts.build_release import (
+    REQUIRED_BUNDLE_FILES,
+    ROOT,
+    _manifest_entries,
+    smoke_environment,
+    verify_archive,
+)
 
 
 def _archive(tmp_path: Path, files: dict[str, bytes]) -> Path:
@@ -71,3 +78,9 @@ def test_the_bundle_smoke_run_keeps_every_storage_setting_inside_the_bundle(tmp_
         monkeypatch.setenv(name, "/somewhere/else")
     env = smoke_environment(tmp_path, "1.2.3")
     assert {name for name in storage if not Path(env[name]).is_relative_to(tmp_path)} == set()
+
+
+@pytest.mark.skipif(not (ROOT / ".git").exists(), reason="the file list is read against git")
+def test_the_bundle_file_list_names_tracked_files_and_fingerprints_itself():
+    shipped = {path.relative_to(ROOT).as_posix() for path in _manifest_entries()}
+    assert {name for name in BUILD_FILES if name not in shipped} == set()

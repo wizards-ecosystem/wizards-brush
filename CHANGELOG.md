@@ -81,6 +81,9 @@ chosen per job.
 - A submit to the session host is retried with the same request id, LoRA
   files are placed atomically, and a host cancels a client's jobs once the
   client stops polling them.
+- The Linux bundle carries the files its build id is hashed from (the image's
+  requirement scripts and Dockerfile), so an install from the bundle names the
+  published session host image and can tell when a host runs another build.
 
 ### Fixed
 
