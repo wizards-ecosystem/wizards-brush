@@ -110,7 +110,7 @@ def test_a_character_and_outfit_then_six_more_in_two_calls(client, no_queue):
     assert outfit["id"] in [o["id"] for o in found["outfits"]]
 
     prompt = "A woman reading in a sunlit cafe, film photograph"
-    first = _ok("turn", {"wait": False, "body": {"text": prompt, "intent": {
+    first = _ok("turn", {"wait": False, "full": True, "body": {"text": prompt, "intent": {
         "operation": "generate", "references": {
             "identity": {"reference_set": character["id"]},
             "outfit": {"reference_set": outfit["id"]}}}}})
@@ -123,7 +123,8 @@ def test_a_character_and_outfit_then_six_more_in_two_calls(client, no_queue):
     assert session["title"] == prompt and session["client"] == "mcp"
 
     photo = _image((5, 5, 5), job_id=first["jobs"][0]["id"])
-    second = _ok("turn", {"session_id": first["session_id"], "wait": False, "body": {
+    second = _ok("turn", {"session_id": first["session_id"], "wait": False, "full": True,
+                          "body": {
         "parent_id": first["id"], "text": "Six more, same character and outfit",
         "intent": {"operation": "variations", "target": photo, "count": 6,
                    "keep": ["identity", "outfit"]}}})
@@ -135,7 +136,8 @@ def test_a_character_and_outfit_then_six_more_in_two_calls(client, no_queue):
     assert stored.params["batch"] == 6 and stored.client == "mcp"
     read = _ok("session", {"action": "read_turn", "session_id": first["session_id"],
                            "turn_id": second["id"]})
-    assert read["compiled"] == second["compiled"]
+    assert read["compiled"] == {k: v for k, v in second["compiled"].items() if k != "jobs"}
+    assert read["jobs"][0]["id"] == six["id"]
     implied = _ok("turn", {"wait": False, "body": {"parent_id": first["id"], "text": "x",
                                                    "intent": {"operation": "generate"}}})
     assert implied["session_id"] == first["session_id"]
@@ -244,9 +246,11 @@ def test_fetch_asset_returns_full_resolution_bytes_within_a_cap(client, monkeypa
         assert opened.size == (40, 30)
     assert result.structured_content["bytes"] == len(data)
     assert result.structured_content["asset"]["mime_type"] == "image/png"
+    assert "evaluation" not in result.structured_content["asset"]
+    assert json.loads(result.content[0].text) == result.structured_content
     monkeypatch.setattr(core, "FETCH_MAX_BYTES", 8)
     capped = _problem(_call("fetch_asset", {"asset_id": source}))
-    assert capped["code"] == "too_large" and "/api/assets/" in capped["suggestions"][0]
+    assert capped["code"] == "too_large" and "export" in capped["suggestions"][0]
 
 
 # ---- evaluations ---------------------------------------------------------------------------

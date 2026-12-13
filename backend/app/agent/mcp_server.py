@@ -566,10 +566,11 @@ async def fetch_asset(asset_id: int) -> CallToolResult:
     files."""
     data, mime, view = await asyncio.to_thread(core.asset_bytes, asset_id)
     fmt = mime.split("/", 1)[1] if "/" in mime else "png"
+    answer = {"asset": view, "bytes": len(data)}
     return CallToolResult(
-        content=[TextContent(type="text", text=json.dumps(view)),
+        content=[TextContent(type="text", text=json.dumps(answer)),
                  Image(data=data, format=fmt).to_image_content()],
-        structured_content={"asset": view, "bytes": len(data)},
+        structured_content=answer,
     )
 
 

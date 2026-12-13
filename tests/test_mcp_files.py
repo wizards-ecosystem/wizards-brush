@@ -392,6 +392,26 @@ def test_a_turn_finds_its_session_from_its_parent(client, no_queue, local_ready)
     assert (missing["code"], missing["field"]) == ("not_found", "parent_id")
 
 
+def test_a_compact_turn_says_a_shared_warning_once_and_full_keeps_everything(client):
+    from backend.app.agent import core
+    from backend.app.models import AssetRead, JobRead
+
+    same = "the model ignored the negative prompt"
+    ids = [_image(meta={"warnings": [same]}), _image(meta={"warnings": [same, "soft focus"]})]
+    job = JobRead.of(db.create_job("image_local", {"prompt": "x"})).model_dump()
+    view = {"id": 1, "status": "succeeded", "compiled": {"jobs": [{"kind": "x"}],
+                                                         "backend": "local"},
+            "jobs": [job],
+            "outputs": [AssetRead.of(db.get_asset(i)).model_dump() for i in ids]}
+    compact = core.turn_view(view)
+    assert compact["warnings"] == [same] and "jobs" not in compact["compiled"]
+    assert "warnings" not in compact["outputs"][0]
+    assert compact["outputs"][1]["warnings"] == ["soft focus"]
+    full = core.turn_view(view, full=True)
+    assert "warnings" not in full and full["compiled"]["jobs"] == [{"kind": "x"}]
+    assert full["outputs"][0]["warnings"] == [same]
+
+
 def test_a_missing_mask_points_at_mcp_calls_not_routes(client, no_queue, local_ready):
     target = _image(size=(32, 32))
     turn = _problem(_call("turn", {"body": {"text": "x", "intent": {

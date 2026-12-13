@@ -177,7 +177,9 @@ answer `next_offset`, which is null on the last page. `search_assets` pages
 with `cursor` and `next_cursor` instead, at most 50 a page.
 
 Results are compact: ids, status, sizes, `file_url` and evaluation summaries.
-`full: true` returns whole records (params, metadata, plans). Pictures come
+`full: true` returns whole records (params, metadata, plans). A compact turn
+leaves out `compiled.jobs` once its jobs exist and says a warning every output
+carries once, as `warnings`; `full: true` keeps both as they were. Pictures come
 from `view_assets`, or from `inline_images: true` on `turn`, `run`, `job` and
 `session`, which attaches the same view of the outputs. Files go to disk with
 `export` `files`; `fetch_asset` is the full-resolution fallback.

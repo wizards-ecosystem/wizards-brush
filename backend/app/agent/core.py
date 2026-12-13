@@ -703,12 +703,12 @@ def asset_bytes(asset_id: int) -> tuple[bytes, str, dict[str, Any]]:
     row = db.get_asset(asset_id)
     if row is None:
         raise RequestError(404, "asset not found", code="not_found", field="asset_id")
-    view = public_asset(AssetRead.of(row))
+    view = {k: v for k, v in public_asset(AssetRead.of(row)).items() if v is not None}
     path = Path(row.path)
+    elsewhere = "export action files writes it to a folder; view_assets shows it smaller."
     if row.kind != "image":
-        raise RequestError(400, "only images are returned inline; fetch a video from file_url",
-                           code="invalid_request", field="asset_id",
-                           suggestions=[f"GET {view['file_url']} with the API token header."])
+        raise RequestError(400, "only images are returned inline", code="invalid_request",
+                           field="asset_id", suggestions=[elsewhere])
     if not path.is_file():
         raise RequestError(409, "the asset's file is missing", code="conflict", field="asset_id")
     size = path.stat().st_size
@@ -716,7 +716,7 @@ def asset_bytes(asset_id: int) -> tuple[bytes, str, dict[str, Any]]:
         raise RequestError(
             413, f"the file is {size >> 20} MB; inline fetch is capped at "
                  f"{FETCH_MAX_BYTES >> 20} MB", code="too_large", field="asset_id",
-            suggestions=[f"GET {view['file_url']} with the API token header."])
+            suggestions=[elsewhere])
     return path.read_bytes(), str(view.get("mime_type") or "image/png"), view
 
 
@@ -830,16 +830,40 @@ def turn_view(view: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
     keys: tuple[str, ...] = ("id", "session_id", "parent_id", "status", "text", "intent",
                              "state", "selected", "missing", "children")
     out: dict[str, Any] = {k: view[k] for k in keys if k in view}
+    jobs = view.get("jobs") or []
     if "compiled" in view:
-        out["compiled"] = view["compiled"]
+        compiled = view["compiled"]
+        if not full and jobs and isinstance(compiled, dict):
+            compiled = {k: v for k, v in compiled.items() if k != "jobs"}
+        out["compiled"] = compiled
     if "duplicate" in view:
         out["duplicate"] = view["duplicate"]
-    out["jobs"] = [job_view(JobRead.model_validate(j), full=full) for j in view.get("jobs") or []]
+    out["jobs"] = [job_view(JobRead.model_validate(j), full=full) for j in jobs]
     out["outputs"] = [asset_view(a.model_copy(update={"evaluation": summaries.get(int(a.id))}),
                                  full=full) for a in outputs]
+    if not full:
+        _lift_shared_warnings(out)
     if full:
         out.update({k: view[k] for k in ("group_id", "client", "created_at") if k in view})
     return _json(out)
+
+
+def _lift_shared_warnings(out: dict[str, Any]) -> None:
+    """A warning every output carries is said once, at the top."""
+    outputs = out["outputs"]
+    if len(outputs) < 2:
+        return
+    shared = [w for w in outputs[0].get("warnings", [])
+              if all(w in o.get("warnings", []) for o in outputs[1:])]
+    if not shared:
+        return
+    out["warnings"] = shared
+    for item in outputs:
+        rest = [w for w in item.get("warnings", []) if w not in shared]
+        if rest:
+            item["warnings"] = rest
+        else:
+            item.pop("warnings", None)
 
 
 async def send_turn(session_id: int | None, body: dict[str, Any]) -> dict[str, Any]:
