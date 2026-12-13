@@ -119,12 +119,20 @@ def _samples(token: str, manifest: dict[str, Any],
     return samples
 
 
-def _ensure_base(family: TrainFamily, progress: Progress) -> None:
+def _ensure_weights(family: TrainFamily, target: str, target_revision: str | None,
+                    progress: Progress) -> None:
+    """Fetch what the run loads with `local_files_only`: the base transformer,
+    and the VAE and text encoder the cache phase reads from the target model.
+    The target's files are already here on the install that planned the run; a
+    session host that never rendered with the model has none of them (a real
+    remote run failed in the cache phase on exactly that, 2026-12-13)."""
     from huggingface_hub import hf_hub_download
 
-    for number, name in enumerate(family.base_files, start=1):
-        progress(number / len(family.base_files), f"checking {family.label} base weights")
-        hf_hub_download(family.base_repo, name, revision=family.base_revision,
+    wanted = ([(family.base_repo, family.base_revision, name) for name in family.base_files]
+              + [(target, target_revision, name) for name in family.target_files])
+    for number, (repo, revision, name) in enumerate(wanted, start=1):
+        progress(number / len(wanted), f"checking {family.label} weights")
+        hf_hub_download(repo, name, revision=revision,
                         cache_dir=str(app_settings.hf_hub_path),
                         token=app_settings.hf_token or None)
 
@@ -231,7 +239,8 @@ def execute(job_id: int, run_id: int, progress_cb: Progress, *,
         paths = check_files(row.manifest, locate(row.manifest))
         manifest = _caption(row, paths, _span(progress_cb, 0.0, 0.02))
         samples = _samples(row.token, manifest, paths)
-        _ensure_base(family, _span(progress_cb, 0.02, 0.03))
+        _ensure_weights(family, row.target_model, row.target_revision or None,
+                        _span(progress_cb, 0.02, 0.03))
         holdout, train = scan(manifest, "holdout", paths), scan(manifest, "train", paths)
         if not holdout:
             raise RuntimeError("no held-out reference has a usable face to score against")

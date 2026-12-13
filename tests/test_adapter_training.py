@@ -200,6 +200,25 @@ def _summary(likeness: float, *, ordered: bool = True, distinct: bool = True) ->
     return selection.summarize(results, 0.363)
 
 
+def test_a_run_fetches_the_base_and_the_target_files_its_cache_phase_loads(monkeypatch):
+    """The cache phase loads the target model's VAE and text encoder with
+    local_files_only. A session host that never rendered with that model has
+    neither, so the run fetches them with the base."""
+    import huggingface_hub
+
+    family = families.FAMILIES[0]
+    fetched: list[tuple[str, str | None, str]] = []
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download",
+                        lambda repo, name, revision=None, **_kw: fetched.append(
+                            (repo, revision, name)))
+    job._ensure_weights(family, "maker/target", "abc123", lambda fraction, message: None)
+    assert fetched == (
+        [(family.base_repo, family.base_revision, name) for name in family.base_files]
+        + [("maker/target", "abc123", name) for name in family.target_files])
+    assert any(name.startswith("vae/") for name in family.target_files)
+    assert any(name.startswith("text_encoder/") for name in family.target_files)
+
+
 def test_the_best_held_out_likeness_wins_and_collapse_is_never_chosen():
     baseline = _summary(0.1)
     candidates = {250: _summary(0.40), 500: _summary(0.55, distinct=False),
@@ -513,7 +532,7 @@ def fakes(monkeypatch, offline):
     from backend.app.generators import local_image
 
     made = Fakes({(50, 1.0): 0.42, (100, 1.0): 0.47, (100, 0.75): 0.44, (100, 1.25): 0.48})
-    monkeypatch.setattr(job, "_ensure_base", lambda family, progress: None)
+    monkeypatch.setattr(job, "_ensure_weights", lambda family, target, revision, progress: None)
     monkeypatch.setattr(local_image, "_free", lambda: made.freed.append(True))
     monkeypatch.setattr(trainer, "cache", made.cache)
     monkeypatch.setattr(trainer, "train", made.train)
