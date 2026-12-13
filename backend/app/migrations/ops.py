@@ -9,6 +9,7 @@ database whose schema partly predates the migration ledger.
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 
 
@@ -46,6 +47,9 @@ def add_unique_index(cur: sqlite3.Cursor, name: str, table: str, cols: str) -> N
     if not table_exists(cur, table):
         return
     cur.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {name} ON {table} ({cols})")
+
+
+_NOT_CARRIED = ("CHECK", "COLLATE", "GENERATED", "WITHOUT ROWID", "STRICT")
 
 
 def _quoted(name: str) -> str:
@@ -116,6 +120,9 @@ def make_autoincrement(cur: sqlite3.Cursor, table: str) -> bool:
     found = cur.fetchone()
     if found is None or "AUTOINCREMENT" in (found[0] or "").upper():
         return False
+    lost = [word for word in _NOT_CARRIED if re.search(rf"\b{word}\b", found[0].upper())]
+    if lost:
+        raise RuntimeError(f"{table}: the rebuild does not carry {', '.join(lost)}")
     cur.execute("PRAGMA foreign_keys")
     if cur.fetchone()[0]:
         raise RuntimeError("table rebuild needs foreign key enforcement off")

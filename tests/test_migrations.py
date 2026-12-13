@@ -248,7 +248,7 @@ def _schema(conn, tables) -> dict[str, list[tuple]]:
 
 
 def _long_lived_library(tmp_path: Path, monkeypatch):
-    """A 0.1.8 install upgraded through every migration before 0027, then used:
+    """A 0.1.8 install upgraded through every migration before 0025, then used:
     tags, captions, embeddings, the trash, collections, findings, corrections,
     a pruned job, and a view and trigger of the owner's own."""
     from sqlmodel import Session
@@ -262,7 +262,7 @@ def _long_lived_library(tmp_path: Path, monkeypatch):
     eng = create_engine(f"sqlite:///{path}")
     with monkeypatch.context() as patch:
         patch.setattr(mig, "MIGRATIONS",
-                      [m for m in mig.MIGRATIONS if m[0] != "0027_autoincrement_ids"])
+                      [m for m in mig.MIGRATIONS if m[0] != "0025_autoincrement_ids"])
         db._migrate(engine=eng)
     with Session(eng) as s:
         made = [Asset(kind="image", path=f"/legacy/output/images/n{n}.png", filename=f"n{n}.png",
@@ -425,6 +425,46 @@ def test_the_rebuild_keeps_every_object_on_the_table(tmp_path):
     cur.execute("INSERT INTO empty (v) VALUES ('first')")
     cur.execute("SELECT id FROM empty")
     assert cur.fetchall() == [(1,)]
+    conn.close()
+
+
+def test_the_rebuild_refuses_a_table_it_cannot_reproduce(tmp_path, monkeypatch):
+    """A constraint the rebuild would drop stops it before anything changes, and
+    a rebuild that fails its own final check leaves the table as it was once the
+    transaction rolls back."""
+    from backend.app.migrations import ops
+
+    conn = sqlite3.connect(tmp_path / "ops.db", isolation_level=None)
+    cur = conn.cursor()
+    cur.executescript("""
+        CREATE TABLE ranked (id INTEGER PRIMARY KEY, score INTEGER CHECK (score >= 0));
+        CREATE TABLE plain (id INTEGER PRIMARY KEY, v TEXT);
+        CREATE INDEX ix_plain_v ON plain (v);
+        INSERT INTO plain VALUES (1, 'a'), (2, 'b');
+    """)
+    cur.execute("SELECT sql FROM sqlite_master ORDER BY name")
+    schema = cur.fetchall()
+    with pytest.raises(RuntimeError, match="CHECK"):
+        ops.make_autoincrement(cur, "ranked")
+
+    real = ops._facts
+    calls = []
+
+    def miscounting(cursor, table):
+        calls.append(table)
+        count, top, report = real(cursor, table)
+        return (count + (len(calls) > 1), top, report)
+
+    monkeypatch.setattr(ops, "_facts", miscounting)
+    cur.execute("BEGIN")
+    with pytest.raises(RuntimeError, match="rebuild changed"):
+        ops.make_autoincrement(cur, "plain")
+    cur.execute("ROLLBACK")
+    assert len(calls) == 2
+    cur.execute("SELECT sql FROM sqlite_master ORDER BY name")
+    assert cur.fetchall() == schema
+    cur.execute("SELECT id, v FROM plain ORDER BY id")
+    assert cur.fetchall() == [(1, "a"), (2, "b")]
     conn.close()
 
 
