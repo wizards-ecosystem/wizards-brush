@@ -199,6 +199,21 @@ applied to. The held-out references were variants of the same few renders as
 the training images, which is why the no-adapter baseline is already near the
 0.363 same-person bound and why these numbers overstate generalisation.
 
+One run on a session host, 2026-12-13: this install as the client, a Colab L4
+(22 GB VRAM, 52 GB RAM) started by the Colab provisioner as the host. 300 steps
+at 768, rank 32, checkpoints every 100, 12 training and 3 held-out references
+uploaded:
+
+- Preparing took 3 min 45 s, most of it the host downloading the base model.
+- The cache took 8.5 s and peaked at 8.3 GB VRAM.
+- Training ran at 2.40 s per step, peak VRAM 9.3 GB, peak RSS 11.1 GB.
+- Evaluation took 5 min 20 s on the host.
+- Wall time was 21 min 31 s from start to the adapter attached here (134 MB,
+  downloaded over the SSH forward). The host's scan of the uploaded images
+  agreed with this install's on all 15.
+- Cancel and resume were not exercised in this run; the tests cover them
+  against a host in the same process.
+
 The run was made before the confirmation step existed. The step was then run
 on its stored checkpoints with the current code. Step 750 at scale 1.0 and the
 model without an adapter rendered the same prompts on seeds 33, 44, 55 and 66,
