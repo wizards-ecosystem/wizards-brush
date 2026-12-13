@@ -1,0 +1,353 @@
+"""The large-model pipelines: sizing, placement, device ownership and the
+guarantees measured on real GPUs. No torch: pipelines are fakes and the device
+is described by numbers."""
+from __future__ import annotations
+
+import inspect
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from backend.app.config import settings
+from backend.app.generators import base, pipelines
+from backend.app.generators.pipelines import GIB, Device, DoesNotFit, Weights
+
+SRC = Path(pipelines.__file__).read_text(encoding="utf-8")
+
+# Measured sizes at bf16: Qwen-Image-2512 is ~57.7 GB on disk, its transformer
+# ~40.9 GB of it; Wan 2.2 TI2V-5B's largest component is its ~11 GB text encoder.
+QWEN = Weights({"transformer": int(40.9 * GIB), "text_encoder": int(15.4 * GIB),
+                "vae": int(0.25 * GIB)}, 0)
+THIS_MACHINE = Device(cuda=True, vram=15 * GIB, host_ram=18 * GIB, disk=400 * GIB)
+A100 = Device(cuda=True, vram=79 * GIB, host_ram=200 * GIB, disk=400 * GIB)
+
+
+@pytest.fixture(autouse=True)
+def _auto_offload(monkeypatch):
+    monkeypatch.setattr(settings, "local_offload", "auto")
+    yield
+    pipelines._PIPES.update(image=None, image_variant=None, edit=None, edit_inpaint=None,
+                            video=None, video_mode=None, video_engine=None)
+
+
+# ---- fit ------------------------------------------------------------------------------
+def test_qwen_image_is_refused_on_a_16_gb_card_with_20_gb_of_ram_naming_both():
+    with pytest.raises(DoesNotFit) as refused:
+        pipelines.plan("Qwen/Qwen-Image-2512", working=2 * GIB, sizes=QWEN,
+                       device=THIS_MACHINE)
+    message = str(refused.value)
+    assert "Qwen/Qwen-Image-2512 needs 59.5 GiB of GPU memory" in message
+    assert "43.9 GiB of GPU memory and 65.0 GiB of host RAM offloaded" in message
+    assert "this device has 15.0 GiB of GPU memory and 18.0 GiB of host RAM" in message
+
+
+def test_a_model_that_fits_loads_on_the_gpu():
+    decided = pipelines.plan("Qwen/Qwen-Image-2512", working=2 * GIB, sizes=QWEN, device=A100)
+    assert decided.placement == "gpu" and decided.warnings == []
+
+
+def test_a_model_that_fits_only_offloaded_says_so():
+    card = Device(cuda=True, vram=48 * GIB, host_ram=128 * GIB, disk=None)
+    decided = pipelines.plan("Qwen/Qwen-Image-2512", working=2 * GIB, sizes=QWEN, device=card)
+    assert decided.placement == "offload"
+    assert "ran with model offload" in decided.warnings[0]
+    with pytest.raises(DoesNotFit):
+        pipelines.plan("HiDream", working=2 * GIB, sizes=QWEN, device=card, offloadable=False)
+
+
+def test_local_offload_forces_or_forbids_offload(monkeypatch):
+    monkeypatch.setattr(settings, "local_offload", "on")
+    assert pipelines.plan("m", working=0, sizes=QWEN, device=A100).placement == "offload"
+    monkeypatch.setattr(settings, "local_offload", "off")
+    card = Device(cuda=True, vram=48 * GIB, host_ram=128 * GIB, disk=None)
+    with pytest.raises(DoesNotFit, match=r"needs 59\.5 GiB of GPU memory;"):
+        pipelines.plan("m", working=2 * GIB, sizes=QWEN, device=card)
+
+
+def test_a_download_that_cannot_finish_is_refused_before_it_starts():
+    cold = Weights(QWEN.components, int(57.7 * GIB))
+    tight = Device(cuda=True, vram=79 * GIB, host_ram=200 * GIB, disk=40 * GIB)
+    with pytest.raises(DoesNotFit, match=r"57\.7 GiB of disk to download and this device has 40\.0"):
+        pipelines.plan("Qwen/Qwen-Image-2512", working=0, sizes=cold, device=tight)
+
+
+def test_no_cuda_and_unknown_sizes():
+    with pytest.raises(DoesNotFit, match="needs a CUDA GPU"):
+        pipelines.plan("m", working=0, sizes=QWEN,
+                       device=Device(cuda=False, vram=None, host_ram=None, disk=None))
+    unsized = pipelines.plan("m", working=0, sizes=None, device=A100)
+    assert unsized.placement == "gpu" and "without a fit check" in unsized.warnings[0]
+
+
+def test_ltx_refuses_below_its_disk_floor_even_unsized():
+    with pytest.raises(DoesNotFit, match="LTX-2 checkpoints are 150-200 GB"):
+        pipelines._ltx_disk_check(int(30e9))
+    pipelines._ltx_disk_check(int(120e9))
+    pipelines._ltx_disk_check(None)
+
+
+def test_sizing_reads_the_files_a_bf16_load_reads():
+    names = ["transformer/diffusion_pytorch_model-00001-of-00002.safetensors",
+             "transformer/diffusion_pytorch_model-00002-of-00002.safetensors",
+             "transformer/diffusion_pytorch_model.fp16-00001-of-00002.safetensors",
+             "text_encoder/model.safetensors", "text_encoder/pytorch_model.bin",
+             "vae/diffusion_pytorch_model.fp16.safetensors", "README.md"]
+    assert sorted(pipelines._chosen(names)) == sorted([
+        "transformer/diffusion_pytorch_model-00001-of-00002.safetensors",
+        "transformer/diffusion_pytorch_model-00002-of-00002.safetensors",
+        "text_encoder/model.safetensors", "vae/diffusion_pytorch_model.fp16.safetensors"])
+    assert pipelines._load_bytes({"F32": 10, "BF16": 10, "I64": 1}) == 48
+
+
+def test_a_cached_snapshot_is_sized_from_its_headers(tmp_path):
+    import json
+    import struct
+
+    def write(path: Path, tensors: dict) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        header = json.dumps(tensors).encode()
+        path.write_bytes(struct.pack("<Q", len(header)) + header)
+
+    snap = tmp_path / "models--org--m" / "snapshots" / "abc"
+    write(snap / "transformer" / "a.safetensors",
+          {"w": {"dtype": "F32", "shape": [4, 4], "data_offsets": [0, 64]}})
+    write(snap / "vae" / "b.safetensors",
+          {"w": {"dtype": "BF16", "shape": [2], "data_offsets": [0, 4]}})
+    found = pipelines._cached_weights(snap)
+    assert found is not None and dict(found.components) == {"transformer": 32, "vae": 4}
+
+
+# ---- one manager owns the card ----------------------------------------------------------
+def test_a_refused_load_frees_nothing(monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(base, "claim_device", lambda owner: calls.append(owner))
+    monkeypatch.setattr(pipelines, "evict", lambda: calls.append("evict"))
+    monkeypatch.setattr(pipelines, "weights", lambda repo: QWEN)
+    monkeypatch.setattr(pipelines, "device_memory", lambda: THIS_MACHINE)
+    with pytest.raises(DoesNotFit):
+        pipelines._claim("Qwen/Qwen-Image-2512", working=0)
+    assert calls == []
+    monkeypatch.setattr(pipelines, "device_memory", lambda: A100)
+    monkeypatch.setattr(pipelines, "setup_hf_env", lambda: None)
+    assert pipelines._claim("Qwen/Qwen-Image-2512", working=0) == "gpu"
+    assert calls == ["pipelines", "evict"]
+
+
+def test_each_manager_claims_the_device_from_the_other(monkeypatch):
+    from backend.app.generators import local_image
+
+    calls: list[str] = []
+    monkeypatch.setattr(pipelines, "evict", lambda: calls.append("pipelines evicted"))
+    monkeypatch.setattr(local_image, "release_store", lambda: calls.append("store released"))
+    base.claim_device("store")
+    base.claim_device("pipelines")
+    assert calls == ["pipelines evicted", "store released"]
+    assert "claim_device(\"store\")" in Path(local_image.__file__).read_text()
+
+
+def test_evicting_nothing_imports_nothing():
+    pipelines.evict()
+
+
+# ---- measured guarantees --------------------------------------------------------------
+def test_edit_inpaint_shares_modules_without_from_pipe():
+    """Measured on an A100, 2026-10-11: `from_pipe` without an explicit dtype
+    resolves float32 and casts the shared bf16 modules in place, so the inpaint
+    pipeline meant to reuse the 54 GiB edit model converted it toward 108 GiB
+    and every edit died of OOM in the text encoder. It is built from the Plus
+    pipeline's component objects, and only when an inpaint job asks for it."""
+    assert "from_pipe(" not in SRC
+
+    class Plus:
+        def __init__(self):
+            self.components = {"transformer": object(), "vae": object(),
+                               "scheduler": object(), "feature_extractor": object()}
+
+    class Inpaint:
+        def __init__(self, transformer, vae, scheduler):
+            self.parts = (transformer, vae, scheduler)
+
+    plus = Plus()
+    pipelines._PIPES["edit_inpaint"] = None
+    original = pipelines._edit_inpaint_cls
+    try:
+        pipelines._edit_inpaint_cls = lambda: Inpaint
+        pipelines._ensure_edit_inpaint(plus)
+    finally:
+        pipelines._edit_inpaint_cls = original
+    built = pipelines._PIPES["edit_inpaint"]
+    assert isinstance(built, Inpaint)
+    assert built.parts == (plus.components["transformer"], plus.components["vae"],
+                           plus.components["scheduler"])
+    assert "_ensure_edit_inpaint" not in inspect.getsource(pipelines.get_edit_pipe)
+
+
+class _Pipe:
+    """A diffusers-shaped pipeline: steps call the callback, `_interrupt` stops."""
+
+    def __init__(self, *, true_cfg: bool = False, interrupt_at: int | None = None):
+        self.calls: list[dict] = []
+        self.interrupt_at = interrupt_at
+        self._interrupt = False
+        self.true_cfg = true_cfg
+
+    def __call__(self, prompt, num_inference_steps, width=64, height=64, generator=None,
+                 callback_on_step_end=None, negative_prompt=None, guidance_scale=1.0,
+                 true_cfg_scale=None, **kw):
+        self.calls.append({"prompt": prompt, "negative_prompt": negative_prompt,
+                           "guidance_scale": guidance_scale, "true_cfg_scale": true_cfg_scale})
+        for step in range(num_inference_steps):
+            if self.interrupt_at == step:
+                self._interrupt = True
+                break
+            callback_on_step_end(self, step, None, {})
+        return type("Out", (), {"images": [Image.new("RGB", (width, height), "gray")]})()
+
+    def disable_lora(self):
+        return None
+
+
+def _resident(monkeypatch, pipe):
+    monkeypatch.setattr(pipelines, "get_image_pipe", lambda variant, **kw: pipe)
+    monkeypatch.setattr(pipelines, "_generator", lambda seed: None)
+    monkeypatch.setattr(pipelines, "free_memory", lambda: None)
+    monkeypatch.setattr(pipelines, "_latent_preview", lambda *a: b"jpeg")
+
+
+def test_a_canceled_run_never_returns_its_partial_image(monkeypatch):
+    """Diffusers' `_interrupt` makes the pipeline return, not raise, holding a
+    partly denoised image; that is cancellation, never a success."""
+    from backend.app.queue import CancelledJob
+
+    _resident(monkeypatch, _Pipe(interrupt_at=2))
+    with pytest.raises(CancelledJob):
+        pipelines.generate_image("quality", prompt="p", negative="", seed=1, steps=4,
+                                 guidance=4.0, width=64, height=64, speed=False,
+                                 cb=lambda *a, **k: None)
+
+    def cancel(frac, message="", *, preview=None):
+        if frac > 0.5:
+            raise CancelledJob()
+
+    _resident(monkeypatch, _Pipe())
+    with pytest.raises(CancelledJob):
+        pipelines.generate_image("quality", prompt="p", negative="", seed=1, steps=4,
+                                 guidance=4.0, width=64, height=64, speed=False, cb=cancel)
+
+
+def test_progress_spans_the_batch_and_cfg_reaches_the_pipeline(monkeypatch):
+    pipe = _Pipe()
+    _resident(monkeypatch, pipe)
+    seen: list[float] = []
+    image = pipelines.generate_image("quality", prompt="p", negative="n", seed=1, steps=4,
+                                     guidance=4.0, width=32, height=16, speed=False,
+                                     cb=lambda f, m="", *, preview=None: seen.append(f),
+                                     index=1, count=2)
+    assert image.size == (32, 16)
+    assert seen == [0.625, 0.75, 0.875, 1.0]
+    assert pipe.calls[0]["negative_prompt"] == "n"
+
+
+def test_qwen_cfg_goes_to_true_cfg_scale():
+    call: dict = {}
+    pipelines._cfg_call({"true_cfg_scale": None, "negative_prompt": None}, call, 4.0, "n")
+    assert call == {"negative_prompt": "n", "true_cfg_scale": 4.0, "guidance_scale": 1.0}
+    call = {}
+    pipelines._cfg_call({}, call, 3.5, "n")
+    assert call == {"guidance_scale": 3.5}
+
+
+def test_a_speed_request_without_a_loaded_lightning_lora_is_refused():
+    pipelines._PIPES["image_speed"] = False
+    with pytest.raises(RuntimeError, match="IMAGE_LIGHTNING_LORA"):
+        pipelines._require_speed("image")
+    pipelines._PIPES["image_speed"] = True
+    pipelines._require_speed("image")
+
+
+def test_only_sdxl_gets_its_scheduler_swapped():
+    """Qwen-Image, Flux and Wan ship flow-matching schedulers that are part of
+    how they were trained; only SDXL checkpoints are retuned (DPM++ 2M SDE Karras)."""
+    class QwenImagePipeline:
+        scheduler = "flow"
+
+    pipe = QwenImagePipeline()
+    pipelines._tune_scheduler(pipe)
+    assert pipe.scheduler == "flow"
+    assert "StableDiffusionXL" in inspect.getsource(pipelines._tune_scheduler)
+
+
+def test_a_last_frame_the_model_would_ignore_is_refused(monkeypatch):
+    """Wan 2.2 TI2V-5B accepts `last_image` and discards it: measured
+    pixel-identical video with and without one."""
+    monkeypatch.setattr(pipelines, "supports_flf2v", lambda model: False)
+    frame = Image.new("RGB", (64, 64))
+    with pytest.raises(RuntimeError, match="no image_encoder"):
+        pipelines.generate_video("i2v", engine="wan", prompt="p", negative="", seed=1,
+                                 num_frames=9, steps=2, guidance=5.0, fps=8,
+                                 resolution="480p", orientation="portrait",
+                                 out=Path("unused.mp4"), cb=lambda *a, **k: None,
+                                 image=frame, last_image=frame)
+
+
+# ---- Lightning adapters -----------------------------------------------------------------
+_LIGHTNING_FILES = [
+    "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
+    "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors",
+    "qwen_image_edit_2511_fp8_e4m3fn_scaled.safetensors",
+    "Qwen-Image-2512-Lightning-4steps-V1.0-bf16.safetensors",
+    "Qwen-Image-2512-Lightning-4steps-V1.0-fp32.safetensors",
+    "Qwen-Image-2512-Lightning-8steps-V1.0-bf16.safetensors",
+    "qwen_image_2512_fp8_e4m3fn_scaled.safetensors",
+    "README.md",
+]
+
+
+def test_lightning_weights_match_their_pipeline():
+    """load_lora_weights() without a weight_name once gave the base pipeline the
+    Edit adapter, and the repos also hold ~20 GB fp8 full checkpoints that are
+    not LoRAs. Speed requests are clamped to 4 steps and bf16 is half the
+    download, so those win; a repo with nothing recognisable answers None."""
+    pick = pipelines.pick_lightning_weight
+    assert pick(_LIGHTNING_FILES, "image") == \
+        "Qwen-Image-2512-Lightning-4steps-V1.0-bf16.safetensors"
+    assert pick(_LIGHTNING_FILES, "edit") == \
+        "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors"
+    for kind in ("image", "edit"):
+        assert "fp8_e4m3fn_scaled" not in (pick(_LIGHTNING_FILES, kind) or "")
+    assert pick(["model.safetensors", "README.md"], "image") is None
+
+
+# ---- HiDream ----------------------------------------------------------------------------
+def test_hidream_is_offered_only_where_it_can_run(monkeypatch):
+    """HiDream-O1's pinned runner runs on a window of the stack: torch 2.8 was
+    too old (measured 2026-09-26) and transformers 5 removed the rotary init it
+    looks up (`KeyError: 'default'`, measured 2026-10-11)."""
+    ok = pipelines.hidream_stack_ok
+    assert not pipelines.torch_at_least("2.8.0+cu128", (2, 10))
+    assert pipelines.torch_at_least("2.10.0+cu130", (2, 10))
+    assert not pipelines.torch_at_least("garbage", (2, 10))
+    assert not ok("2.8.0+cu128", "4.57.1")
+    assert not ok("2.11.0+cu128", "5.16.1")
+    assert ok("2.11.0+cu128", "4.57.6")
+    assert not ok("2.11.0", "garbage")
+    monkeypatch.setattr(settings, "a100_image_model_hidream", "HiDream-ai/HiDream-O1-Image")
+    versions = {"torch": "2.11.0", "transformers": "4.57.6"}
+    monkeypatch.setattr(pipelines, "_installed", lambda name: versions[name])
+    assert "image_hidream" in pipelines.features()
+    versions["transformers"] = "5.1.0"
+    assert "image_hidream" not in pipelines.features()
+    # Refuse before cloning third-party code that could never run here.
+    loader = inspect.getsource(pipelines._load_hidream)
+    assert loader.index("hidream_stack_ok(") < loader.index("_prepare_hidream()")
+
+
+def test_features_follow_this_installs_settings(monkeypatch):
+    for name, value in (("image_lightning_lora", ""), ("edit_lightning_lora", "x/edit"),
+                        ("video_lightning_lora", ""), ("hunyuan_video_model", ""),
+                        ("ltx_video_model", "Lightricks/LTX-2"),
+                        ("a100_image_model_alt", ""), ("a100_image_model_hidream", "")):
+        monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(pipelines, "supports_flf2v", lambda model: False)
+    assert pipelines.features() == ["edit_inpaint", "speed_edit", "ltx"]

@@ -17,13 +17,12 @@ Control schema fields the frontend understands:
 """
 from __future__ import annotations
 
-from .. import backends, operations
+from .. import operations
 from ..config import settings
 from ..engine.families import Operation, SchedulerKind
 from ..engine.identify import family_key, for_model, refusal
 from ..modelprobe import short_name
 from ..presets import ASPECT_OPTIONS, CAMERA_OPTIONS, QUALITY_TIERS
-from ..remote_gpu_client import remote_gpu_seen
 from . import variants
 from .schedulers import OPTIONS as SAMPLER_OPTIONS
 
@@ -540,43 +539,36 @@ _REMOTE_FEATURE_FOR_IMAGE_VARIANT = {
 
 
 def _available_remote_variants():
-    """Configured A100 variants that the current Remote GPU worker can really serve.
+    """Configured large-pipeline image slots the device these kinds run on can serve.
 
-    The primary model is always present. Each optional slot is included only
-    when the connected worker advertises the matching feature; an older worker
-    must not map an unknown name to its primary model.
+    The primary model is always present; each optional slot only when that
+    device reports the matching feature, so a picker never offers a slot the
+    device would serve from another model.
     """
-    configured = variants.available("colab")
-    if not remote_gpu_seen():
-        return configured
     return [
-        v for v in configured
+        v for v in variants.available("colab")
         if (feature := _REMOTE_FEATURE_FOR_IMAGE_VARIANT.get(v.name)) is None
-        or _remote_has(feature, True)
+        or _device_has(feature)
     ]
 
 
-def _remote_has(feature: str, configured: bool) -> bool:
-    """Should a Remote-GPU-dependent control be offered?
+def _device_has(feature: str) -> bool:
+    """Should a control of a large-pipeline kind be offered?
 
-    Gated on what the live session reported via /health, not on the local .env.
-    Those two can disagree — the worker may be an older build, or a Lightning
-    LoRA may have failed to load — and when they did, the UI happily offered
-    speed mode while the backend clamped to 4 steps and CFG 1.0, so a
-    non-distilled model ran 4 steps and returned noise with no error anywhere.
-
-    Until a session answers, fall back to what is configured: hiding controls
-    from a user who simply hasn't started their worker yet is worse than
-    showing one the A100 will reject with a clear message.
-
-    Now expressed through the backend registry, so a second remote answers the
-    same question the same way. `remote_gpu_seen()` is still consulted because it
-    distinguishes "reported an empty feature set" from "never answered", which a
-    frozenset alone cannot.
+    Asked of the device those kinds run on by default: the connected remote
+    session, from the features its health reports, else this install's own
+    `pipelines.features()`. The local `.env` alone is not the answer for a
+    remote session: when the two disagreed the UI offered speed mode against a
+    session whose Lightning LoRA never loaded, and a non-distilled model ran
+    4 steps and returned noise.
     """
-    if not remote_gpu_seen():
-        return configured
-    return backends.has_feature(feature, backend_id="remote_gpu", configured=configured)
+    from ..remote import client
+    from . import pipelines
+
+    host = client.last_host()
+    if host is not None:
+        return feature in (host.get("features") or [])
+    return feature in pipelines.features()
 
 
 def _video_extras() -> list[dict]:
@@ -586,14 +578,14 @@ def _video_extras() -> list[dict]:
     # and offering an engine whose model was never configured would queue a job
     # that fails on load.
     engines = ["wan"]
-    if _remote_has("hunyuan", bool(settings.hunyuan_video_model)):
+    if _device_has("hunyuan"):
         engines.append("hunyuan")
-    if _remote_has("ltx", bool(settings.ltx_video_model)):
+    if _device_has("ltx"):
         engines.append("ltx")
     if len(engines) > 1:
         extras.append({"name": "engine", "label": "Engine", "type": "segmented", "default": "wan",
                        "options": engines, "hint_key": "engine", "tier": "basic"})
-    if _remote_has("speed_video", bool(settings.video_lightning_lora)):
+    if _device_has("speed_video"):
         extras.append(_SPEED)
     return extras
 
@@ -643,11 +635,7 @@ def _image_speed(kind: str = "image") -> list[dict]:
     adapters. Gating them separately prevents a healthy generation LoRA from
     advertising a broken edit speed path, and vice versa.
     """
-    if kind == "edit":
-        feature, configured = "speed_edit", bool(settings.edit_lightning_lora)
-    else:
-        feature, configured = "speed_image", bool(settings.image_lightning_lora)
-    if not _remote_has(feature, configured):
+    if not _device_has("speed_edit" if kind == "edit" else "speed_image"):
         return []
     speed = {**_SPEED}
     if kind == "image" and len(_available_remote_variants()) > 1:
@@ -726,17 +714,23 @@ DEVICE_CONTROL = {
 
 
 def device_controls(kind: str) -> list[dict]:
-    """The `device` picker for a local kind the connected session host can run.
+    """The `device` picker: where this job runs.
 
-    Absent otherwise: the job API still accepts `device` and refuses `remote`
-    with a 503 naming why, but a form offers only a choice that can be taken.
+    Offered when the connected remote session runs the kind, defaulting to the
+    kind's own default device. A kind whose default is the remote session gets
+    it with no session too, as the one choice it has then (this machine), so a
+    form submits something that can run. The job API accepts `device` either way.
     """
     from ..remote import client
 
     row = operations.find(kind)
-    if row is None or not row.host_runnable or not client.can_run(kind):
+    if row is None or row.host_refusal:
         return []
-    return [DEVICE_CONTROL]
+    if client.can_run(kind):
+        return [{**DEVICE_CONTROL, "default": row.backend}]
+    if row.backend == "remote":
+        return [{**DEVICE_CONTROL, "options": ["local"]}]
+    return []
 
 
 def _with_executor(entry: dict) -> dict:
@@ -745,7 +739,7 @@ def _with_executor(entry: dict) -> dict:
     if device := device_controls(row.kind):
         entry = {**entry, "controls": [*entry.get("controls", []), *device]}
     facts: dict = {"output": row.output, "needs_image": row.inputs.min_images > 0,
-                   "needs_remote": row.backend == "remote"}
+                   "default_device": row.backend}
     if row.inputs.mask == "required":
         facts["needs_mask"] = True
     if row.profile is not None:
@@ -862,7 +856,7 @@ def _entries() -> list[dict]:
                 _MASK_GROW, _MASK_PADDING, _MASK_BLUR,
                 *_POST, _PROMPT_SYNTAX, _STEPS_A100, _SEED_MODE,
             ],
-        }] if _remote_has("edit_inpaint", True) else []),
+        }] if _device_has("edit_inpaint") else []),
         {
             "id": "t2v", "kind": "t2v", "title": "Text → Video",
             "subtitle": f"{short_name(settings.video_model)} · Remote GPU",
@@ -886,7 +880,7 @@ def _entries() -> list[dict]:
                 # discarded, producing an ordinary i2v with no hint that half
                 # the input was thrown away.
                 *([{"name": "last_frame", "label": "Last frame (FLF2V, optional)",
-                    "required": False}] if _remote_has("flf2v", True) else []),
+                    "required": False}] if _device_has("flf2v") else []),
             ],
             "controls": [
                 _PROMPT, _NEGATIVE, _AUTO_NEG_VIDEO, _quality(), _CAMERA,

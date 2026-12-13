@@ -127,10 +127,12 @@ def _sha(data: bytes) -> str:
 def test_device_absent_replays_every_kind_on_its_executor_backend():
     for row in op_registry.EXECUTORS:
         assert op_registry.device(row.kind, {}) == row.backend
-        assert op_registry.device(row.kind, {"device": "local"}) == row.backend
-        assert not op_registry.on_host(row.kind, {})
+        assert op_registry.on_host(row.kind, {}) == (row.backend == "remote")
+        assert op_registry.device(row.kind, {"device": "local"}) == "local"
+        assert not op_registry.on_host(row.kind, {"device": "local"})
     assert op_registry.device("img2img", {"device": "remote"}) == "remote"
-    assert op_registry.device("image_colab", {"device": "local"}) == "remote"
+    assert op_registry.device("image_colab", {"device": "local"}) == "local"
+    assert op_registry.device("adapter_train", {"device": "remote"}) == "local"
     assert not op_registry.executor("adapter_train").host_runnable
 
 
@@ -179,7 +181,7 @@ def test_a_tool_runs_on_the_host_and_its_outputs_are_adopted(hosted):
     seen = SEEN[0]
     root = host.files_dir()
     assert Path(seen["src_path"]).parent == root and seen["src_path"].endswith(".png")
-    assert seen["_exists"] and "device" not in seen
+    assert seen["_exists"] and seen["device"] == "local"
     assert seen["source_asset_id"] == source.id
 
     local = [db.get_asset(i) for i in db.get_job(job_id).result["asset_ids"]]
@@ -197,7 +199,7 @@ def test_a_tool_runs_on_the_host_and_its_outputs_are_adopted(hosted):
         "ack deletes uploads no unfinished job reads"
 
 
-def test_remote_device_without_a_session_host_is_a_503(client, monkeypatch):
+def test_remote_device_without_a_session_host_is_a_503(client, remote_gpu_offline):
     host_client.forget()
     source = _image("no-host.png")
     response = client.post("/api/jobs", json={"kind": "upscale",
@@ -218,7 +220,12 @@ def test_device_control_is_offered_only_while_the_host_runs_the_kind(client):
     try:
         assert registry.device_controls("img2img") == [registry.DEVICE_CONTROL]
         assert registry.device_controls("upscale") == []
-        assert registry.device_controls("image_colab") == []
+        assert registry.device_controls("adapter_train") == []
+        assert registry.device_controls("image_colab") == [
+            {**registry.DEVICE_CONTROL, "options": ["local"]}]
+        host_client.remember({"role": "session_host", "kinds": ["image_colab"]})
+        assert registry.device_controls("image_colab") == [
+            {**registry.DEVICE_CONTROL, "default": "remote"}]
         kinds = {k["kind"]: k for k in client.get("/api/jobs/kinds").json()}
         assert "device" not in kinds["upscale"]["params"].get("properties", {})
     finally:

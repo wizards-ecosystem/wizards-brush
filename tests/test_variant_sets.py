@@ -10,18 +10,17 @@ what failed and leaves successful outputs alone — rather than about mocks.
 from __future__ import annotations
 
 import asyncio
-import base64
 import io
 import json
 
 import pytest
 from PIL import Image, ImageDraw
 
-from backend.app import db, remote_gpu_client
+from backend.app import db
 from backend.app import operations as op_registry
 from backend.app import queue as qmod
 from backend.app.config import settings
-from backend.app.generators import matting
+from backend.app.generators import matting, pipelines
 from backend.app.models import JobStatus
 from backend.app.routers import common
 from backend.app.variant_sets import service, store
@@ -61,23 +60,22 @@ def source(client):
 
 @pytest.fixture()
 def remote(monkeypatch):
-    """The Remote GPU, minus the network: returns an edited image or fails."""
+    """The edit model, minus the GPU: returns an edited image or fails."""
     calls: list[dict] = []
     state: dict[str, set[str]] = {"matte_fail": set()}
 
-    def run_remote(path, payload, progress_cb=None, *, job_id=None, **_kw):
-        calls.append({"path": path, "payload": payload, "job_id": job_id})
-        if FAIL_REMOTE in payload["prompt"]:
+    def edit_image(images, *, prompt, **_kw):
+        calls.append({"images": images, "prompt": prompt})
+        if FAIL_REMOTE in prompt:
             raise RuntimeError("remote exploded")
         img = Image.new("RGB", (96, 64), (230, 230, 225))
         ImageDraw.Draw(img).ellipse((24, 8, 72, 56), fill=(40, 90, 160))
-        if payload["prompt"] in state["matte_fail"]:
+        if prompt in state["matte_fail"]:
             img.putpixel((0, 0), MATTE_FAIL)
-        buf = io.BytesIO()
-        img.save(buf, "PNG")
-        return {"image_b64": base64.b64encode(buf.getvalue()).decode()}
+        return img
 
-    monkeypatch.setattr(remote_gpu_client, "run_remote", run_remote)
+    monkeypatch.setattr(pipelines, "edit_image", edit_image)
+    monkeypatch.setattr(qmod, "_host_handler", op_registry.handler)
     return {"calls": calls, **state}
 
 

@@ -1,9 +1,8 @@
 """Job lanes + WebSocket progress hub.
 
-Two independent lanes run in parallel:
-  • "local"  — local-GPU work (txt2img/img2img/inpaint, upscale, face-restore,
-               interpolate, detail). Serialized within the lane.
-  • "remote" — Remote GPU work (image, edit, T2V, I2V). Only waits on the network,
+Two independent lanes run in parallel, chosen by the job's device:
+  • "local"  — work on this machine's GPU. Serialized within the lane.
+  • "remote" — work sent to the remote session. Only waits on the network,
                so it runs concurrently with the local lane.
 
 Each lane picks its next job by DB order (priority DESC, id ASC), so queued jobs
@@ -272,24 +271,20 @@ TRANSIENT_CANCEL_POLL = 0.25
 def _resident_for_lane(lane: str) -> tuple[str, ...]:
     """The model ids loaded on the device that serves `lane`.
 
-    Two devices, two answers. The local card can hold several models at once
-    (we loaded them); the A100 holds one, read from its last /health, which is a
-    moment stale — and that is fine for the same reason the local read is taken
-    without the load lock: a wrong answer costs one avoidable load, never a
-    wrong result.
+    This machine answers from its component store and large pipelines; the
+    remote session from its last health report, which is a moment stale. That
+    is fine for the same reason the local read is taken without the load lock:
+    a wrong answer costs one avoidable load, never a wrong result.
     """
     try:
         if lane == "local":
+            from .generators import pipelines
             from .generators.local_image import resident_models
 
-            return resident_models()
-        from .generators import variants
+            return (*resident_models(), *pipelines.resident_models())
         from .remote import client
-        from .remote_gpu_client import last_health
 
-        variant = (last_health() or {}).get("image_variant")
-        worker = (variants.resolve(variant, lane="colab"),) if variant else ()
-        return worker + client.resident_models()
+        return client.resident_models()
     except Exception:  # noqa: BLE001 — scheduling must not fail because a probe did
         return ()
 

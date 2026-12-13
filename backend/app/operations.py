@@ -2,9 +2,10 @@
 
 A persisted `Job.kind` names one (operation, backend) pair. The kind strings are
 API and are stored in every job row, so they are never renamed or removed; the
-facts about each one live here and nowhere else. The queue lane is `backend`,
-the job API's input contract is `inputs`, the resolver's (operation, target)
-lookup is `executor_for`, and so on.
+facts about each one live here and nowhere else. `backend` is the kind's default
+device: every kind runs on either device, and `device()` says which one a job
+uses (its queue lane). The job API's input contract is `inputs`, the resolver's
+(operation, target) lookup is `executor_for`, and so on.
 
 Pure: the standard library only, so the queue, error rules and contracts can
 import it without pulling in routers or the imaging stack. Handlers are named
@@ -52,7 +53,9 @@ _A100_PROFILE = Profile("a100", "a100", 4.0, 30)
 class Executor:
     """One persisted kind.
 
-    `handler` is "module:attribute" under this package. `model_keyed` jobs run
+    `backend` is where a job of this kind runs when its params name no device:
+    the component-store models default to this machine, the large pipelines to
+    the remote session. `handler` is "module:attribute" under this package. `model_keyed` jobs run
     through a resident pipeline chosen by `model_variant`, so they carry a
     model key for queue affinity. `model_access` refuses a cold gated local
     download before queuing. `fans_out` splits a combinatorial prompt into
@@ -77,19 +80,21 @@ class Executor:
 
     @property
     def variant_lane(self) -> str:
-        """The `variants` catalogue key for this backend."""
+        """The `variants` catalogue key for this kind's models: the component-store
+        models ("local") or the large pipelines' slots (the legacy key "colab")."""
         return "local" if self.backend == "local" else "colab"
 
     @property
     def loads_local_model(self) -> bool:
-        """A local diffusion generator: checks the card before queuing, and a
-        gated-download error from it is about a local model."""
+        """A component-store generator: checks the card before queuing, and a
+        gated-download error from it is about a store model."""
         return self.backend == "local" and self.category == "image"
 
     @property
     def prompt_chars(self) -> int | None:
-        """The longest prompt the executor accepts: the Remote GPU worker refuses
-        a longer one (`worker/api.py` `Prompt`); a local pipeline takes any."""
+        """The longest prompt the kind accepts. The large-pipeline kinds have
+        always refused more than 2000 characters, and stored jobs and clients
+        were built against that; the store models take any."""
         return REMOTE_PROMPT_CHARS if self.backend == "remote" else None
 
     @property
@@ -104,8 +109,8 @@ class Executor:
 
     @property
     def host_runnable(self) -> bool:
-        """A local kind a connected session host may run with `device: "remote"`."""
-        return self.backend == "local" and not self.host_refusal
+        """A kind a connected session host may run with `device: "remote"`."""
+        return not self.host_refusal
 
 
 EXECUTORS: tuple[Executor, ...] = (
@@ -202,25 +207,24 @@ def executor_for(operation: str, backend: str) -> Executor | None:
 def device(kind: str, params: Mapping[str, Any] | None = None) -> Backend:
     """Where a job runs, which is also its queue lane.
 
-    `params["device"]` chooses for a kind whose executor runs locally; absent,
-    or on a kind only the Remote GPU worker runs, the executor's backend
-    answers, so every job stored before the key existed replays as it did.
-    An unknown kind keeps the remote lane.
+    `params["device"]` chooses; absent, the kind's default device answers, so
+    every job stored before the key existed replays where it ran (a stored
+    `image_colab` job still goes to the remote session). An unknown kind keeps
+    the remote lane.
     """
     row = _BY_KIND.get(kind)
     if row is None:
         return "remote"
     asked = (params or {}).get("device")
-    if row.backend == "local" and asked == "remote":
-        return "remote"
+    if asked in ("local", "remote") and not (asked == "remote" and row.host_refusal):
+        return asked
     return row.backend
 
 
 def on_host(kind: str, params: Mapping[str, Any] | None = None) -> bool:
-    """A local kind sent to a session host: the remote lane runs it through
-    `remote.client` instead of its handler."""
-    row = _BY_KIND.get(kind)
-    return row is not None and row.backend == "local" and device(kind, params) == "remote"
+    """A job the remote session runs: the remote lane sends it through
+    `remote.client` instead of calling its handler here."""
+    return kind in _BY_KIND and device(kind, params) == "remote"
 
 
 def handler(kind: str) -> Callable[..., Any] | None:

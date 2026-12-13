@@ -43,7 +43,6 @@ SWEEP_EVERY = 600.0
 _TERMINAL = frozenset({JobStatus.done.value, JobStatus.error.value, JobStatus.canceled.value})
 _SUFFIX = re.compile(r"\.[a-z0-9]{1,8}")
 _CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{16,96}")
-_STRIPPED = ("device",)
 
 _OUTPUT_SHA: dict[int, str] = {}
 _LOCK = threading.Lock()
@@ -67,7 +66,7 @@ def files_dir() -> Path:
 
 # ---- what this host can do ------------------------------------------------------------
 def runnable_kinds() -> list[str]:
-    """Local kinds this install could run now for a client."""
+    """Kinds this install could run now for a client."""
     from ..routers import tools
     from ..variant_sets.operations import registry_specs
 
@@ -83,25 +82,46 @@ def runnable_kinds() -> list[str]:
 
 
 def model_slots() -> dict[str, str]:
-    from ..generators import variants
+    from ..generators import pipelines, variants
 
-    return {v.name: variants.repo_of(v) for v in variants.available("local")}
+    return {**{v.name: variants.repo_of(v) for v in variants.available("local")},
+            **pipelines.model_slots()}
+
+
+_VIDEO_KINDS = frozenset({"t2v", "i2v"})
 
 
 def resolved_model(kind: str, params: Mapping[str, Any]) -> str | None:
-    """The repo a model-keyed kind would load here, None for the rest."""
-    row = operations.find(kind)
-    if row is None or not row.model_keyed:
-        return None
-    from ..generators import variants
+    """The repo a job of `kind` would load on this install, None when it loads none.
 
-    return variants.resolve(params.get("model_variant"), lane=row.variant_lane)
+    The client sends its own answer and a host refuses to run a different model,
+    so both sides must ask this one function.
+    """
+    row = operations.find(kind)
+    if row is None:
+        return None
+    from ..generators import pipelines, variants
+
+    if row.model_keyed:
+        return variants.resolve(params.get("model_variant"), lane=row.variant_lane)
+    if row.backend == "remote" and row.operation in ("edit", "inpaint"):
+        return settings.qwen_edit_model
+    if row.backend == "remote" and row.output == "video":
+        engine = str(params.get("engine") or "wan") if kind in _VIDEO_KINDS else "wan"
+        return pipelines.video_model_for(engine) or None
+    if kind == "detail":
+        from ..routers.tools import detail_model
+
+        meta = params.get("src_meta")
+        return detail_model(dict(meta) if isinstance(meta, Mapping) else {})[0]
+    return None
 
 
 def health() -> dict[str, Any]:
     from ..backends.local import gpu_state
+    from ..generators import pipelines
     from ..generators.local_image import resident_models
-    from ..version import get_version
+    from ..version import build_id, get_version
 
     gpu = gpu_state()
     try:
@@ -111,11 +131,14 @@ def health() -> dict[str, Any]:
     return {
         "role": "session_host",
         "version": get_version(),
+        "build": build_id(),
         "device": {"name": gpu.get("device"), "vram_total_gb": gpu.get("vram_gb"),
                    "vram_free_gb": gpu.get("free_vram_gb")},
         "kinds": runnable_kinds(),
+        "features": pipelines.features(),
         "models": model_slots(),
-        "resident_models": list(resident_models()),
+        "resident_models": [*resident_models(), *pipelines.resident_models()],
+        "image_variant": pipelines.resident_image_variant(),
         "disk_free_gb": disk,
         "queue_depth": len(db.queued_jobs_for_lane()),
     }
@@ -269,7 +292,7 @@ def admit(kind: str, params: Mapping[str, Any], uploaded: Mapping[str, str],
     if kind not in runnable_kinds():
         raise RequestError(409, f"this session host cannot run {kind} now", code="unavailable",
                            field="kind")
-    clean = {key: value for key, value in params.items() if key not in _STRIPPED}
+    clean = {**params, "device": "local"}
     here = resolved_model(kind, clean)
     if here is not None and here != model:
         raise RequestError(
@@ -288,6 +311,11 @@ def owned(job_id: int) -> Job:
     if job is None or not (job.request_id or "").startswith(REQUEST_PREFIX):
         raise RequestError(404, "no such host job", code="not_found", field="job_id")
     return job
+
+
+def by_client(client_id: str) -> Job | None:
+    """The host job a client submitted under `client_id`, if it reached this host."""
+    return db.job_for_request(request_id_for(client_id))
 
 
 def owned_asset_path(asset_id: int) -> Path:

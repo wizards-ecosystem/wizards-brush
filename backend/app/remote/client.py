@@ -96,13 +96,14 @@ async def status(max_age: float = 15.0) -> dict[str, Any] | None:
 def blocker(kind: str, host: Mapping[str, Any] | None) -> str | None:
     """Why `kind` cannot be sent to the session host now, or None."""
     row = operations.find(kind)
-    if row is not None and row.host_refusal:
+    if row is None:
+        return f"{kind} is not a job kind."
+    if row.host_refusal:
         return f"{kind} cannot run on a session host: {row.host_refusal}"
-    if row is None or row.backend != "local":
-        return f"{kind} runs only on the Remote GPU worker; device does not apply to it."
     if host is None:
-        return ("No session host is connected. Start a Brush install with SESSION_HOST=true "
-                "and API_TOKEN set, and put its URL and token in Settings -> Connections.")
+        return ("No remote session is connected. Start a Brush install with SESSION_HOST=true "
+                "and API_TOKEN set, and put its URL and token in Settings -> Connections, or "
+                "send params.device = \"local\" to run it on this machine.")
     if kind not in (host.get("kinds") or []):
         return f"The connected session host cannot run {kind} now."
     return None
@@ -222,13 +223,9 @@ def outgoing(kind: str, params: Mapping[str, Any]) -> tuple[dict[str, Any], dict
                 raise RuntimeError(f"{key}: an input file is missing from disk; if this is a "
                                    "rerun, the original upload may have been swept.")
             inputs[raw] = path
-    row = operations.executor(kind)
-    model = None
-    if row.model_keyed:
-        from ..generators import variants
+    from .host import resolved_model
 
-        model = variants.resolve(params.get("model_variant"), lane=row.variant_lane)
-    return sent, inputs, adapters, model
+    return sent, inputs, adapters, resolved_model(kind, params)
 
 
 def _client_id(job_id: int) -> str:
@@ -455,3 +452,20 @@ def _ack(http: httpx.Client, host_job: int) -> None:
         _call(http, "POST", f"/api/host/jobs/{host_job}/ack", limit=MAX_CONTROL_RESPONSE_BYTES)
     except Exception:
         logger.debug("ack of host job %s failed", host_job, exc_info=True)
+
+
+def abandon(client_id: str) -> bool:
+    """Cancel and acknowledge on the remote session a job this install stopped
+    tracking when it restarted, by the request id stored before submitting.
+    Best effort: startup must not wait on a session that is gone."""
+    from ..remote_gpu_client import MAX_CONTROL_RESPONSE_BYTES
+
+    try:
+        with _session() as http:
+            code, data = _call(http, "POST", f"/api/host/requests/{client_id}/ack",
+                               limit=MAX_CONTROL_RESPONSE_BYTES)
+        return code == 200 and bool(_json(data).get("found"))
+    except Exception:
+        logger.debug("abandoning host request %s failed", client_id, exc_info=True)
+        return False
+

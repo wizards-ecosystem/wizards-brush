@@ -178,13 +178,13 @@ async def lifespan(app: FastAPI):
     if abandoned_remote:
         import asyncio
 
-        from .remote_gpu_client import cancel_remote_identity
+        from .remote.client import abandon
 
         reclaimed = await asyncio.gather(*(
-            asyncio.to_thread(cancel_remote_identity, token, client_id)
-            for _job_id, token, client_id in abandoned_remote
+            asyncio.to_thread(abandon, client_id)
+            for _job_id, _token, client_id in abandoned_remote if client_id
         ))
-        logger.info("reclaimed %d/%d interrupted Remote GPU job(s)",
+        logger.info("canceled %d/%d interrupted remote session job(s)",
                     sum(bool(done) for done in reclaimed), len(abandoned_remote))
     start_all()
     # After the lanes exist: anything still queued never started, so it survives

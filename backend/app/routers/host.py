@@ -115,6 +115,16 @@ async def ack(job_id: int) -> dict[str, Any]:
     return {"job_id": job_id, "acked": True}
 
 
+@router.post("/requests/{client_id}/ack", responses=error_responses(400))
+async def ack_request(client_id: str) -> dict[str, Any]:
+    """Cancel and acknowledge by the client's request id: a restarted client has
+    no host job id, only the request id it stored before submitting."""
+    job = host.by_client(client_id)
+    if job is not None:
+        await asyncio.to_thread(host.ack, job)
+    return {"request_id": client_id, "found": job is not None}
+
+
 @router.get("/assets/{asset_id}/file", responses=error_responses(404))
 async def asset_file(asset_id: int) -> FileResponse:
     path = host.owned_asset_path(asset_id)

@@ -37,7 +37,7 @@ def test_every_kind_has_one_executor_and_every_surface_agrees(client, monkeypatc
     for kind, spec in specs.items():
         row = operations.executor(kind)
         assert spec["output"] == row.output
-        assert spec["needs_remote"] == (row.backend == "remote")
+        assert spec["default_device"] == row.backend
     for target in ("local", "remote"):
         offered, kinds = targets._kinds_for(target, specs)
         live = [e for e in generators if e.backend == target and e.kind in specs]

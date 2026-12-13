@@ -38,7 +38,14 @@ from ..model_sources import revision_for
 from ..modelprobe import short_name
 from ..utils.io import fit_image
 from . import components, offload
-from .base import GPU_LOCK, LoadReporter, dims_for_ratio, res_for, setup_hf_env
+from .base import (
+    GPU_LOCK,
+    LoadReporter,
+    claim_device,
+    dims_for_ratio,
+    res_for,
+    setup_hf_env,
+)
 from .components import Assembly
 
 logger = log.get("local_image")
@@ -128,7 +135,7 @@ def resolve_model(variant: str | None) -> str:
 
 
 def free_all(reason: str = "") -> None:
-    """Drop every resident component and release the GPU allocator's cache.
+    """Drop every resident component and large pipeline, and release the allocator's cache.
 
     Called after an out-of-memory failure, and by training before it takes the
     whole card (`reason` says which, for the log). Without it the next job
@@ -137,10 +144,22 @@ def free_all(reason: str = "") -> None:
     request. The shared device lock makes this atomic with a local generation;
     it is an RLock so the local OOM path can enter it again.
     """
+    from . import pipelines
+
     with GPU_LOCK:
+        pipelines.evict()
         _STORE.clear()
         _free()
     logger.info("released resident models%s", f": {reason}" if reason else "")
+
+
+def release_store() -> None:
+    """Drop the component store's models and release the allocator's cache."""
+    with GPU_LOCK:
+        if not _STORE.resident_models() and not _STORE.residents():
+            return
+        _STORE.clear()
+        _free()
 
 
 def resident_models() -> tuple[str, ...]:
@@ -493,6 +512,7 @@ def _get(
 
     rep = report or LoadReporter(None)
     with _LOAD_LOCK:
+        claim_device("store")
         resolved = q.resolve_backend(model)
         quant = "4bit" if force_base and resolved == "nunchaku" else resolved
         lay = _layout(model, quant, local_files_only=local_files_only)

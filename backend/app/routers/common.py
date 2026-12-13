@@ -380,7 +380,7 @@ async def _create_and_enqueue(
     )
     if not created:
         return job, False
-    if record_history:
+    if record_history and not _for_client(request_id):
         # Record the prompt for history/recall (no-op for tool jobs with no prompt).
         with contextlib.suppress(Exception):  # history is best-effort, never block a job
             db.add_history(kind, params.get("prompt", ""), params.get("negative_prompt", ""), params)
@@ -722,9 +722,10 @@ def persist_image(img: Image.Image, *, job_id: int, generator: str, meta: dict, 
                          content_hash=saved.content_hash, size_bytes=saved.size_bytes,
                          mime_type="image/png")
     assert asset.id is not None
-    _enrich(asset.id)
-    if generator != "mask":
-        _evaluate(asset.id)
+    if not _job_for_client(job_id):
+        _enrich(asset.id)
+        if generator != "mask":
+            _evaluate(asset.id)
     _announce_asset(asset.id, job_id, "image")
     return asset.id
 
@@ -757,6 +758,19 @@ def _honest_meta(meta: dict, job_id: int, params: dict[str, Any] | None = None) 
     kept["ignored_params"] = ignored
     logger.debug("job %s: params sent but never read: %s", job_id, ignored)
     return kept
+
+
+def _for_client(request_id: str | None) -> bool:
+    """A session host's job for a client: the client adopts its outputs and runs
+    history, captions and checks on its own copies, so the host runs none."""
+    from ..remote.host import REQUEST_PREFIX
+
+    return bool(request_id) and str(request_id).startswith(REQUEST_PREFIX)
+
+
+def _job_for_client(job_id: int) -> bool:
+    job = db.get_job(job_id)
+    return job is not None and _for_client(job.request_id)
 
 
 def _enrich(asset_id: int) -> None:
@@ -834,7 +848,8 @@ def persist_video_file(src: Path, *, job_id: int, generator: str, meta: dict, ta
     if settings.effective_bool("embed_metadata"):
         _write_video_sidecar(path, asset_id=asset.id, job_id=job_id, generator=generator,
                              width=w, height=h, content_hash=digest, meta=meta)
-    _enrich(asset.id)
+    if not _job_for_client(job_id):
+        _enrich(asset.id)
     _announce_asset(asset.id, job_id, "video")
     return asset.id
 

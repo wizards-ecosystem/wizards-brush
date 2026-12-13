@@ -1,26 +1,42 @@
-"""Shared generator helpers: HF env setup and the resolution table.
-
-The `_RES` table and `res_for()` are shared with the Remote GPU worker so
-local + remote pipelines agree on dimensions.
-"""
+"""Shared generator helpers: the device lock and its owner, HF env setup and the
+resolution table."""
 from __future__ import annotations
 
 import contextlib
 import os
 import threading
 from collections.abc import Callable
+from typing import Literal
 
 from ..config import settings
 
-# Single mutex for ALL local-GPU work (generate + upscale + face-restore).
+# Single mutex for ALL GPU work on this machine (generate + upscale + face-restore).
 # The local and remote job lanes run in parallel, but only one GPU op may run at
-# a time — this prevents two pipelines colliding on the 16 GB card. Remote A100
-# jobs hold no GPU, so they never contend for this lock.
+# a time. Jobs sent to a session host hold no GPU here, so they never contend.
 # Re-entrant because a local generation may classify its own OOM and call the
 # global cleanup while it already owns the device.  Cleanup from the remote
 # lane waits here instead of clearing the resident state underneath an active
 # local generation.
 GPU_LOCK = threading.RLock()
+
+
+def claim_device(owner: Literal["store", "pipelines"]) -> None:
+    """Make `owner` the only model manager holding GPU memory before it loads.
+
+    Two managers share the card: the component store (`local_image`), which
+    keeps several smaller models resident, and the large pipelines
+    (`pipelines`), which hold one 20-58 GB model whole. Each calls this before
+    a load, so neither plans against memory the other is holding.
+    """
+    with GPU_LOCK:
+        if owner == "store":
+            from . import pipelines
+
+            pipelines.evict()
+        else:
+            from . import local_image
+
+            local_image.release_store()
 
 # (resolution, orientation) -> (width, height). From videogenerator.ipynb.
 # Still used by video (Wan has specific supported sizes) and for legacy job rerun.

@@ -92,19 +92,28 @@ def _face_handler(job_id: int, p: dict, cb: ProgressCb) -> dict:
     return {"asset_ids": [aid]}
 
 
-def _detail_handler(job_id: int, p: dict, cb: ProgressCb) -> dict:
+def detail_model(src_meta: dict) -> tuple[str, bool]:
+    """(the model the detail tool refines with, whether it made the image).
+
+    The model that made the image when it is still a configured local variant;
+    the default instead would silently change both the model and its CFG/step
+    recipe. A session host runs the tool only when it resolves the same model.
+    """
     from ..config import settings
-    from ..generators import detailer, variants
+    from ..generators import variants
+
+    src_model = str(src_meta.get("model", ""))
+    same_model = bool(variants.by_repo(src_model))
+    return (src_model if same_model else settings.local_image_model), same_model
+
+
+def _detail_handler(job_id: int, p: dict, cb: ProgressCb) -> dict:
+    from ..generators import detailer
 
     cb(0.1, "detecting regions …")
     src_meta = p.get("src_meta", {})
     warnings: list[str] = []
-    # Refine with the model that made the image when it is still a configured
-    # local variant — using the default instead would silently change both the
-    # model and its CFG/step recipe.
-    src_model = str(src_meta.get("model", ""))
-    same_model = bool(variants.by_repo(src_model))
-    model = src_model if same_model else settings.local_image_model
+    model, same_model = detail_model(src_meta)
     src = _src_image(p)
     denoise = as_float(p.get("denoise"), 0.35, 0.1, 0.9)
     targets = tuple(p.get("targets") or ["face"])
@@ -167,24 +176,12 @@ def _interpolate_handler(job_id: int, p: dict, cb: ProgressCb) -> dict:
 def _extend_handler(job_id: int, p: dict, cb: ProgressCb) -> dict:
     from ..config import settings
     from ..generators import postprocess as pp
-    from ..remote_gpu_client import run_remote, save_remote_video
-    from ..utils.io import last_frame_png_b64, require_video_output_space
+    from ..utils.io import last_frame_png, require_video_output_space
+    from .videos import _frame_from_png, _render
+
     src = _src_video(p)
     cb(0.05, "extracting last frame …")
-    last_b64 = last_frame_png_b64(src)
-    body = {
-        "prompt": p["prompt"], "negative_prompt": p["negative_prompt"],
-        "num_frames": p["num_frames"], "steps": p["steps"], "guidance": p["guidance"],
-        "fps": p["fps"], "seed": p["seed"],
-        # Match the source clip — a 720p extension of a 480p clip can't concat.
-        "resolution": p.get("resolution", "720p"),
-        "orientation": p.get("orientation", "portrait"),
-        "image_b64": last_b64, "speed": bool(p.get("speed_mode", False)),
-    }
-    resp = run_remote("/i2v", body,
-                      progress_cb=lambda f, m, preview=None: cb(
-                          0.05 + 0.75 * f, m, preview=preview), job_id=job_id)
-    cb(0.85, "stitching …")
+    first = _frame_from_png(last_frame_png(src))
     settings.ensure_dirs()
     seg = settings.videos_dir / f"_seg_{job_id}_ext.mp4"
     concat = settings.videos_dir / f"_concat_{job_id}.mp4"
@@ -199,7 +196,13 @@ def _extend_handler(job_id: int, p: dict, cb: ProgressCb) -> dict:
         },
     )
     try:
-        save_remote_video(resp["video_b64"], seg)
+        # The extension is rendered at the source clip's resolution and
+        # orientation, or the two cannot be concatenated.
+        _render(job_id, "i2v", {**p, "engine": "wan"},
+                lambda f, m, preview=None: cb(0.05 + 0.75 * f, m, preview=preview),
+                prompt=p["prompt"], negative=p["negative_prompt"], seed=int(p["seed"]),
+                out=seg, image=first)
+        cb(0.85, "stitching …")
         require_video_output_space(settings.videos_dir, [src, seg])
         pp.concat_videos([src, seg], concat)
         # Persist by moving the file — the stitched clip never rides through RAM.

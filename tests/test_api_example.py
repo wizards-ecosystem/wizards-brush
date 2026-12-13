@@ -1,22 +1,23 @@
 """scripts/api_example.py, run for real against the app in-process.
 
 The example is documentation that executes: if the API it demonstrates drifts,
-this fails. Only the Remote GPU is stood in for — the jobs go through the real
-queue, the real edit handler, finishing, validation, the Variant Set listener
-and the ZIP export.
+this fails. Only the remote session and the edit model are stood in for: the
+remote lane runs the real edit handler in this process with the pipeline
+stubbed, so the jobs go through the real queue, the real edit handler,
+finishing, validation, the Variant Set listener and the ZIP export.
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import importlib.util
-import io
 import zipfile
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
-from backend.app import remote_gpu_client
+from backend.app import operations, queue
+from backend.app.generators import pipelines
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -29,20 +30,20 @@ def _example():
     return module
 
 
-def _fake_remote(path, payload, progress_cb=None, **_kwargs):
-    assert path == "/edit"
-    source = Image.open(io.BytesIO(base64.b64decode(payload["images_b64"][0]))).convert("RGB")
-    shade = hashlib.sha256(payload["prompt"].encode()).digest()
-    out = Image.new("RGB", source.size, tuple(shade[:3]))
-    if progress_cb:
-        progress_cb(1.0, "done")
-    buf = io.BytesIO()
-    out.save(buf, "PNG")
-    return {"image_b64": base64.b64encode(buf.getvalue()).decode()}
+def _fake_edit(images, *, prompt, cb, **_kwargs):
+    shade = hashlib.sha256(prompt.encode()).digest()
+    cb(1.0, "done")
+    return Image.new("RGB", images[0].size, tuple(shade[:3]))
 
 
-def test_the_documented_round_trip_works(client, monkeypatch, tmp_path):
-    monkeypatch.setattr(remote_gpu_client, "run_remote", _fake_remote)
+@pytest.fixture()
+def session_here(monkeypatch):
+    """The remote session is this process: its lane runs the kind's handler."""
+    monkeypatch.setattr(queue, "_host_handler", operations.handler)
+    monkeypatch.setattr(pipelines, "edit_image", _fake_edit)
+
+
+def test_the_documented_round_trip_works(client, session_here, tmp_path):
     photo = tmp_path / "photo.png"
     Image.new("RGBA", (96, 64), (200, 120, 40, 255)).save(photo)
 
@@ -62,8 +63,7 @@ def test_the_documented_round_trip_works(client, monkeypatch, tmp_path):
     assert {"slate-blue/front.png", "moss-green/side.png"} <= members
 
 
-def test_rerunning_with_the_same_tag_does_not_duplicate_work(client, monkeypatch, tmp_path):
-    monkeypatch.setattr(remote_gpu_client, "run_remote", _fake_remote)
+def test_rerunning_with_the_same_tag_does_not_duplicate_work(client, session_here, tmp_path):
     photo = tmp_path / "photo.png"
     Image.new("RGB", (64, 64), (10, 200, 90)).save(photo)
     example = _example()

@@ -31,7 +31,7 @@ def test_completed_cpu_probe_disables_only_local_generators(monkeypatch):
     monkeypatch.setattr(local, "_DEVICE", ("CPU only", 0.0))
     entries = registry()
     local_entries = [entry for entry in entries if entry.get("device") == "local"]
-    remote_entries = [entry for entry in entries if entry.get("needs_remote")]
+    remote_entries = [entry for entry in entries if entry.get("default_device") == "remote"]
     assert local_entries and all("CUDA GPU" in entry["unavailable_reason"] for entry in local_entries)
     assert remote_entries and all("unavailable_reason" not in entry for entry in remote_entries)
 
@@ -96,7 +96,21 @@ def test_image_inputs_shape():
             assert e["image_inputs"][0]["name"] == "image"  # slot 1 back-compat
 
 
-# --- capability gating: the UI must not offer what the A100 cannot do -------
+# --- capability gating: the UI must not offer what the device cannot do -----
+def _session(monkeypatch, features) -> None:
+    """A connected remote session reporting `features`."""
+    from backend.app.remote import client
+
+    monkeypatch.setattr(client, "last_host",
+                        lambda: {"role": "session_host", "features": sorted(features)})
+
+
+def _no_session(monkeypatch) -> None:
+    from backend.app.remote import client
+
+    monkeypatch.setattr(client, "last_host", lambda: None)
+
+
 def _speed_controls(spec_id: str) -> bool:
     from backend.app.generators.registry import registry
 
@@ -104,14 +118,12 @@ def _speed_controls(spec_id: str) -> bool:
     return any(c["name"] == "speed_mode" for c in spec["controls"])
 
 
-def test_speed_falls_back_to_configured_before_any_session_answers(monkeypatch):
-    """Unknown != unsupported. Hiding a control from someone who simply has not
-    started their notebook is worse than showing one the A100 will reject."""
+def test_without_a_session_speed_follows_this_installs_configuration(monkeypatch):
+    """With no remote session these kinds run here, so this install's own
+    Lightning settings decide."""
     import backend.app.generators.registry as reg
-    from backend.app import backends
 
-    monkeypatch.setattr(reg, "remote_gpu_seen", lambda: False)
-    monkeypatch.setattr(backends.REMOTE_GPU, "features", frozenset)
+    _no_session(monkeypatch)
     monkeypatch.setattr(reg.settings, "image_lightning_lora", "lightx2v/Qwen-Image-2512-Lightning")
     monkeypatch.setattr(reg.settings, "edit_lightning_lora", "")
     assert _speed_controls("image_colab") is True
@@ -130,30 +142,26 @@ def test_a_connected_session_without_the_lora_hides_speed(monkeypatch):
     and the UI offered ⚡ anyway — so the backend clamped to 4 steps / CFG 1.0
     and a non-distilled model returned noise with no error anywhere."""
     import backend.app.generators.registry as reg
-    from backend.app import backends
 
     monkeypatch.setattr(reg.settings, "image_lightning_lora", "lightx2v/Qwen-Image-2512-Lightning")
     monkeypatch.setattr(reg.settings, "edit_lightning_lora",
                         "lightx2v/Qwen-Image-Edit-2511-Lightning")
-    monkeypatch.setattr(reg, "remote_gpu_seen", lambda: True)
-    monkeypatch.setattr(backends.REMOTE_GPU, "features", lambda: frozenset({"preview", "cancel", "edit"}))
+    _session(monkeypatch, {"preview", "cancel", "edit"})
     assert _speed_controls("image_colab") is False
     assert _speed_controls("image_edit") is False
 
 
 def test_a_connected_session_reporting_the_feature_shows_speed(monkeypatch):
     import backend.app.generators.registry as reg
-    from backend.app import backends
 
     monkeypatch.setattr(reg.settings, "image_lightning_lora", "")
     monkeypatch.setattr(reg.settings, "edit_lightning_lora", "")
-    monkeypatch.setattr(reg, "remote_gpu_seen", lambda: True)
-    monkeypatch.setattr(backends.REMOTE_GPU, "features", lambda: frozenset({"speed_image"}))
+    _session(monkeypatch, {"speed_image"})
     # reported by the live session, so offered even though .env says otherwise
     assert _speed_controls("image_colab") is True
     assert _speed_controls("image_edit") is False
 
-    monkeypatch.setattr(backends.REMOTE_GPU, "features", lambda: frozenset({"speed_edit"}))
+    _session(monkeypatch, {"speed_edit"})
     assert _speed_controls("image_colab") is False
     assert _speed_controls("image_edit") is True
 
@@ -161,11 +169,9 @@ def test_a_connected_session_reporting_the_feature_shows_speed(monkeypatch):
 def test_colab_picker_hides_an_alt_slot_missing_from_the_live_worker(monkeypatch):
     """An old worker must never map an unknown custom slot to its base model."""
     import backend.app.generators.registry as reg
-    from backend.app import backends
 
     monkeypatch.setattr(reg.settings, "a100_image_model_alt", "vendor/alternate")
-    monkeypatch.setattr(reg, "remote_gpu_seen", lambda: True)
-    monkeypatch.setattr(backends.REMOTE_GPU, "features", lambda: frozenset({"preview"}))
+    _session(monkeypatch, {"preview"})
 
     assert reg._remote_model_picker() == []
     guidance = reg._guid_remote_image()
@@ -174,18 +180,16 @@ def test_colab_picker_hides_an_alt_slot_missing_from_the_live_worker(monkeypatch
 
 def test_hunyuan_engine_control_follows_the_live_session(monkeypatch):
     import backend.app.generators.registry as reg
-    from backend.app import backends
 
     def engine_offered() -> bool:
         spec = next(s for s in reg.registry() if s["id"] == "t2v")
         return any(c["name"] == "engine" for c in spec["controls"])
 
     monkeypatch.setattr(reg.settings, "hunyuan_video_model", "tencent/HunyuanVideo")
-    monkeypatch.setattr(reg, "remote_gpu_seen", lambda: True)
-    monkeypatch.setattr(backends.REMOTE_GPU, "features", lambda: frozenset({"preview"}))
+    _session(monkeypatch, {"preview"})
     assert engine_offered() is False, "session did not report hunyuan"
 
-    monkeypatch.setattr(backends.REMOTE_GPU, "features", lambda: frozenset({"hunyuan"}))
+    _session(monkeypatch, {"hunyuan"})
     assert engine_offered() is True
 
 
@@ -442,31 +446,32 @@ def test_the_last_frame_slot_follows_real_flf2v_support(monkeypatch):
     last frame produced pixel-identical video, mean abs diff 0.000. Offering the
     slot there means half the user's input silently goes nowhere."""
     import backend.app.generators.registry as reg
-    from backend.app import backends
 
     def slots() -> list[str]:
         spec = next(s for s in reg.registry() if s["id"] == "i2v")
         return [i["name"] for i in spec["image_inputs"]]
 
-    monkeypatch.setattr(reg, "remote_gpu_seen", lambda: True)
 
-    monkeypatch.setattr(backends.REMOTE_GPU, "features", lambda: frozenset({"flf2v"}))
+    _session(monkeypatch, {"flf2v"})
     assert "last_frame" in slots()
 
-    monkeypatch.setattr(backends.REMOTE_GPU, "features", lambda: frozenset({"preview", "cancel"}))
+    _session(monkeypatch, {"preview", "cancel"})
     assert "last_frame" not in slots(), "offered FLF2V against a model that ignores it"
 
 
-def test_last_frame_is_offered_before_a_session_answers(monkeypatch):
-    """Unknown is not unsupported — hiding it from someone who has not started
-    their notebook is worse than the A100 rejecting it with a clear message."""
+def test_without_a_session_the_last_frame_follows_this_installs_model(monkeypatch):
     import backend.app.generators.registry as reg
-    from backend.app import backends
+    from backend.app.generators import pipelines
 
-    monkeypatch.setattr(reg, "remote_gpu_seen", lambda: False)
-    monkeypatch.setattr(backends.REMOTE_GPU, "features", frozenset)
-    spec = next(s for s in reg.registry() if s["id"] == "i2v")
-    assert "last_frame" in [i["name"] for i in spec["image_inputs"]]
+    def slots() -> list[str]:
+        spec = next(s for s in reg.registry() if s["id"] == "i2v")
+        return [i["name"] for i in spec["image_inputs"]]
+
+    _no_session(monkeypatch)
+    monkeypatch.setattr(pipelines, "supports_flf2v", lambda model: True)
+    assert "last_frame" in slots()
+    monkeypatch.setattr(pipelines, "supports_flf2v", lambda model: False)
+    assert "last_frame" not in slots()
 
 
 # --- sampler selection -----------------------------------------------------
@@ -559,22 +564,20 @@ def test_engine_control_lists_only_engines_the_session_reports(monkeypatch):
     """Offering an engine whose model was never configured queues a job that
     fails on load, minutes later, after evicting the resident pipeline."""
     import backend.app.generators.registry as reg
-    from backend.app import backends
 
     def engines():
         spec = next(s for s in reg.registry() if s["id"] == "t2v")
         ctl = next((c for c in spec["controls"] if c["name"] == "engine"), None)
         return ctl["options"] if ctl else None
 
-    monkeypatch.setattr(reg, "remote_gpu_seen", lambda: True)
 
-    monkeypatch.setattr(backends.REMOTE_GPU, "features", lambda: frozenset({"preview"}))
+    _session(monkeypatch, {"preview"})
     assert engines() is None, "wan-only session should not show an engine picker"
 
-    monkeypatch.setattr(backends.REMOTE_GPU, "features", lambda: frozenset({"ltx"}))
+    _session(monkeypatch, {"ltx"})
     assert engines() == ["wan", "ltx"]
 
-    monkeypatch.setattr(backends.REMOTE_GPU, "features", lambda: frozenset({"hunyuan", "ltx"}))
+    _session(monkeypatch, {"hunyuan", "ltx"})
     assert engines() == ["wan", "hunyuan", "ltx"]
 
 

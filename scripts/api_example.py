@@ -13,8 +13,9 @@ Usage (with the app running, `make start` or `make dev`):
     python scripts/api_example.py path/to/photo.png --out api-example-output
     python scripts/api_example.py photo.png --url http://127.0.0.1:8000 --token "$API_TOKEN"
 
-The edit runs on the Remote GPU lane (Image Edit), so a connected worker is
-needed for the jobs to succeed; everything else runs locally. `run()` takes any
+The edit (Image Edit) runs on its default device, the remote session, so a
+connected session host is needed for the jobs to succeed; everything else runs
+locally. `run()` takes any
 httpx-compatible client, which is how the test suite exercises this file
 against the real app in-process.
 """

@@ -150,30 +150,46 @@ def no_queue(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _remote_gpu_answers(request, monkeypatch):
-    """The suite has no Remote GPU worker. The job API and Variant Set creation
-    refuse remote work while it is offline, so it counts as connected unless a
-    test asks for the `remote_gpu_offline` fixture. Only the cached status the
-    gates read is replaced; remote_gpu_health() itself stays real."""
+    """The suite has no remote session. The job API and Variant Set creation
+    refuse remote work while none is connected, so one counts as connected,
+    able to run every kind a session host may, unless a test asks for the
+    `remote_gpu_offline` fixture. Only the status the gates await is replaced:
+    the cached health the forms read (`client.last_host`) stays empty, so
+    forms describe this machine, and remote_gpu_health() itself stays real."""
     if "remote_gpu_offline" in request.fixturenames:
         return
-    from backend.app import remote_gpu_client
+    from backend.app import operations, remote_gpu_client
+    from backend.app.remote import client
+
+    answer = {"connected": True, "url": "http://remote-gpu.test", "reason": ""}
+    host = {"role": "session_host", "kinds": list(operations.kinds(
+        lambda e: e.host_runnable)), "features": []}
 
     async def online(max_age: float = 15.0) -> dict:
-        return {"connected": True, "url": "http://remote-gpu.test", "reason": ""}
+        return answer
+
+    async def status(max_age: float = 15.0) -> dict:
+        return client.last_host() or host
 
     monkeypatch.setattr(remote_gpu_client, "remote_gpu_status", online)
+    monkeypatch.setattr(client, "status", status)
 
 
 @pytest.fixture()
 def remote_gpu_offline(monkeypatch):
-    """The Remote GPU's worker does not answer."""
+    """No remote session answers."""
     from backend.app import remote_gpu_client
+    from backend.app.remote import client
 
     async def offline(max_age: float = 15.0) -> dict:
         return {"connected": False, "url": "http://remote-gpu.test",
                 "reason": "[Errno -2] Name or service not known"}
 
+    async def status(max_age: float = 15.0) -> None:
+        return None
+
     monkeypatch.setattr(remote_gpu_client, "remote_gpu_status", offline)
+    monkeypatch.setattr(client, "status", status)
 
 
 def _settle_leftover_jobs() -> None:
