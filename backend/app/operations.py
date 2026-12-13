@@ -61,6 +61,9 @@ class Executor:
     download before queuing. `fans_out` splits a combinatorial prompt into
     jobs; `gridable` may be an X/Y grid cell. `composite` output keeps real
     source pixels (IPTC). A `set_note` lets a Variant Set stage drive it.
+    `host_handler` runs a job of the kind sent to the session host here, in place
+    of the generic `remote.client.run`, when its work is not image or video
+    outputs.
     """
     kind: str
     operation: str
@@ -77,6 +80,7 @@ class Executor:
     composite: bool = False
     set_note: str = ""
     host_refusal: str = ""
+    host_handler: str = ""
 
     @property
     def variant_lane(self) -> str:
@@ -173,10 +177,7 @@ EXECUTORS: tuple[Executor, ...] = (
              "routers.tools:_extend_handler", Inputs(1, 1, image_kind="video"),
              composite=True),
     Executor("adapter_train", "adapter_train", "local", "training", "adapter",
-             "training.job:run_training",
-             host_refusal="Training keeps its run state in this install's trainingrun table "
-                          "and its files under TRAINING_DIR, so it runs only on this "
-                          "machine's GPU."),
+             "training.job:run_training", host_handler="training.remote:run_on_host"),
 )
 
 _BY_KIND: dict[str, Executor] = {e.kind: e for e in EXECUTORS}
@@ -227,11 +228,20 @@ def on_host(kind: str, params: Mapping[str, Any] | None = None) -> bool:
     return kind in _BY_KIND and device(kind, params) == "remote"
 
 
+def _imported(dotted: str) -> Callable[..., Any]:
+    module, _, attr = dotted.partition(":")
+    found: Callable[..., Any] = getattr(importlib.import_module(f".{module}", __package__), attr)
+    return found
+
+
 def handler(kind: str) -> Callable[..., Any] | None:
     """The function that runs a job of `kind`, or None for an unknown kind."""
     row = _BY_KIND.get(kind)
-    if row is None:
-        return None
-    module, _, attr = row.handler.partition(":")
-    found: Callable[..., Any] = getattr(importlib.import_module(f".{module}", __package__), attr)
-    return found
+    return None if row is None else _imported(row.handler)
+
+
+def host_handler(kind: str) -> Callable[..., Any] | None:
+    """The kind's own runner for a job sent to the session host, or None when the
+    generic one serves it."""
+    row = _BY_KIND.get(kind)
+    return None if row is None or not row.host_handler else _imported(row.host_handler)

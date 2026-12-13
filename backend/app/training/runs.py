@@ -22,6 +22,9 @@ PHASES = ("queued", "preparing", "caching", "training", "evaluating", "attaching
 ENDINGS = ("failed", "canceled")
 STATUSES = (*PHASES, *ENDINGS)
 ACTIVE = frozenset(PHASES[:-1])
+# The request id of a run a session host keeps for a client's run (`hosted`):
+# not this install's run, so never listed here.
+HOSTED_PREFIX = "client-run:"
 
 
 class TransitionError(RuntimeError):
@@ -73,7 +76,10 @@ def by_request(request_id: str) -> TrainingRun | None:
 
 def listing(set_id: int | None = None) -> list[TrainingRun]:
     with db.session() as s:
-        query = select(TrainingRun).order_by(col(TrainingRun.id).desc())
+        query = select(TrainingRun).where(
+            col(TrainingRun.request_id).is_(None)
+            | ~col(TrainingRun.request_id).startswith(HOSTED_PREFIX)
+        ).order_by(col(TrainingRun.id).desc())
         if set_id is not None:
             query = query.where(TrainingRun.set_id == set_id)
         return list(s.exec(query))
@@ -172,6 +178,8 @@ def view(row: TrainingRun) -> dict[str, Any]:
         "target_model": {"id": row.target_model, "revision": row.target_revision},
         "status": effective_status(row),
         "phase": row.status,
+        "device": (str(job.params.get("device") or "local") if job is not None
+                   else str(row.metrics.get("state_on") or "local")),
         "job": ({"id": job.id, "status": job.status, "progress": job.progress,
                  "message": redact_text(job.message)} if job is not None else None),
         "settings": row.settings,

@@ -670,6 +670,9 @@ def lane_of(job: Job) -> str:
 
 def _host_handler(kind: str) -> Handler:
     """A local kind sent to the connected session host instead of its handler."""
+    if (own := operations.host_handler(kind)) is not None:
+        return own
+
     def run(job_id: int, params: dict[str, Any], cb: ProgressCb) -> dict[str, Any]:
         from .remote import client
 
@@ -753,6 +756,11 @@ def cancel(job_id: int) -> bool:
         _notify_terminal(job_id)
         return True
     return False  # nothing to cancel — don't leak a flag for a job that won't run
+
+
+def cancel_requested(job_id: int) -> bool:
+    """A running job asked to stop that has not stopped yet."""
+    return job_id in _CANCELLED
 
 
 def skip(job_id: int) -> bool:

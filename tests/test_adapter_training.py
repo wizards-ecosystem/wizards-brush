@@ -1007,7 +1007,8 @@ def test_the_mcp_tool_says_a_run_is_long_and_holds_the_gpu():
             return next(t for t in (await mcp.list_tools()).tools if t.name == "training")
 
     tool = anyio.run(run)
-    assert "tens of minutes" in tool.description and "holds the local GPU" in tool.description
+    assert "tens of minutes" in tool.description and "holds the GPU" in tool.description
+    assert "device: local|remote" in tool.description
     assert set(tool.input_schema["properties"]) == {"action", "character", "run_id", "body",
                                                     "request_id"}
     assert tool.input_schema["properties"]["action"]["enum"] == [

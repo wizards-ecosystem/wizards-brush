@@ -66,6 +66,19 @@ def scan_image(image: Image.Image) -> FaceScan:
     return _scan(image)
 
 
+def scan_file(path: Path, label: str = "") -> FaceScan:
+    """The strongest face of an image file, uncached: the scan a library asset
+    gets, for a file that is not one (a session host's copy of a reference)."""
+    try:
+        with Image.open(path) as img:
+            img.load()
+            found = _scan(identity.as_rgb(img))
+    except OSError:
+        return FaceScan(label, "unreadable", error="the image could not be read")
+    found.label = label
+    return found
+
+
 def _pack(vector: Sequence[float] | None) -> bytes | None:
     if vector is None:
         return None
@@ -92,13 +105,9 @@ def _scan_asset(asset_id: int) -> FaceScan:
     asset = db.get_asset(asset_id)
     if asset is None or asset.kind != "image" or not asset.path:
         return FaceScan(str(asset_id), "unreadable", error="not a live image asset")
-    try:
-        with Image.open(Path(asset.path)) as img:
-            img.load()
-            found = _scan(identity.as_rgb(img))
-    except OSError:
-        return FaceScan(str(asset_id), "unreadable", error="the image could not be read")
-    found.label = str(asset_id)
+    found = scan_file(Path(asset.path), str(asset_id))
+    if found.error:
+        return found
     with db.session() as s:
         s.merge(FaceEmbedding(
             asset_id=asset_id, model=MODEL_ID, status=found.status,

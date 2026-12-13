@@ -1610,7 +1610,7 @@ def training_plan_view(plan: dict[str, Any]) -> dict[str, Any]:
         "rejected": [{"asset_id": i["asset_id"], "reason": i.get("reason", "")}
                      for i in data["items"] if i["role"] == "rejected"],
         "upscaled": [i["asset_id"] for i in data["items"] if i.get("upscale")],
-        "settings": plan["settings"], "trigger": plan["trigger"],
+        "settings": plan["settings"], "device": plan["device"], "trigger": plan["trigger"],
         "base_model": plan["base_model"], "target_model": plan["target_model"]["id"],
         "estimate_minutes": plan["estimate_minutes"],
         "peak_vram_gb": fit.get("peak_vram_gb"), "fits": fit["fits"],
@@ -1627,7 +1627,7 @@ def training_view(run: dict[str, Any], *, full: bool) -> dict[str, Any]:
     adapter = run.get("adapter")
     out: dict[str, Any] = {
         "id": run["id"], "character": run["reference_set"]["id"],
-        "status": run["status"], "phase": run["phase"],
+        "status": run["status"], "phase": run["phase"], "device": run["device"],
         "progress": round(float(job.get("progress") or 0.0), 3), "job_id": job.get("id"),
         "chosen": ({"step": run["chosen_step"], "scale": adapter["scale"] if adapter else None}
                    if run.get("chosen_step") is not None else None),
@@ -1648,6 +1648,7 @@ def training_view(run: dict[str, Any], *, full: bool) -> dict[str, Any]:
         "adapter": ({k: adapter[k] for k in ("resource", "family", "scale", "trigger",
                                               "attached_revision")} if adapter else None),
         "created_at": run["created_at"], "finished_at": run["finished_at"],
+        **({"restarts": run["metrics"]["restarts"]} if run["metrics"].get("restarts") else {}),
     })
     if evaluation:
         out["estimates"] = {
@@ -1664,7 +1665,11 @@ def training_view(run: dict[str, Any], *, full: bool) -> dict[str, Any]:
 
 async def training(action: str, character: int | None, run_id: int | None,
                    body: dict[str, Any] | None, request_id: str | None) -> dict[str, Any]:
-    from ..routers.training import TrainingCreateRequest, TrainingPlanRequest
+    from ..routers.training import (
+        TrainingCreateRequest,
+        TrainingPlanRequest,
+        TrainingResumeRequest,
+    )
     from ..training import runs, service
 
     if action == "plan":
@@ -1672,14 +1677,14 @@ async def training(action: str, character: int | None, run_id: int | None,
         planning = parse(TrainingPlanRequest, body)
         return _json(training_plan_view(await asyncio.to_thread(
             service.plan, set_id, planning.settings, planning.revision,
-            with_captions=planning.captions)))
+            with_captions=planning.captions, device=planning.device)))
     if action == "start":
         set_id = need(character, "character", action)
         made = parse(TrainingCreateRequest, body)
         started = await service.start(
             set_id, made.settings, made.revision,
             request_id=request_id or made.request_id,
-            caption_overrides=made.captions)
+            caption_overrides=made.captions, device=made.device)
         return _json({**training_view(started, full=False), "duplicate": started["duplicate"]})
     if action == "list":
         found = await asyncio.to_thread(lambda: [runs.view(r) for r in runs.listing(character)])
@@ -1689,7 +1694,8 @@ async def training(action: str, character: int | None, run_id: int | None,
         one = await asyncio.to_thread(lambda: runs.view(runs.require(rid)))
         return _json(training_view(one, full=True))
     if action == "resume":
-        return _json(training_view(await service.resume(rid), full=False))
+        resuming = parse(TrainingResumeRequest, body)
+        return _json(training_view(await service.resume(rid, resuming.device), full=False))
     if action == "cancel":
         row = await asyncio.to_thread(runs.require, rid)
         if row.job_id is None:

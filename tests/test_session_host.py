@@ -132,8 +132,10 @@ def test_device_absent_replays_every_kind_on_its_executor_backend():
         assert not op_registry.on_host(row.kind, {"device": "local"})
     assert op_registry.device("img2img", {"device": "remote"}) == "remote"
     assert op_registry.device("image_colab", {"device": "local"}) == "local"
-    assert op_registry.device("adapter_train", {"device": "remote"}) == "local"
-    assert not op_registry.executor("adapter_train").host_runnable
+    assert op_registry.device("adapter_train", {"run_id": 1}) == "local"
+    assert op_registry.device("adapter_train", {"run_id": 1, "device": "remote"}) == "remote"
+    assert op_registry.host_handler("upscale") is None
+    assert op_registry.host_handler("adapter_train") is not None
 
 
 def test_one_rule_names_the_params_that_carry_files():
@@ -297,7 +299,8 @@ def test_the_host_reads_only_files_it_was_sent(hosted):
     assert traversal.status_code == 400 and traversal.json()["field"] == "params.loras[0]"
 
     training = _submit(hosted, kind="adapter_train", params={"run_id": 1})
-    assert training.status_code == 400 and "TRAINING_DIR" in training.json()["detail"]
+    assert training.status_code == 409 and training.json()["code"] == "unavailable", \
+        "a host that cannot train now says so"
 
 
 def test_adapters_land_at_their_name_and_never_replace_another(hosted):

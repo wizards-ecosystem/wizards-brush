@@ -82,6 +82,11 @@ def runnable_kinds() -> list[str]:
                 out.append(row.kind)
         elif row.kind in specs and not specs[row.kind].get("unavailable_reason"):
             out.append(row.kind)
+        elif row.category == "training":
+            from ..training import hosted
+
+            if hosted.available():
+                out.append(row.kind)
     return out
 
 
@@ -106,6 +111,10 @@ def resolved_model(kind: str, params: Mapping[str, Any]) -> str | None:
         return None
     from ..generators import pipelines, variants
 
+    if row.category == "training":
+        from ..training import hosted
+
+        return hosted.target_for(params)
     if row.model_keyed:
         return variants.resolve(params.get("model_variant"), lane=row.variant_lane)
     if row.backend == "remote" and row.operation in ("edit", "inpaint"):
@@ -357,7 +366,22 @@ def admit(kind: str, params: Mapping[str, Any], uploaded: Mapping[str, str],
             suggestions=["Configure the same repo for that slot on both machines."])
     _rewrite_files(clean, uploaded)
     _place_loras(clean, loras)
+    if row.category == "training":
+        from ..training import hosted
+
+        clean = hosted.admit(clean)
     return clean
+
+
+def live_for(kind: str, params: Mapping[str, Any]) -> int | None:
+    """A live host job a new submission takes over instead of starting another:
+    a training run's job keeps running while its client reconnects."""
+    row = operations.find(kind)
+    if row is None or row.category != "training":
+        return None
+    from ..training import hosted
+
+    return hosted.live_job(params)
 
 
 def owned(job_id: int) -> Job:
@@ -412,7 +436,13 @@ def view(job: Job, preview_seq: int) -> dict[str, Any]:
 
     result = {k: v for k, v in job.result.items() if k not in ("asset_ids", "partial")}
     stage = queue.load_stage(job.id)
+    training = None
+    if job.kind == "adapter_train":
+        from ..training import hosted
+
+        training = hosted.state(job)
     return {"load": {"stage": stage[0], "detail": redact_text(stage[1])} if stage else None,
+            **({"training": training} if training is not None else {}),
             "job_id": job.id, "status": job.status, "progress": job.progress,
             "message": redact_text(job.message or ""), "error": _first_line(job.error),
             "tip": redact_text(job.tip or ""), "result": redact(result), "outputs": outputs,
@@ -433,7 +463,7 @@ def ack(job: Job) -> None:
 
         queue.cancel(job.id)
     _drop_outputs(job.id)
-    _drop_uploads(_upload_names(job.params), keep=_live_uploads())
+    drop_uploads(upload_names(job.params), keep=live_uploads())
 
 
 def _drop_outputs(job_id: int) -> None:
@@ -446,7 +476,7 @@ def _drop_outputs(job_id: int) -> None:
             _OUTPUT_SHA.pop(asset_id, None)
 
 
-def _upload_names(params: Mapping[str, Any]) -> set[str]:
+def upload_names(params: Mapping[str, Any]) -> set[str]:
     root = files_dir()
     out = set()
     for paths in files.file_values(params).values():
@@ -457,21 +487,21 @@ def _upload_names(params: Mapping[str, Any]) -> set[str]:
     return out
 
 
-def _host_jobs() -> list[Job]:
+def host_jobs() -> list[Job]:
     with db.session() as s:
         return list(s.exec(select(Job).where(
             Job.request_id.like(f"{REQUEST_PREFIX}%"))))  # type: ignore[union-attr]
 
 
-def _live_uploads() -> set[str]:
+def live_uploads() -> set[str]:
     names: set[str] = set()
-    for job in _host_jobs():
+    for job in host_jobs():
         if job.status not in _TERMINAL:
-            names |= _upload_names(job.params)
+            names |= upload_names(job.params)
     return names
 
 
-def _drop_uploads(names: Iterable[str], *, keep: set[str]) -> None:
+def drop_uploads(names: Iterable[str], *, keep: set[str]) -> None:
     root = files_dir()
     for name in names:
         if name in keep or not files.SHA256.fullmatch(name):
@@ -522,7 +552,7 @@ def sweep(now: float | None = None, *, force: bool = False) -> None:
         return
     _LAST_SWEEP[0] = clock
     wall = time.time() if now is None else now
-    jobs = _host_jobs()
+    jobs = host_jobs()
     _expire_leases(jobs, clock)
     for job in jobs:
         if job.id is None or job.status not in _TERMINAL or job.finished_at is None:
@@ -532,7 +562,7 @@ def sweep(now: float | None = None, *, force: bool = False) -> None:
             finished = finished.replace(tzinfo=UTC)
         if wall - finished.timestamp() > TTL_SECONDS:
             _drop_outputs(job.id)
-    live = _live_uploads()
+    live = live_uploads()
     stale = set()
     for path in files_dir().iterdir():
         with contextlib.suppress(OSError):
@@ -542,4 +572,7 @@ def sweep(now: float | None = None, *, force: bool = False) -> None:
                 path.unlink()
             else:
                 stale.add(path.name.split(".", 1)[0])
-    _drop_uploads(stale, keep=live)
+    drop_uploads(stale, keep=live)
+    from ..training import hosted
+
+    hosted.sweep(wall, TTL_SECONDS)
