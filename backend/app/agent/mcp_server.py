@@ -55,15 +55,20 @@ _INSTRUCTIONS = (
     "Brush makes and edits images on this machine. The usual path: "
     "1) capabilities: what can run, saved characters, outfits, styles and scenes by id, "
     "and the intent vocabulary. "
-    "2) turn: describe the change as an intent (operation, references by role, keep, count, "
-    "prompt); the server compiles it into jobs, runs them and waits up to 55 s. Pass the "
-    "previous turn's id as parent_id to carry its references and settings forward. "
-    "3) session read_turn or job wait until settled, then fetch_asset, annotate_assets or "
-    "evaluate. Use run for a job a turn cannot express. dry_run checks a request and queues "
-    "nothing; a request_id makes a retry return the original instead of a second job. A list "
-    "answers next_offset (search_assets: next_cursor); send it back as body.offset (cursor) "
-    "for the next page. A refusal is a JSON problem object with detail, code, field and "
-    "suggestions. Do not invent settings; nothing here rents hardware."
+    "2) import_asset with paths: your own files on this machine become asset ids. "
+    "3) turn: describe the change as an intent (operation, target, references by role, keep, "
+    "count, prompt); for inpaint, intent.mask may be a box, ellipse or polygon in fractions "
+    "of the target. The server compiles it into jobs, runs them and waits up to 55 s. Pass "
+    "the previous turn's id as parent_id to carry its references and settings forward. "
+    "4) session read_turn or job wait until settled, then view_assets to see the outputs on "
+    "one labelled contact sheet and choose. "
+    "5) export action files writes the chosen images into your project folder. "
+    "transform_asset crops, rotates and resizes. Use run for a job a turn cannot express. "
+    "dry_run checks a request and queues nothing; a request_id makes a retry return the "
+    "original instead of a second job. A list answers next_offset (search_assets: "
+    "next_cursor); send it back as body.offset (cursor) for the next page. A refusal is a "
+    "JSON problem object with detail, code, field and suggestions. Do not invent settings; "
+    "nothing here rents hardware."
 )
 
 Body = Annotated[dict[str, Any] | None, Field(description="The HTTP API's JSON body for the action.")]
@@ -371,7 +376,8 @@ async def turn(
     body: Annotated[dict[str, Any], Field(description=(
         "POST /api/sessions/{id}/turns body: {parent_id, text, intent: {operation, target, "
         "mask, count, keep, references, prompt}, state, jobs, compile, dry_run, request_id}. "
-        "compile defaults to true when jobs is empty."))],
+        "compile defaults to true when jobs is empty. mask: an asset id or {box | ellipse | "
+        "polygon} in fractions."))],
     ctx: Context,
     session_id: Annotated[int | None, Field(description="Omit to start a new session.")] = None,
     wait: bool = True,
@@ -424,7 +430,8 @@ async def run(
     request: Annotated[dict[str, Any], Field(description=(
         "A POST /api/jobs body: kind form {kind, params, inputs, request_id} or preset form "
         "{preset_id | operation, prompt, settings, inputs, ...}; or a recipe run {recipe, "
-        "inputs, request_id}. Add dry_run: true to check without queueing."))],
+        "inputs, request_id}. inputs.mask may be a shape, as in turn. Add dry_run: true to "
+        "check without queueing."))],
     ctx: Context,
     wait: bool = True,
     full: bool = False,
@@ -432,18 +439,31 @@ async def run(
 ) -> CallToolResult:
     """Queue one job directly, for what a turn cannot express (a tool kind, a preset, a
     recipe, exact settings). Waits up to 55 s unless wait is false."""
+    request, shaped, checked = await core.run_shaped(request)
+    if checked is not None:
+        return _result({**checked.model_dump(mode="json"), "mask": shaped})
+    extra = {"mask": shaped} if shaped is not None else {}
+    try:
+        if "recipe" in request:
+            ran = await core.run_recipe(request)
+        else:
+            submitted = await core.submit(core.parse(JobCreate, request, field="request"))
+    except HTTPException:
+        if shaped is not None:
+            from .. import mask_shapes
+
+            mask_shapes.discard(int(shaped["asset_id"]))
+        raise
     if "recipe" in request:
-        ran = await core.run_recipe(request)
         recipe = {k: ran[k] for k in ("recipe_id", "slug", "name")}
         if ran.get("dry_run"):
             return _result(ran)
         submission = JobSubmission(job_id=int(ran["job_id"]), job_ids=list(ran["job_ids"]),
                                    group_id=ran.get("group_id"), duplicate=ran["duplicate"])
         return await _submitted(submission, wait=wait, full=full, inline=inline_images,
-                                ctx=ctx, extra={"recipe": recipe})
-    body = core.parse(JobCreate, request, field="request")
-    return await _submitted(await core.submit(body), wait=wait, full=full,
-                            inline=inline_images, ctx=ctx)
+                                ctx=ctx, extra={**extra, "recipe": recipe})
+    return await _submitted(submitted, wait=wait, full=full, inline=inline_images, ctx=ctx,
+                            extra=extra)
 
 
 @_tool("Job", "destructive")
@@ -517,6 +537,23 @@ async def view_assets(
                               mime_type=mime)],
         structured_content=cells,
     )
+
+
+@_tool("Transform an asset", "additive")
+async def transform_asset(
+    asset_id: int,
+    crop: Annotated[list[float] | None, Field(description="[x0, y0, x1, y1] fractions")]
+    = None,
+    resize: Annotated[dict[str, int] | None, Field(description="{max_px} or {width, height}")]
+    = None,
+    rotate: Literal[0, 90, 180, 270] = 0,
+    flip: Literal["horizontal", "vertical"] | None = None,
+) -> CallToolResult:
+    """A new image from one: crop, then rotate clockwise and flip, then resize. The source
+    is kept as its lineage."""
+    made = await asyncio.to_thread(core.transform_asset, asset_id, crop=crop, resize=resize,
+                                   rotate=rotate, flip=flip)
+    return _result(made, assets=[made["asset"]])
 
 
 @_tool("Fetch an asset", "read")
@@ -683,14 +720,11 @@ async def variant_set(
 @_tool("Export", "additive")
 async def export(
     action: Literal["files", "sprites_preview", "sprites", "artifact", "fetch"],
-    asset_ids: Annotated[list[int] | None, Field(description="files: 1-100 assets.")] = None,
-    dir: Annotated[str | None, Field(description="files: folder on this machine; made if "
-                                                 "missing.")] = None,
+    asset_ids: list[int] | None = None,
+    dir: Annotated[str | None, Field(description="files: a local folder")] = None,
     format: Literal["original", "png", "jpg", "webp"] = "original",
-    max_px: Annotated[int | None, Field(ge=16, le=16384, description="files: longest side.")]
-    = None,
-    names: Annotated[list[str] | None, Field(description="files: one bare file name per "
-                                                         "asset.")] = None,
+    max_px: Annotated[int | None, Field(ge=16, le=16384)] = None,
+    names: Annotated[list[str] | None, Field(description="files: a name per asset")] = None,
     overwrite: bool = False,
     variant_set: int | None = None,
     profile: Annotated[dict[str, Any] | None, Field(description=(

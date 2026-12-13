@@ -511,6 +511,7 @@ _EFFECTS: dict[str, dict[str | None, str]] = {
             "replay": "additive"},
     "search_assets": {None: "read"},
     "view_assets": {None: "read"},
+    "transform_asset": {None: "additive"},
     "fetch_asset": {None: "read"},
     "import_asset": {None: "additive"},
     "annotate_assets": {None: "destructive"},

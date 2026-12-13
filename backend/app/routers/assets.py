@@ -134,6 +134,24 @@ async def view_assets(
                     headers={"X-Brush-Cells": json.dumps(cells["cells"])})
 
 
+class TransformReq(BaseModel):
+    crop: list[float] | None = Field(default=None, description="[x0, y0, x1, y1] in fractions "
+                                                               "of the source.")
+    resize: dict[str, int] | None = Field(default=None,
+                                          description="{max_px} or {width, height}.")
+    rotate: Literal[0, 90, 180, 270] = Field(default=0, description="Degrees clockwise.")
+    flip: Literal["horizontal", "vertical"] | None = None
+
+
+@router.post("/assets/{asset_id}/transform", responses=error_responses(400, 404))
+async def transform_asset(asset_id: int, req: TransformReq) -> dict:
+    """Crop, then rotate and flip, then resize into a new asset; the source is unchanged."""
+    from ..agent import core
+
+    return await asyncio.to_thread(core.transform_asset, asset_id, crop=req.crop,
+                                   resize=req.resize, rotate=req.rotate, flip=req.flip)
+
+
 @router.get("/assets/{asset_id}", responses=error_responses(404))
 async def get_asset(asset_id: int) -> AssetRead:
     a = db.get_asset(asset_id)

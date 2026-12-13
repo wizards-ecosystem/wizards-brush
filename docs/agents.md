@@ -133,6 +133,7 @@ then any Host that presents the token is accepted. See
 | `view_assets` | Look at one image downsized, or several as one contact sheet labelled by asset id. |
 | `fetch_asset` | An image's full-resolution bytes, up to 16 MB, for clients that need them inline. |
 | `import_asset` | Add images from file paths (or one from a data URL), or a mask, and get their asset ids. |
+| `transform_asset` | Crop, rotate, flip or resize an image into a new asset with its lineage. |
 | `annotate_assets` | Rate, favourite, tag, file into collections, trash or restore. |
 | `evaluate` | What the checks found on an image; run them again; list and run proposed fixes. |
 | `references` | Saved characters, outfits, styles and scenes: list, get, save, archive, identity summary, score. |
@@ -211,6 +212,29 @@ names the `model_variant` setting that would use it. Setting
 `state.settings.character_adapters` to `false` leaves adapters out while
 the reference images are still sent; `null` clears it. The stored job carries the adapter as an
 ordinary `loras` entry, so a rerun replays it.
+
+#### A region without painting
+
+`intent.mask` takes a mask asset id or a shape, in fractions 0 to 1 of the
+target from its top-left:
+
+```json
+{"body": {"text": "a red front door", "intent": {"operation": "inpaint",
+ "target": 907, "mask": {"box": [0.35, 0.4, 0.65, 1.0], "feather": 0.02}}}}
+```
+
+`{box: [x0, y0, x1, y1]}`, `{ellipse: [x0, y0, x1, y1]}` (its bounding box) or
+`{polygon: [[x, y], ...]}` (3 to 64 points). `feather` softens the edge as a
+fraction of the shorter side (default 0.01, at most 0.25); `invert: true`
+changes everything outside the shape. The server draws it at the target's size
+and stores it as an ordinary `mask` asset whose source is the target, so the
+turn records that asset id and a rerun replays it. `compiled.mask_shape`
+gives the shape, the mask's `asset_id`, its size and the fraction that is
+white. A dry run draws the shape to check it and stores nothing: `asset_id` is
+null and the compiled job shows the shape in place of the id. A shape that is
+missing a coordinate, out of range or encloses no area is refused naming the
+field, such as `intent.mask.box`. `run` takes the same shape as
+`inputs.mask`, drawn on `inputs.images[0]`, and answers with `mask`.
 
 ### session
 
@@ -324,6 +348,22 @@ the server fetch a remote file. `role: "mask"` stores a mask (white = change)
 from one file or data URL; with `source_asset_id` its size must match that
 image or it is `invalid_mask` and nothing is stored. A collection given by a
 new name is created.
+
+### transform_asset
+
+```json
+{"asset_id": 907, "crop": [0.1, 0.0, 0.9, 0.8], "rotate": 90, "resize": {"max_px": 1024}}
+```
+
+Writes a new gallery image and leaves the source as it was. `crop` is
+`[x0, y0, x1, y1]` in fractions of the source; then `rotate` (0, 90, 180 or
+270, clockwise) and `flip` (`horizontal` or `vertical`); then `resize`, either
+`{max_px}` for the longest side or `{width, height}` (one of them keeps the
+aspect ratio). The new asset's generator is `transform` (`mask` when the
+source is a mask), and its `meta.post` records the source asset id and each
+step. A request that would change nothing is refused. The answer is
+`{asset, source_asset_id, applied}`. Over HTTP it is
+`POST /api/assets/{id}/transform` with the same fields.
 
 ### annotate_assets
 

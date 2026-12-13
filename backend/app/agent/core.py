@@ -211,6 +211,10 @@ async def capabilities(kind: str | None = None, *, intent_schema: bool = False) 
         "operations": {row["operation"]: row["meaning"] for row in schema["operations"]},
         "roles": {row["role"]: row["meaning"] for row in schema["roles"]},
         "settings": schema["settings"],
+        "mask_shape": "intent.mask or run inputs.mask may be {box: [x0, y0, x1, y1]}, "
+                      "{ellipse: [...]} or {polygon: [[x, y], ...]} in fractions 0-1 of the "
+                      "target from its top-left, with feather and invert; it is stored as a "
+                      "mask asset.",
         "turn": "{parent_id, text, intent: {operation, target, mask, count, keep, references: "
                 "{role: [asset ids] | {reference_set, revision}}, prompt}, state: {references, "
                 "settings}, compile, dry_run, request_id}",
@@ -257,6 +261,59 @@ def _recipes() -> list[Any]:
 # ---- jobs ----------------------------------------------------------------------------------
 async def submit(body: JobCreate) -> JobSubmission | DryRunResult | job_api.PreparedPlan:
     return await job_api.create_job(body)
+
+
+def _shape_in(request: dict[str, Any]) -> Any:
+    from ..mask_shapes import MaskShape
+
+    inputs = request.get("inputs")
+    mask = inputs.get("mask") if isinstance(inputs, dict) else None
+    if not isinstance(mask, dict):
+        return None
+    return parse(MaskShape, mask, field="request.inputs.mask")
+
+
+async def run_shaped(request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None,
+                                                         DryRunResult | None]:
+    """A run request whose inputs.mask is a shape, drawn on inputs.images[0].
+
+    Returns the request with the stored mask's id in its place and the account
+    of the shape. A dry run draws the shape to check it, stores nothing and
+    answers through the job API's unsaved dry run.
+    """
+    from .. import mask_shapes
+
+    shape = _shape_in(request)
+    if shape is None:
+        return request, None, None
+    inputs = dict(request["inputs"])
+    images = inputs.get("images") or []
+    target = images[0] if isinstance(images, list) and images else None
+    if not isinstance(target, int) or isinstance(target, bool):
+        target = None
+    dry = bool(request.get("dry_run"))
+    if dry and ("recipe" in request or not request.get("kind")):
+        raise RequestError(400, "a mask shape is checked in a dry run only in the kind form",
+                           code="invalid_request", field="request.inputs.mask",
+                           suggestions=["Send {kind, params, inputs} with dry_run, or run "
+                                        "without dry_run."])
+    resolved = await asyncio.to_thread(
+        mask_shapes.resolve, shape, target, field="request.inputs.mask",
+        target_field="request.inputs.images", persist=not dry)
+    account = resolved.account
+    assert account is not None
+    if not dry:
+        inputs["mask"] = resolved.asset_id
+        return {**request, "inputs": inputs}, account, None
+    mask = await asyncio.to_thread(mask_shapes.rasterise, shape,
+                                   (int(account["width"]), int(account["height"])))
+    body = parse(JobCreate, {**request, "inputs": {**inputs, "mask": None}}, field="request")
+    sources = [job_api.MemoryImage(int(i), 0, 0) for i in body.inputs.images]
+    memory = job_api.MemoryImage(None, mask.width, mask.height, mask)
+    assert body.kind
+    checked = await job_api.dry_run_unsaved(body.kind, body.params, sources, memory,
+                                            request_id=body.request_id)
+    return request, account, checked
 
 
 async def wait(job_id: int, timeout: float) -> JobWait:
@@ -1049,6 +1106,110 @@ def render_view(asset_ids: list[int], max_px: int = VIEW_DEFAULT_PX
     return data, mime, {"view": "image" if len(pictures) == 1 else "sheet",
                         "width": shown.width, "height": shown.height, "mime_type": mime,
                         "bytes": len(data), "cells": cells}
+
+
+class Resize(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_px: int | None = Field(default=None, ge=16, le=8192)
+    width: int | None = Field(default=None, ge=16, le=8192)
+    height: int | None = Field(default=None, ge=16, le=8192)
+
+
+def _resized(resize: Resize | None, size: tuple[int, int]) -> tuple[int, int] | None:
+    if resize is None:
+        return None
+    width, height = size
+    if resize.max_px is not None:
+        if resize.width is not None or resize.height is not None:
+            raise RequestError(400, "resize takes max_px, or width and height, not both",
+                               code="invalid_request", field="resize")
+        scale = resize.max_px / max(width, height)
+        return max(1, round(width * scale)), max(1, round(height * scale))
+    if resize.width is not None and resize.height is not None:
+        return resize.width, resize.height
+    if resize.width is not None:
+        return resize.width, max(1, round(height * resize.width / width))
+    if resize.height is not None:
+        return max(1, round(width * resize.height / height)), resize.height
+    raise RequestError(400, "resize needs max_px, or width and/or height",
+                       code="missing_input", field="resize")
+
+
+def transform_asset(asset_id: int, *, crop: list[float] | None, resize: dict[str, Any] | None,
+                    rotate: int, flip: str | None) -> dict[str, Any]:
+    """A new gallery image cut from `asset_id`: crop, then rotate clockwise and flip, then
+    resize. The source is recorded as its lineage and is never changed."""
+    from PIL import Image
+
+    from .. import db
+    from ..models import AssetKind
+    from ..routers.common import derivative_meta
+    from ..utils.io import save_image
+    from .imaging import crop_box, transform
+
+    source = db.get_asset(asset_id)
+    if source is None:
+        raise RequestError(404, f"asset {asset_id} does not exist or is in the trash",
+                           code="not_found", field="asset_id")
+    if source.kind != "image":
+        raise RequestError(400, f"asset {asset_id} is a {source.kind}; only images are "
+                                "transformed", code="invalid_request", field="asset_id")
+    if rotate not in (0, 90, 180, 270):
+        raise RequestError(400, "rotate is 0, 90, 180 or 270", code="invalid_option",
+                           field="rotate", valid_options=[0, 90, 180, 270])
+    sizing = parse(Resize, resize, field="resize") if resize is not None else None
+    try:
+        with Image.open(source.path) as opened:
+            opened.load()
+            image = opened.copy()
+    except OSError:
+        raise RequestError(409, f"asset {asset_id}'s file is missing or unreadable",
+                           code="conflict", field="asset_id") from None
+    box = None
+    if crop is not None:
+        if len(crop) != 4:
+            raise RequestError(400, "crop is [x0, y0, x1, y1]", code="invalid_request",
+                               field="crop")
+        if any(not 0.0 <= v <= 1.0 for v in crop):
+            raise RequestError(400, f"crop is in fractions from 0 to 1; got {crop}",
+                               code="out_of_range", field="crop")
+        box = crop_box(crop, image.size)
+        if box[2] <= box[0] or box[3] <= box[1]:
+            raise RequestError(400, f"crop {crop} leaves no pixels of a "
+                                    f"{image.width}x{image.height} image",
+                               code="invalid_request", field="crop",
+                               suggestions=["Give x0 < x1 and y0 < y1."])
+        if box == (0, 0, image.width, image.height):
+            box = None
+    cut = (box[2] - box[0], box[3] - box[1]) if box is not None else image.size
+    turned = (cut[1], cut[0]) if rotate in (90, 270) else cut
+    size = _resized(sizing, turned)
+    if box is None and not rotate and flip is None and size in (None, turned):
+        raise RequestError(400, "nothing to change: the result would be the same image",
+                           code="invalid_request", field="asset_id",
+                           suggestions=["Send crop, resize, rotate or flip."])
+    out = transform(image, box=box, rotate=rotate, flip=flip, size=size)
+    details: dict[str, Any] = {"source_asset_id": asset_id, "rotate": rotate}
+    if box is not None:
+        details["crop"] = list(box)
+    if flip is not None:
+        details["flip"] = flip
+    if size is not None:
+        details["resize"] = list(size)
+    meta = derivative_meta(source.meta, operations="transform", input_size=image.size,
+                           output_size=out.size, details=details)
+    generator = "mask" if source.generator == "mask" else "transform"
+    if generator == "mask":
+        meta["mask"] = {"source": "transform", "source_asset_id": asset_id}
+    saved = save_image(out, generator, meta=meta, kind=generator)
+    row = db.add_asset(AssetKind.image.value, saved.path, thumb=saved.thumb,
+                       width=saved.width, height=saved.height, generator=generator,
+                       meta=meta, content_hash=saved.content_hash, size_bytes=saved.size_bytes,
+                       mime_type="image/png")
+    assert row.id is not None
+    return _json({"asset": asset_view(AssetRead.of(row)), "source_asset_id": asset_id,
+                  "applied": details})
 
 
 def slug(text: str, words: int = 6) -> str:

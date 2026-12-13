@@ -275,3 +275,140 @@ def test_inline_images_attach_one_view_for_all_outputs(client):
         assert opened.size == (300, 200)
     assert not any(isinstance(c, ImageContent)
                    for c in mcp_server._result({}, assets=views).content)
+
+
+# ---- D: regions and cuts -------------------------------------------------------------------
+@pytest.fixture()
+def local_ready(monkeypatch):
+    from backend.app.backends import local
+
+    monkeypatch.setattr(local, "unavailable_reason", lambda: "")
+
+
+def _white(mask: Image.Image) -> tuple[int, int, int, int] | None:
+    return mask.point(lambda v: 255 if v >= 128 else 0).getbbox()
+
+
+def _mask_ids() -> set[int]:
+    from sqlmodel import select
+
+    from backend.app.models import Asset
+
+    with db.session() as s:
+        return {int(a.id or 0) for a in s.exec(select(Asset).where(Asset.generator == "mask"))}
+
+
+def test_a_box_mask_is_white_exactly_inside_the_box_at_the_target_size():
+    from backend.app.mask_shapes import MaskShape, rasterise
+
+    mask = rasterise(MaskShape(box=[0.25, 0.5, 0.75, 1.0], feather=0), (200, 100))
+    assert mask.size == (200, 100) and mask.mode == "L"
+    assert _white(mask) == (50, 50, 150, 100)
+    assert mask.histogram()[255] == 100 * 50
+    soft = rasterise(MaskShape(box=[0.25, 0.5, 0.75, 1.0], feather=0.05), (200, 100))
+    assert soft.getpixel((60, 75)) > 200 and 0 < soft.getpixel((50, 75)) < 255
+    inverted = rasterise(MaskShape(ellipse=[0.0, 0.0, 1.0, 1.0], feather=0, invert=True),
+                         (100, 100))
+    assert inverted.getpixel((50, 50)) == 0 and inverted.getpixel((0, 0)) == 255
+    triangle = rasterise(MaskShape(polygon=[[0, 0], [1, 0], [0, 1]], feather=0), (10, 10))
+    assert triangle.getpixel((1, 1)) == 255 and triangle.getpixel((9, 9)) == 0
+
+
+def test_an_inpaint_turn_compiles_from_a_box_and_stores_the_mask_only_when_run(
+        client, no_queue, local_ready):
+    target = _image(size=(64, 48))
+    before = len(db.list_jobs(limit=100_000))
+    masks = _mask_ids()
+    box = {"box": [0.25, 0.25, 0.75, 0.75], "feather": 0}
+    dry = _ok("turn", {"body": {"dry_run": True, "text": "a red door", "intent": {
+        "operation": "inpaint", "target": target, "mask": box}}})
+    shape = dry["compiled"]["mask_shape"]
+    assert shape["shape"]["box"] == [0.25, 0.25, 0.75, 0.75]
+    assert (shape["width"], shape["height"]) == (64, 48) and shape["asset_id"] is None
+    assert shape["white_fraction"] == 0.25
+    [job] = dry["compiled"]["jobs"]
+    assert job["kind"] == "inpaint"
+    assert job["inputs"]["mask"]["box"] == [0.25, 0.25, 0.75, 0.75]
+    assert _mask_ids() == masks
+    made = _ok("turn", {"wait": False, "body": {"text": "a red door", "intent": {
+        "operation": "inpaint", "target": target, "mask": box}}})
+    mask_id = made["compiled"]["mask_shape"]["asset_id"]
+    assert made["intent"]["mask"] == mask_id
+    stored = db.get_asset(mask_id)
+    assert stored is not None and stored.generator == "mask"
+    assert stored.meta["mask"] == {"source": "shape", "source_asset_id": target, "shape": {
+        "box": [0.25, 0.25, 0.75, 0.75], "feather": 0.0, "invert": False}}
+    with Image.open(stored.path) as opened:
+        assert opened.size == (64, 48) and _white(opened) == (16, 12, 48, 36)
+    assert len(db.list_jobs(limit=100_000)) == before + 1
+
+
+@pytest.mark.parametrize(("mask", "code", "field"), [
+    ({"box": [0.5, 0.2, 0.4, 0.9]}, "invalid_mask", "intent.mask.box"),
+    ({"box": [0.1, 0.2, 1.4, 0.9]}, "out_of_range", "intent.mask.box"),
+    ({"polygon": [[0, 0], [0.5, 0.5], [1, 1]]}, "invalid_mask", "intent.mask.polygon"),
+    ({"box": [0, 0, 1, 1], "ellipse": [0, 0, 1, 1]}, "invalid_request", "intent.mask"),
+])
+def test_a_bad_shape_is_refused_by_name_and_stores_nothing(client, no_queue, local_ready,
+                                                           mask, code, field):
+    target = _image(size=(32, 32))
+    masks = _mask_ids()
+    body = _problem(_call("turn", {"body": {"text": "x", "intent": {
+        "operation": "inpaint", "target": target, "mask": mask}}}))
+    assert (body["code"], body["field"]) == (code, field), body
+    assert _mask_ids() == masks
+
+
+def test_a_refused_turn_discards_the_mask_it_drew(client, no_queue, local_ready):
+    target = _image(size=(32, 32))
+    masks = _mask_ids()
+    body = _problem(_call("turn", {"body": {"text": "x", "state": {"settings": {
+        "steps": 999}}, "intent": {"operation": "inpaint", "target": target,
+                                   "mask": {"box": [0, 0, 0.5, 0.5]}}}}))
+    assert body["field"] == "state.settings.steps"
+    assert _mask_ids() == masks
+
+
+def test_run_takes_a_shape_as_inputs_mask(client, no_queue, local_ready):
+    target = _image(size=(64, 64))
+    request = {"kind": "inpaint", "params": {"prompt": "a window"},
+               "inputs": {"images": [target], "mask": {"ellipse": [0.1, 0.1, 0.9, 0.9]}}}
+    masks = _mask_ids()
+    dry = _ok("run", {"request": {**request, "dry_run": True}})
+    assert dry["dry_run"] is True and dry["mask"]["asset_id"] is None
+    assert _mask_ids() == masks
+    ran = _ok("run", {"request": request, "wait": False})
+    mask = db.get_asset(ran["mask"]["asset_id"])
+    assert mask is not None and (mask.width, mask.height) == (64, 64)
+    stored = db.get_job(ran["job_id"])
+    assert stored is not None and stored.params["mask_path"] == mask.path
+
+
+def test_transform_crops_rotates_and_resizes_into_a_new_asset_with_lineage(client):
+    source = _image(colour=(10, 20, 30), size=(200, 100), meta={"prompt": "a wide field"})
+    made = _ok("transform_asset", {"asset_id": source, "crop": [0.0, 0.0, 0.5, 1.0],
+                                   "rotate": 90, "resize": {"max_px": 50}})
+    asset = made["asset"]
+    assert (asset["width"], asset["height"]) == (50, 50)
+    assert made["applied"] == {"source_asset_id": source, "rotate": 90,
+                               "crop": [0, 0, 100, 100], "resize": [50, 50]}
+    row = db.get_asset(asset["id"])
+    assert row is not None and row.generator == "transform" and row.id != source
+    assert row.meta["post"][-1]["operation"] == "transform"
+    assert row.meta["post"][-1]["source_asset_id"] == source
+    assert row.meta["prompt"] == "a wide field"
+    wide = _ok("transform_asset", {"asset_id": source, "resize": {"width": 100}})
+    assert (wide["asset"]["width"], wide["asset"]["height"]) == (100, 50)
+    flipped = _ok("transform_asset", {"asset_id": source, "flip": "vertical"})
+    assert (flipped["asset"]["width"], flipped["asset"]["height"]) == (200, 100)
+    for args, code in (({}, "invalid_request"),
+                       ({"crop": [0, 0, 1, 1], "resize": {"width": 200, "height": 100}},
+                        "invalid_request"),
+                       ({"crop": [0.5, 0, 0.5, 1]}, "invalid_request"),
+                       ({"crop": [0, 0, 2, 1]}, "out_of_range")):
+        body = _problem(_call("transform_asset", {"asset_id": source, **args}))
+        assert body["code"] == code, (args, body)
+    http = client.post(f"/api/assets/{source}/transform", json={"rotate": 270})
+    assert http.status_code == 200
+    assert (http.json()["asset"]["width"], http.json()["asset"]["height"]) == (100, 200)
+    assert client.post(f"/api/assets/{source}/transform", json={}).status_code == 400

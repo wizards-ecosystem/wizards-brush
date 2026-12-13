@@ -401,8 +401,10 @@ def compile(intent: Intent, state: State, context: Context, *, text: str = "",
     if op == "inpaint" and intent.mask is None:
         raise _bad("inpaint needs intent.mask: an image asset the size of the target, white "
                    "where it should change", "intent.mask", "missing_input",
-                   ["Make one with the region_mask tool or the matte tool's mask mode, or "
-                    "import one, and pass its asset id as intent.mask."])
+                   ["Pass a shape in fractions of the target, such as intent.mask = "
+                    "{box: [0.2, 0.1, 0.8, 0.6]}, or an ellipse or polygon.",
+                    "Or pass a mask asset id from the region_mask tool, the matte tool's "
+                    "mask mode, or import_asset with role mask."])
     if op in TOOLS and intent.count > 1:
         raise _bad(f"{op} makes one image from its target; intent.count must be 1",
                    "intent.count", "invalid_request")

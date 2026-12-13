@@ -111,6 +111,31 @@ def contact_sheet(images: list[Image.Image], labels: list[str],
     return sheet, boxes
 
 
+_TURNS = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180,
+          270: Image.Transpose.ROTATE_90}
+_FLIPS = {"horizontal": Image.Transpose.FLIP_LEFT_RIGHT,
+          "vertical": Image.Transpose.FLIP_TOP_BOTTOM}
+
+
+def crop_box(crop: list[float], size: tuple[int, int]) -> tuple[int, int, int, int]:
+    width, height = size
+    x0, y0, x1, y1 = crop
+    return (round(x0 * width), round(y0 * height), round(x1 * width), round(y1 * height))
+
+
+def transform(image: Image.Image, *, box: tuple[int, int, int, int] | None, rotate: int,
+              flip: str | None, size: tuple[int, int] | None) -> Image.Image:
+    """Crop to `box`, then rotate clockwise and flip, then resize to `size`."""
+    out = image.crop(box) if box is not None else image.copy()
+    if rotate:
+        out = out.transpose(_TURNS[rotate])
+    if flip is not None:
+        out = out.transpose(_FLIPS[flip])
+    if size is not None and size != out.size:
+        out = out.resize(size, Image.Resampling.LANCZOS)
+    return out
+
+
 def generation_text(image: Image.Image) -> dict[str, str]:
     """The text chunks a stored PNG carries that matter for export."""
     found: dict[Any, Any] = dict(getattr(image, "text", None) or image.info)
