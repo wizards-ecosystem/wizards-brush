@@ -311,6 +311,8 @@ async def _job_answer(view: core.JobWait, *, full: bool, inline: bool,
         assets = [core.asset_view(a, full=full) for a in view.assets]
         data = {**(extra or {}), "settled": view.settled,
                 "job": core.job_view(view.job, full=full), "assets": assets}
+        if not view.settled:
+            data.update(core.estimate(view.job.kind, {}, int(view.job.id)))
         return _result(data, assets=assets, inline=inline)
 
     return await asyncio.to_thread(build)
@@ -322,7 +324,8 @@ async def _submitted(result: JobSubmission | DryRunResult | PreparedPlan, *, wai
     if isinstance(result, PreparedPlan):
         return _result({**(extra or {}), **core.plan_view(result, full=full)})
     if isinstance(result, DryRunResult):
-        return _result({**(extra or {}), **result.model_dump(mode="json")})
+        return _result({**(extra or {}), **result.model_dump(mode="json"),
+                        **await asyncio.to_thread(core.estimate, result.kind, result.params)})
     head = {**(extra or {}), "job_id": result.job_id, "job_ids": list(result.job_ids),
             "duplicate": result.duplicate}
     view = await _wait_job(result.job_id, WAIT_BUDGET_SECONDS if wait else 0.0, ctx)
@@ -443,7 +446,8 @@ async def run(
     recipe, exact settings). Waits up to 55 s unless wait is false."""
     request, shaped, checked = await core.run_shaped(request)
     if checked is not None:
-        return _result({**checked.model_dump(mode="json"), "mask": shaped})
+        return _result({**checked.model_dump(mode="json"), "mask": shaped,
+                        **await asyncio.to_thread(core.estimate, checked.kind, checked.params)})
     extra = {"mask": shaped} if shaped is not None else {}
     try:
         if "recipe" in request:

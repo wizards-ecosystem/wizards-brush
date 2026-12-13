@@ -177,6 +177,10 @@ answer `next_offset`, which is null on the last page. `search_assets` pages
 with `cursor` and `next_cursor` instead, at most 50 a page.
 
 Results are compact: ids, status, sizes, `file_url` and evaluation summaries.
+A `run` dry run and a job answer that has not settled carry
+`estimate: {seconds, confidence}` when past runs of the kind allow one: the
+run time, or the time left once running, never the wait in the queue. It is
+absent when there is too little history.
 `full: true` returns whole records (params, metadata, plans). A compact turn
 leaves out `compiled.jobs` once its jobs exist and says a warning every output
 carries once, as `warnings`; `full: true` keeps both as they were. Pictures come

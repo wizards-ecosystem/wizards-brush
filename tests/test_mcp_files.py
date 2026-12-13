@@ -435,6 +435,20 @@ def test_a_refused_turn_discards_the_mask_it_drew(client, no_queue, local_ready)
     assert _mask_ids() == masks
 
 
+def test_a_dry_run_and_an_unsettled_job_carry_an_estimate_only_when_history_allows(
+        client, no_queue, local_ready, monkeypatch):
+    from backend.app import eta
+
+    request = {"kind": "image_local", "params": {"prompt": "a fox"}, "dry_run": True}
+    monkeypatch.setattr(eta, "rate_for", lambda kind, samples=20: (None, 0))
+    assert "estimate" not in _ok("run", {"request": request})
+    monkeypatch.setattr(eta, "rate_for", lambda kind, samples=20: (500.0, 10))
+    dry = _ok("run", {"request": request})
+    assert dry["estimate"]["seconds"] > 0 and dry["estimate"]["confidence"] == "estimated"
+    queued = _ok("run", {"request": {**request, "dry_run": False}, "wait": False})
+    assert queued["settled"] is False and queued["estimate"]["seconds"] > 0
+
+
 def test_run_takes_a_shape_as_inputs_mask(client, no_queue, local_ready):
     target = _image(size=(64, 64))
     request = {"kind": "inpaint", "params": {"prompt": "a window"},

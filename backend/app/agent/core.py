@@ -88,6 +88,27 @@ def job_view(row: JobRead, *, full: bool = False) -> dict[str, Any]:
     return out
 
 
+def estimate(kind: str, params: dict[str, Any], job_id: int | None = None) -> dict[str, Any]:
+    """`{estimate: {seconds, confidence}}` from past runs of the kind: a job's time
+    left once running, or its run time, never its wait in the queue. Empty when
+    there is too little history to say."""
+    from .. import db, eta
+
+    row = db.get_job(job_id) if job_id is not None else None
+    if row is None:
+        found = eta.for_params(kind, params)
+    elif row.status == "running":
+        found = eta.for_running(row)
+    elif row.status == "queued":
+        found = eta.for_queued(row)
+    else:
+        return {}
+    if found.seconds is None:
+        return {}
+    return {"estimate": {"seconds": round(found.seconds), "confidence": found.confidence,
+                         "excludes": "time waiting in the queue"}}
+
+
 def _mime(asset: AssetRead) -> str:
     from .. import db
 
