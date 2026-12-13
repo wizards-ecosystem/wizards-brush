@@ -247,7 +247,7 @@ def download(url: str, part, *, offset: int, limit: int, deadline: float,
         with open(part, mode) as handle:
             for chunk in response.iter_bytes(CHUNK):
                 if cancel():
-                    raise _Canceled()
+                    raise Canceled()
                 if time.monotonic() > deadline:
                     raise _refuse(504, "the download took too long", "download_timeout",
                                   "link", retryable=True)
@@ -259,11 +259,8 @@ def download(url: str, part, *, offset: int, limit: int, deadline: float,
                 progress(written)
 
 
-class _Canceled(Exception):
+class Canceled(Exception):
     pass
-
-
-Canceled = _Canceled
 
 
 # ---- links -----------------------------------------------------------------------------
