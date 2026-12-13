@@ -1,27 +1,39 @@
 import { useMemo, useState } from "react";
 import type { Asset } from "../api/types";
 import { useAssetFeed, useDebounced } from "../lib/assetFeed";
-import { AssetBrowser } from "./AssetBrowser";
+import { AssetBrowser, type AssetSelection } from "./AssetBrowser";
 import { Icon } from "./icons";
-import { IconButton, Modal, EmptyState } from "./ui";
+import { Button, IconButton, Modal, EmptyState } from "./ui";
+
+/** Choose several images, in the order they were selected, up to `max`. */
+export interface PickMany {
+  onConfirm: (assets: Asset[]) => void;
+  max?: number;
+  confirmLabel?: (count: number) => string;
+}
 
 /**
  * Modal search over every image in the library; click one to use it as an
  * input. `masks` chooses between mask assets and everything else, on the
  * server, so the choice reaches the whole library rather than a recent slice.
+ * With `many`, a click toggles an image instead and a confirm button returns
+ * the selection in the order it was made.
  */
 export function GalleryPicker({
   onPick,
   onClose,
   title = "Choose an image from your gallery",
   masks = false,
+  many,
 }: {
-  onPick: (a: Asset) => void;
+  onPick?: (a: Asset) => void;
   onClose: () => void;
   title?: string;
   masks?: boolean;
+  many?: PickMany;
 }) {
   const [search, setSearch] = useState("");
+  const [chosen, setChosen] = useState<Asset[]>([]);
   const q = useDebounced(search.trim());
   const query = useMemo(
     () => ({
@@ -33,6 +45,19 @@ export function GalleryPicker({
     [q, masks],
   );
   const feed = useAssetFeed(query);
+
+  const max = many?.max ?? Infinity;
+  const toggle = (asset: Asset) =>
+    setChosen((current) =>
+      current.some((a) => a.id === asset.id)
+        ? current.filter((a) => a.id !== asset.id)
+        : current.length < max
+          ? [...current, asset]
+          : current,
+    );
+  const selection: AssetSelection = many
+    ? { mode: "multiple", selected: new Set(chosen.map((a) => a.id)), onToggle: toggle }
+    : { mode: "single", selectedId: null };
 
   return (
     <Modal onClose={onClose} size="wide" label={title}>
@@ -68,8 +93,8 @@ export function GalleryPicker({
       <AssetBrowser
         feed={feed}
         label={title}
-        onActivate={onPick}
-        selection={{ mode: "single", selectedId: null }}
+        onActivate={many ? toggle : (asset) => onPick?.(asset)}
+        selection={selection}
         minTileWidth={120}
         ownScroll
         className="h-[min(60dvh,640px)] p-4"
@@ -87,6 +112,28 @@ export function GalleryPicker({
           </div>
         }
       />
+      {many && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-edge p-3">
+          <span className="text-xs text-muted" aria-live="polite">
+            {chosen.length === 0
+              ? "Select one or more images."
+              : `${chosen.length} selected${chosen.length >= max ? ", the most this can take" : ""}`}
+          </span>
+          <div className="flex gap-2">
+            {chosen.length > 0 && (
+              <Button variant="quiet" onClick={() => setChosen([])}>
+                Clear
+              </Button>
+            )}
+            <Button variant="primary" disabled={chosen.length === 0} onClick={() => many.onConfirm(chosen)}>
+              {many.confirmLabel?.(chosen.length) ??
+                (chosen.length === 0
+                  ? "Add images"
+                  : `Add ${chosen.length} image${chosen.length === 1 ? "" : "s"}`)}
+            </Button>
+          </div>
+        </div>
+      )}
     </Modal>
   );
 }

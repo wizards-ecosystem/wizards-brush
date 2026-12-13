@@ -70,4 +70,20 @@ describe("GalleryPicker", () => {
     await waitFor(() => expect(mocks.assets).toHaveBeenCalled());
     expect(mocks.assets.mock.calls[0][0]).toMatchObject({ kind: "image", generator: "mask" });
   });
+
+  it("with many, toggles images and returns them in the order chosen, up to the limit", async () => {
+    const onConfirm = vi.fn();
+    const user = userEvent.setup();
+    render(<GalleryPicker onClose={() => {}} many={{ onConfirm, max: 2 }} />);
+    const add = screen.getByRole("button", { name: "Add images" });
+    expect(add).toBeDisabled();
+    await user.click(await screen.findByRole("button", { name: "Open image: portrait number 998" }));
+    await user.click(screen.getByRole("button", { name: "Open image: portrait number 1000" }));
+    await user.click(screen.getByRole("button", { name: "Open image: portrait number 999" }));
+    expect(screen.getByText("2 selected, the most this can take")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Open image: portrait number 998" }));
+    await user.click(screen.getByRole("button", { name: "Open image: portrait number 999" }));
+    await user.click(screen.getByRole("button", { name: "Add 2 images" }));
+    expect(onConfirm.mock.calls[0][0].map((a: Asset) => a.id)).toEqual([1000, 999]);
+  });
 });
