@@ -528,7 +528,7 @@ _EFFECTS: dict[str, dict[str | None, str]] = {
     "canvas": {"list": "read", "get": "read", "create": "additive", "save": "additive",
                "flatten": "additive", "add_layer": "additive"},
     "training": {"plan": "read", "start": "additive", "list": "read", "get": "read",
-                 "cancel": "destructive", "delete": "destructive"},
+                 "cancel": "destructive", "resume": "additive", "delete": "destructive"},
 }
 
 

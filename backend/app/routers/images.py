@@ -70,6 +70,33 @@ def require_model_access(params: dict) -> None:
         raise HTTPException(status_code=409, detail=reason)
 
 
+def _local_edit_default() -> str | None:
+    from ..generators import variants
+
+    capable = variants.capable(Operation.REFERENCE_EDIT)
+    return capable[0].name if capable else None
+
+
+def local_model_for(kind: str, p: dict) -> dict | None:
+    """The local model a job of `kind` with params `p` runs on: `variant`, its
+    `family`, and the `options` (variant, family) the kind can choose from. None
+    for a kind that is not a local model-keyed image kind."""
+    from ..generators import variants
+
+    row = operations.executor(kind)
+    if row.backend != "local" or row.profile is None or not row.model_keyed:
+        return None
+    operation = required_for(row.operation, row.backend)
+    choices = (variants.available("local") if operation is None
+               else variants.capable(operation))
+    name = p.get("model_variant") or (_local_edit_default()
+                                      if kind == JobKind.image_edit_local.value else None)
+    chosen = variants.get(name, lane="local")
+    return {"variant": chosen.name, "family": family_key(variants.repo_of(chosen)),
+            "options": [{"variant": v.name, "family": family_key(variants.repo_of(v))}
+                        for v in choices]}
+
+
 def common_params(p: dict, kind: str) -> dict:
     """The sanitized params every image route persists for a raw payload.
 
@@ -86,11 +113,9 @@ def common_params(p: dict, kind: str) -> dict:
         p = {**p, "quality": "Custom"}
     if (p.get("width") or p.get("height")) and "aspect" not in p:
         p = {**p, "aspect": "Custom"}
-    if kind == JobKind.image_edit_local.value and not p.get("model_variant"):
-        from ..generators import variants
-
-        if capable := variants.capable(Operation.REFERENCE_EDIT):
-            p = {**p, "model_variant": capable[0].name}
+    if (kind == JobKind.image_edit_local.value and not p.get("model_variant")
+            and (default := _local_edit_default())):
+        p = {**p, "model_variant": default}
     device, group = profile.device, profile.step_group
     def_guidance, def_steps = profile.guidance, profile.steps
     # Each local model has its own step tier and CFG regime — a distilled 8-step

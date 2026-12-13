@@ -167,9 +167,14 @@ once, not how often it is right.
   `copy_gap` (nearest training image minus held-out likeness) shows it.
 - Probes are scored only where a face is found; full-body probes often have
   faces too small to embed.
-- Nothing in the app applies a profile's adapters to generation yet. The
-  attached file can be picked in the LoRA picker like any other adapter; its
-  sidecar recommends the measured scale.
+- A compiled session turn (MCP `turn`, `POST /api/sessions/{id}/turns`)
+  whose identity is the character applies the adapter when the job's model
+  is the klein variant it is pinned to, and says so in `compiled.decisions`;
+  `state.settings.character_adapters: false` turns that off. The model is
+  never switched to fit the adapter. Other routes (the generator forms,
+  presets, Variant Sets) do not add it on their own; the attached file can
+  be picked in the LoRA picker like any other adapter, and its sidecar
+  recommends the measured scale.
 - One run per character at a time. Training holds the local GPU for the whole
   run, so other local jobs wait.
 - No Prodigy optimizer, 8-bit Adam or torchao quantization: those would be new

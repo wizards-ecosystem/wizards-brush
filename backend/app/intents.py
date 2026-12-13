@@ -17,13 +17,18 @@ The rules, in the order they apply:
 * the prompt is `intent.prompt`, else the text; `variations` uses the prompt
   that made its target instead of the text, which asks for the variations;
 * settings that are controls of the chosen kind become params, and the rest,
-  like any role or input no executor can take, are listed in `unused`.
+  like any role or input no executor can take, are listed in `unused`;
+* a character bound to identity brings its attached adapters: each one that
+  fits the job's model is added to `loras` at its stored scale with its
+  trigger in the prompt, and each one left out is a decision saying why.
+  The model is never changed to fit an adapter.
 
 Whatever cannot be honoured as asked is refused with the intent or state
 field to change, never approximated.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -36,6 +41,7 @@ from .sessions import Intent, SetBinding, State, StateChange
 
 Backend = Literal["local", "remote"]
 BACKEND_KEY = "backend"
+ADAPTERS_KEY = "character_adapters"
 RESERVED = {
     "prompt": "The prompt comes from intent.prompt or the turn's text.",
     "batch": "The number of images comes from intent.count.",
@@ -89,6 +95,10 @@ class Context:
     controls: Callable[[str], Collection[str]]
     target_prompt: Callable[[int], str | None] = lambda _asset: None
     ancestor_prompt: str | None = None
+    character: Callable[[int, int | None], dict[str, Any] | None] = (
+        lambda _set, _revision: None)
+    model: Callable[[str, Mapping[str, Any]], dict[str, Any] | None] = (
+        lambda _kind, _params: None)
 
 
 @dataclass
@@ -359,7 +369,7 @@ class _Build:
         params: dict[str, Any] = {}
         for key, value in self.state.settings.items():
             where = f"state.settings.{key}"
-            if key == BACKEND_KEY:
+            if key in (BACKEND_KEY, ADAPTERS_KEY):
                 continue
             if key in RESERVED:
                 self.leave(where, RESERVED[key])
@@ -420,10 +430,85 @@ def compile(intent: Intent, state: State, context: Context, *, text: str = "",
     if op == "inpaint":
         inputs["mask"] = intent.mask
         build.blame["inputs.mask"] = "intent.mask"
+    prompt = _apply_adapters(build, row, params, references, known) or prompt
     jobs = _spread(build, row, params, inputs, intent.count, known)
     return Compiled(jobs=jobs, backend=backend, backend_reason=reason, prompt=prompt,
                     prompt_source=source, decisions=build.decisions, unused=build.unused,
                     blame=build.blame)
+
+
+def _adapters_on(state: State) -> bool:
+    value = state.settings.get(ADAPTERS_KEY, True)
+    if not isinstance(value, bool):
+        raise RequestError(400, f"state.settings.{ADAPTERS_KEY} must be true or false",
+                           code="invalid_type", field=f"state.settings.{ADAPTERS_KEY}")
+    return value
+
+
+def _apply_adapters(build: _Build, row: operations.Executor, params: dict[str, Any],
+                    references: Mapping[str, Any], known: Collection[str]) -> str | None:
+    """Add the identity character's fitting adapters to `params`; the new prompt
+    when a trigger was added to it."""
+    enabled = _adapters_on(build.state)
+    binding = references.get("identity")
+    if not isinstance(binding, SetBinding):
+        return None
+    character = build.context.character(binding.reference_set, binding.revision)
+    if not character or not character.get("adapters"):
+        return None
+    from .training.adapters import fits as _fits
+
+    who = character["name"]
+    model = build.context.model(row.kind, params) if "loras" in known else None
+    prompt = str(params.get("prompt") or "")
+    added: list[dict[str, Any]] = []
+    for adapter in character["adapters"]:
+        name, scale = adapter["name"], float(adapter["scale"])
+        left = f"Adapter {name} for {who} was not applied: "
+        if not enabled:
+            build.decide("adapter_off", left + f"state.settings.{ADAPTERS_KEY} is false. Clear "
+                                               "it with null to apply it again.")
+        elif model is None:
+            build.decide("adapter_not_applied",
+                         left + f"{row.kind} on {_NAMES[row.backend]} takes no adapters.")
+        elif adapter.get("path") is None:
+            build.decide("adapter_not_applied",
+                         left + "its file is no longer installed in the LoRA library.")
+        elif not _fits(adapter, model["variant"], model["family"]):
+            fitting = [o["variant"] for o in model["options"]
+                       if _fits(adapter, o["variant"], o["family"])]
+            hint = (f" Set state.settings.model_variant to {fitting[0]} to use it."
+                    if fitting else " No configured model here can use it.")
+            build.decide("adapter_not_applied",
+                         left + f"it is for {_for(adapter)}, and this job runs the "
+                                f"{model['variant']} model ({model['family']}); the model is "
+                                f"not changed to fit an adapter.{hint}")
+        else:
+            added.append({"path": adapter["path"], "weight": scale})
+            trigger = adapter.get("trigger") or ""
+            note = ""
+            if trigger and "prompt" in params and not re.search(
+                    rf"\b{re.escape(trigger)}\b", prompt, flags=re.IGNORECASE):
+                prompt = f"{trigger} {prompt}".strip()
+                note = f"; its trigger {trigger} was added to the front of the prompt"
+            build.decide("adapter_applied",
+                         f"Applied adapter {name} at {scale:g} for {who}{note}.")
+    if not added:
+        return None
+    present = list(params.get("loras") or [])
+    paths = {str(item.get("path")) for item in present if isinstance(item, dict)}
+    params["loras"] = present + [a for a in added if a["path"] not in paths]
+    build.blame.setdefault("params.loras", build.origin("identity"))
+    if "prompt" in params and params["prompt"] != prompt:
+        params["prompt"] = prompt
+        return prompt
+    return None
+
+
+def _for(adapter: Mapping[str, Any]) -> str:
+    pins = list(adapter.get("variants") or [])
+    family = adapter.get("family") or "an unknown family"
+    return f"the {_series(pins)} model ({family})" if pins else f"{family} models"
 
 
 def _spread(build: _Build, row: operations.Executor, params: dict[str, Any],
@@ -479,6 +564,11 @@ def schema() -> dict[str, Any]:
         "settings": {
             "backend": "local, remote, or absent for automatic: local when it can run the "
                        "operation, else the Remote GPU.",
+            ADAPTERS_KEY: "true (the default) or false. A character bound to identity brings "
+                          "the adapters trained for it: each one that fits the job's model is "
+                          "added to params.loras at its stored scale, with its trigger in the "
+                          "prompt. false leaves them out; the reference images are still "
+                          "sent. compiled.decisions says what was applied or why not.",
             "reserved": RESERVED,
             "controls": "Any other key that is a setting of the chosen kind (GET "
                         "/api/jobs/kinds) is passed to it and validated strictly; the rest "

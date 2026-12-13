@@ -985,7 +985,8 @@ def test_mcp_reports_a_finished_run_and_deletes_it_like_http(client, faces, fake
     caps = anyio.run(core.capabilities)
     mine = next(c for c in caps["characters"] if c["id"] == set_id)
     assert mine["adapters"] == [{"resource": got["adapter"]["resource"], "family": "flux2",
-                                 "scale": 1.25, "trigger": got["trigger"]}]
+                                 "scale": 1.25, "trigger": got["trigger"], "installed": True,
+                                 "variants": ["klein"]}]
     _private(json.dumps(caps))
 
     refused = _mcp_problem({"action": "delete", "run_id": row.id})
@@ -1010,4 +1011,131 @@ def test_the_mcp_tool_says_a_run_is_long_and_holds_the_gpu():
     assert set(tool.input_schema["properties"]) == {"action", "character", "run_id", "body",
                                                     "request_id"}
     assert tool.input_schema["properties"]["action"]["enum"] == [
-        "plan", "start", "list", "get", "cancel", "delete"]
+        "plan", "start", "list", "get", "cancel", "resume", "delete"]
+
+
+# ---- a character's adapter in a turn ------------------------------------------------------------
+def _tool(name: str, args: dict):
+    import anyio
+    from mcp import Client
+
+    from backend.app.agent import mcp_server
+
+    async def run():
+        async with Client(mcp_server.mcp) as mcp:
+            return await mcp.call_tool(name, args)
+
+    return anyio.run(run)
+
+
+def _tool_ok(name: str, args: dict) -> dict:
+    result = _tool(name, args)
+    assert result.is_error is False, result.content
+    return result.structured_content
+
+
+@pytest.fixture()
+def trained(client, faces, fakes, monkeypatch):
+    """A character with an attached adapter, and a local lane that can run."""
+    from backend.app.backends import local
+
+    monkeypatch.setattr(local, "unavailable_reason", lambda: "")
+    set_id, ids = _character(faces)
+    row = _run(set_id, ids)
+    _call(row)
+    done = runs.require(int(row.id))
+    [usable] = adapters.for_profile(set_id, "flux2")
+    return {"set_id": set_id, "trigger": done.manifest["trigger"], "path": usable["path"],
+            "name": Path(usable["path"]).stem, "character": references.get(set_id)["name"]}
+
+
+def _turn(set_id: int, **settings) -> dict:
+    body: dict = {"dry_run": True, "text": "walking on a pier at dusk",
+                  "intent": {"operation": "generate",
+                             "references": {"identity": {"reference_set": set_id}}}}
+    if settings:
+        body["state"] = {"settings": settings}
+    return _tool_ok("turn", {"body": body})["compiled"]
+
+
+def _decision(compiled: dict, code: str) -> str:
+    [found] = [d["message"] for d in compiled["decisions"] if d["code"] == code]
+    return found
+
+
+def test_a_turn_with_the_character_applies_its_adapter_and_trigger(trained):
+    compiled = _turn(trained["set_id"])
+    [job_body] = compiled["jobs"]
+    assert job_body["kind"] == "image_edit_local"
+    assert job_body["inputs"]["references"]["identity"]["reference_set"] == trained["set_id"]
+    assert job_body["params"]["loras"] == [{"path": trained["path"], "weight": 1.25}]
+    prompt = f"{trained['trigger']} walking on a pier at dusk"
+    assert job_body["params"]["prompt"] == prompt and compiled["prompt"]["text"] == prompt
+    assert _decision(compiled, "adapter_applied") == (
+        f"Applied adapter {trained['name']} at 1.25 for {trained['character']}; its trigger "
+        f"{trained['trigger']} was added to the front of the prompt.")
+
+
+def test_the_off_switch_leaves_the_adapter_out_but_keeps_the_references(trained):
+    compiled = _turn(trained["set_id"], character_adapters=False)
+    [job_body] = compiled["jobs"]
+    assert "loras" not in job_body["params"]
+    assert job_body["params"]["prompt"] == "walking on a pier at dusk"
+    assert job_body["inputs"]["references"]["identity"]["reference_set"] == trained["set_id"]
+    assert "character_adapters is false" in _decision(compiled, "adapter_off")
+    assert not [u for u in compiled["unused"] if "character_adapters" in u["field"]]
+    bad = _tool("turn", {"body": {"dry_run": True, "text": "x", "state": {
+        "settings": {"character_adapters": "no"}}, "intent": {
+        "operation": "generate", "references": {"identity": {"reference_set": trained["set_id"]}}}}})
+    assert bad.is_error and bad.structured_content["code"] == "invalid_type"
+    assert bad.structured_content["field"] == "state.settings.character_adapters"
+
+
+def test_another_model_family_leaves_the_adapter_out_and_names_the_setting(trained, monkeypatch):
+    from backend.app import sessions
+
+    monkeypatch.setattr(sessions, "_local_model", lambda kind, params: {
+        "variant": "other", "family": "qwenimage",
+        "options": [{"variant": "other", "family": "qwenimage"},
+                    {"variant": "klein", "family": "flux2"}]})
+    compiled = _turn(trained["set_id"])
+    assert "loras" not in compiled["jobs"][0]["params"]
+    message = _decision(compiled, "adapter_not_applied")
+    assert "runs the other model (qwenimage)" in message
+    assert "not changed to fit an adapter" in message
+    assert "Set state.settings.model_variant to klein to use it." in message
+
+
+def test_an_adapter_file_that_is_gone_is_left_out_with_the_reason(trained):
+    path = settings.loras_dir / trained["path"]
+    path.unlink()
+    compiled = _turn(trained["set_id"])
+    assert "loras" not in compiled["jobs"][0]["params"]
+    assert "no longer installed" in _decision(compiled, "adapter_not_applied")
+
+
+def test_the_stored_job_and_its_rerun_carry_the_adapter(trained, no_queue):
+    sent = _tool_ok("turn", {"wait": False, "body": {
+        "text": "walking on a pier at dusk", "intent": {
+            "operation": "generate", "references": {"identity": {"reference_set": trained["set_id"]}}}}})
+    [first] = sent["jobs"]
+    stored = db.get_job(first["id"])
+    entry = {"path": trained["path"], "weight": 1.25}
+    assert stored.params["loras"] == [entry]
+    assert stored.params["prompt"].startswith(trained["trigger"] + " ")
+    again = _tool_ok("job", {"job_id": first["id"], "action": "retry"})
+    rerun = db.get_job(int(again["job_id"]))
+    assert rerun.id != stored.id and rerun.params["loras"] == [entry]
+    assert rerun.params["prompt"] == stored.params["prompt"]
+
+
+def test_mcp_resume_queues_an_interrupted_run_again(client, faces, offline, no_queue):
+    set_id, ids = _character(faces)
+    started = _mcp_ok({"action": "start", "character": set_id,
+                       "body": {"settings": {"steps": 100, "checkpoint_every": 50},
+                                "captions": {str(i): t for i, t in _captions(ids).items()}}})
+    _mcp_ok({"action": "cancel", "run_id": started["id"]})
+    resumed = _mcp_ok({"action": "resume", "run_id": started["id"]})
+    assert resumed["id"] == started["id"] and resumed["status"] == "queued"
+    assert resumed["job_id"] != started["job_id"]
+    assert _mcp_problem({"action": "resume", "run_id": started["id"]})["code"] == "busy"

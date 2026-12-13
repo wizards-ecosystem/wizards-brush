@@ -198,7 +198,7 @@ async def capabilities(kind: str | None = None, *, intent_schema: bool = False) 
         if item.get("health"):
             entry["health"] = item["health"]["state"]
         if item.get("adapters"):
-            entry["adapters"] = item["adapters"]
+            entry["adapters"] = await asyncio.to_thread(_character_adapters, int(item["id"]))
         saved[item["kind"]].append(entry)
     schema = intents.schema()
     intent: dict[str, Any] = {
@@ -230,6 +230,16 @@ async def capabilities(kind: str | None = None, *, intent_schema: bool = False) 
                    "fetch_bytes": FETCH_MAX_BYTES, "wait_seconds": WAIT_MAX_SECONDS,
                    "search_page": SEARCH_MAX},
     })
+
+
+def _character_adapters(set_id: int) -> list[dict[str, Any]]:
+    """A character's attached adapters and the local model variants that apply them."""
+    from ..training import adapters
+
+    return [{"resource": a["resource"], "family": a["family"], "scale": a["scale"],
+             "trigger": a["trigger"], "installed": a["path"] is not None,
+             "variants": adapters.usable_variants(a) if a["path"] is not None else []}
+            for a in adapters.attached(set_id)]
 
 
 def _recipes() -> list[Any]:
@@ -1116,6 +1126,8 @@ async def training(action: str, character: int | None, run_id: int | None,
     if action == "get":
         one = await asyncio.to_thread(lambda: runs.view(runs.require(rid)))
         return _json(training_view(one, full=True))
+    if action == "resume":
+        return _json(training_view(await service.resume(rid), full=False))
     if action == "cancel":
         row = await asyncio.to_thread(runs.require, rid)
         if row.job_id is None:

@@ -170,7 +170,12 @@
   resume and delete are `service.start/resume/remove`, shared by the routes and the MCP
   `training` tool. Run files live in `TRAINING_DIR`
   and `models/loras/.training/` (hidden from the LoRA picker), the attached adapter in
-  `models/loras/trained/`: all personal data, all gitignored (a test checks)
+  `models/loras/trained/`: all personal data, all gitignored (a test checks).
+  The intent compiler applies an attached adapter when identity is that character
+  (`intents._apply_adapters`, facts from `adapters.attached` and
+  `images.local_model_for`): only when the job's model fits it, never by switching
+  models, with a `compiled.decisions` line either way; `state.settings.character_adapters:
+  false` is the off switch. The adapter lands in `params.loras`, so rerun replays it
 - `backend/app/canvas.py` + `routers/canvas.py` - canvas projects (migration `0019`):
   a layered document over gallery assets with **append-only revisions** behind a
   `base_revision` compare-and-set. Layers only reference assets - deleting a project

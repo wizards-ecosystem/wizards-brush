@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
@@ -645,6 +645,23 @@ def _asset_prompt(asset_id: int) -> str | None:
     return _nearest_prompt(turn)
 
 
+def _character_adapters(set_id: int, revision: int | None) -> dict[str, Any] | None:
+    """A character set's name and attached adapters, for the compiler."""
+    from . import references
+    from .training import adapters
+
+    found = references.get(set_id, revision)
+    if found.get("kind") != "character":
+        return None
+    return {"name": found["name"], "adapters": adapters.attached(set_id, revision)}
+
+
+def _local_model(kind: str, params: Mapping[str, Any]) -> dict[str, Any] | None:
+    from .routers.images import local_model_for
+
+    return local_model_for(kind, dict(params))
+
+
 async def _compile(intent: Intent, change: StateChange, carried: State, parent: Turn | None,
                    text: str) -> tuple[Any, list[TurnJob]]:
     from . import intents
@@ -663,7 +680,8 @@ async def _compile(intent: Intent, change: StateChange, carried: State, parent: 
 
     context = intents.Context(unavailable=unavailable, controls=controls,
                               target_prompt=_asset_prompt,
-                              ancestor_prompt=_nearest_prompt(parent))
+                              ancestor_prompt=_nearest_prompt(parent),
+                              character=_character_adapters, model=_local_model)
     compiled = intents.compile(intent, carried, context, text=text, change=change)
     return compiled, [TurnJob.model_validate(job) for job in compiled.jobs]
 
