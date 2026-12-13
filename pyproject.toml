@@ -51,7 +51,7 @@ dependencies = [
     # silently drops us back to the bitsandbytes path, so bump both together.
     "torch==2.11.0",
     "torchvision==0.26.0",
-    "diffusers>=0.39",
+    "diffusers>=0.42.1",
     "transformers>=4.56,<6",
     "accelerate>=1.10",
     "peft>=0.17",            # LoRA loading for diffusers pipelines
