@@ -124,15 +124,18 @@ def _face_handler(job_id: int, p: dict, cb: ProgressCb) -> dict:
 
 
 def _detail_handler(job_id: int, p: dict, cb: ProgressCb) -> dict:
+    from ..config import settings
     from ..generators import detailer, variants
 
     cb(0.1, "detecting regions …")
     src_meta = p.get("src_meta", {})
+    warnings: list[str] = []
     # Refine with the model that made the image when it is still a configured
     # local variant — using the default instead would silently change both the
     # model and its CFG/step recipe.
     src_model = str(src_meta.get("model", ""))
-    model = src_model if variants.by_repo(src_model) else None
+    same_model = bool(variants.by_repo(src_model))
+    model = src_model if same_model else settings.local_image_model
     src = _src_image(p)
     denoise = as_float(p.get("denoise"), 0.35, 0.1, 0.9)
     targets = tuple(p.get("targets") or ["face"])
@@ -143,6 +146,9 @@ def _detail_handler(job_id: int, p: dict, cb: ProgressCb) -> dict:
         targets=targets,
         seed=int(src_meta.get("seed", 0) or 0),
         model=model,
+        loras=list(src_meta.get("loras") or []) if same_model else [],
+        sampler=str(src_meta.get("sampler") or "default") if same_model else "default",
+        warnings=warnings,
         progress_cb=cb,
     )
     if n == 0:
@@ -153,9 +159,10 @@ def _detail_handler(job_id: int, p: dict, cb: ProgressCb) -> dict:
                             output_size=img.size,
                             details={
                                 "regions": n, "denoise": denoise, "targets": list(targets),
+                                "model": model,
                                 "source_asset_id": p.get("source_asset_id"),
                             },
-                        ), tag="detailed")
+                        ) | ({"warnings": warnings} if warnings else {}), tag="detailed")
     return {"asset_ids": [aid]}
 
 

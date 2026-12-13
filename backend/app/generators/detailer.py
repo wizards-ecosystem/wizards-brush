@@ -120,26 +120,38 @@ def refine(
     img: Image.Image, *, prompt: str = "", negative: str = "", denoise: float = 0.35,
     targets: tuple[str, ...] = ("face",), max_regions: int = 4, seed: int = 0,
     model: str | None = None, steps: int | None = None, guidance: float | None = None,
+    loras: list[dict] | None = None, sampler: str = "default",
+    warnings: list[str] | None = None,
     metrics: dict[str, float] | None = None,
     progress_cb: Callable[..., None] | None = None,
 ) -> tuple[Image.Image, int]:
     """Detect regions and re-render each with a masked low-denoise inpaint pass.
-    Returns (result image, regions refined)."""
+    Returns (result image, regions refined).
+
+    `loras` and `sampler` are the ones the image was made with: the region is
+    re-rendered by the same model, and without its adapters a character LoRA's
+    face would be replaced by the base model's.
+    """
     from . import local_image, variants
 
     recipe = variants.by_repo(model or "")
     steps = max(1, int(steps if steps is not None else recipe.refine_steps if recipe else 12))
     guidance = float(guidance if guidance is not None else recipe.guidance if recipe else 1.0)
 
-    boxes = detect_regions(img, targets)[:max_regions]
-    if not boxes:
+    found = [(box, target) for target in targets for box in detect_regions(img, (target,))]
+    found.sort(key=lambda item: (item[0][2] - item[0][0]) * (item[0][3] - item[0][1]),
+               reverse=True)
+    found = found[:max_regions]
+    if not found:
         return img, 0
 
     out = img.convert("RGB").copy()
     w, h = out.size
-    region_prompt = ", ".join(x for x in ("highly detailed face", prompt) if x)
+    boxes = [box for box, _target in found]
+    region_warnings: list[str] = []
 
-    for n, box in enumerate(boxes):
+    for n, (box, target) in enumerate(found):
+        region_prompt = ", ".join(x for x in (f"highly detailed {target}", prompt) if x)
         if progress_cb:
             progress_cb(n / len(boxes), f"detailing region {n + 1}/{len(boxes)}")
         x0, y0, x1, y1 = _expand_box(box, w, h)
@@ -154,8 +166,8 @@ def refine(
             steps=steps, guidance=guidance, seed=seed + n,
             width=_CROP_RENDER, height=_CROP_RENDER,
             image=crop, mask=mask, strength=max(0.1, min(denoise, 0.9)),
-            model=model, progress_cb=None,
-            metrics=metrics,
+            model=model, loras=list(loras or []), sampler=sampler, progress_cb=None,
+            warnings=region_warnings, metrics=metrics,
         )
         refined = refined.resize((side, side), Image.Resampling.LANCZOS)
         # Feathered paste: soft edges so the refined square doesn't show seams.
@@ -171,5 +183,7 @@ def refine(
     if progress_cb:
         progress_cb(1.0, "detail regions complete")
 
+    if warnings is not None:
+        warnings.extend(dict.fromkeys(t for t in region_warnings if t not in warnings))
     logger.info("refined %d region(s)", len(boxes))
     return out, len(boxes)

@@ -26,7 +26,7 @@ from PIL import Image
 
 from .. import log
 from ..config import settings
-from ..engine.families import Guidance, Operation, by_class
+from ..engine.families import FamilySpec, Guidance, Operation, by_class
 from ..engine.identify import family_key, for_model, refusal
 from ..errors import is_oom, raise_non_oom
 from ..model_sources import revision_for
@@ -640,6 +640,10 @@ def _cfg_call_kwargs(pipe: Any, guidance: float, negative_prompt: str,
     """
     values: dict[str, Any] = {"guidance_scale": guidance}
     if not negative_prompt:
+        # A true-CFG pipeline runs its unconditional branch only when it is given
+        # a negative prompt; the family's reference recipe sends a single space.
+        if mode is Guidance.TRUE_CFG and guidance > 1:
+            values.update(true_cfg_scale=guidance, negative_prompt=" ")
         return values
     if mode is not None:
         if mode in (Guidance.EMBEDDED_WITH_TRUE_CFG, Guidance.TRUE_CFG):
@@ -652,6 +656,30 @@ def _cfg_call_kwargs(pipe: Any, guidance: float, negative_prompt: str,
     if "true_cfg_scale" in parameters:
         values["true_cfg_scale"] = guidance
     return values
+
+
+def _apply_negative(kwargs: dict[str, Any], negative_prompt: str, guidance: float,
+                    spec: FamilySpec | None, warnings: list[str] | None) -> None:
+    """Pass the negative prompt where the family reads it, and say when it cannot act."""
+    if not negative_prompt:
+        return
+    mode = spec.guidance if spec else None
+    if mode is Guidance.CFG_EMPTY_NEGATIVE:
+        if warnings is not None:
+            warnings.append("This model takes no negative prompt; it was ignored.")
+        return
+    kwargs["negative_prompt"] = negative_prompt
+    if spec is None:
+        scale, floor = float(kwargs.get("true_cfg_scale", 2.0)), 1.0
+    elif mode is Guidance.CFG:
+        scale, floor = guidance, spec.cfg_above
+    else:
+        scale, floor = float(kwargs.get("true_cfg_scale", 1.0)), 1.0
+    if scale <= floor and warnings is not None:
+        warnings.append(
+            f"This model needs Guidance above {floor:g} for a negative prompt to take effect; "
+            "the negative prompt was ignored at the selected value."
+        )
 
 
 class LoraResult(NamedTuple):
@@ -919,22 +947,56 @@ def _warn_degenerate_output(image: Image.Image, warnings: list[str] | None) -> N
             "or a precision failure; inspect the result before reusing it.")
 
 
-def _warn_prompt_truncation(
-    pipe: Any, prompt: str, negative_prompt: str, warnings: list[str] | None,
-) -> None:
-    """Surface encoder truncation using the loaded tokenizer's real limit."""
-    if warnings is None:
-        return
-    tokenizer = getattr(pipe, "tokenizer", None)
+def _sequence_limit(pipe: Any, tokenizer: Any) -> int:
+    """The token count the pipeline encodes: its `max_sequence_length` default,
+    else the tokenizer's own fixed length (CLIP's 77)."""
+    try:
+        parameter = inspect.signature(pipe.__call__).parameters.get("max_sequence_length")
+    except (AttributeError, TypeError, ValueError):
+        parameter = None
+    if parameter is not None and isinstance(parameter.default, int) and parameter.default > 0:
+        return parameter.default
     limit = int(getattr(tokenizer, "model_max_length", 0) or 0)
     # Tokenizers use very large sentinels when they have no fixed limit.
-    if tokenizer is None or limit <= 0 or limit > 1_000_000:
+    return limit if 0 < limit <= 1_000_000 else 0
+
+
+def _as_encoded(tokenizer: Any, text: str) -> str:
+    """The text as the pipeline hands it to the tokenizer: chat-templated when it has a template."""
+    if not getattr(tokenizer, "chat_template", None):
+        return text
+    try:
+        return str(tokenizer.apply_chat_template(
+            [{"role": "user", "content": text}], tokenize=False, add_generation_prompt=True))
+    except Exception:  # noqa: BLE001 — fall back to the raw text
+        return text
+
+
+def _warn_prompt_truncation(
+    pipe: Any, prompt: str, negative_prompt: str, warnings: list[str] | None,
+    spec: FamilySpec | None = None,
+) -> None:
+    """Surface truncation by the encoder that carries the prompt.
+
+    That is the family's large text encoder (T5 for FLUX.1, not its 77-token
+    CLIP), read at the pipeline's `max_sequence_length`, since a Qwen3
+    tokenizer reports no limit of its own while the pipeline cuts at 512.
+    """
+    if warnings is None:
+        return
+    name = spec.large_text_encoder.replace("text_encoder", "tokenizer") if spec else "tokenizer"
+    tokenizer = getattr(pipe, name, None) or getattr(pipe, "tokenizer", None)
+    if tokenizer is None:
+        return
+    limit = _sequence_limit(pipe, tokenizer)
+    if limit <= 0:
         return
     for label, text in (("Prompt", prompt), ("Negative prompt", negative_prompt)):
-        if not text:
+        if not text.strip():
             continue
         try:
-            encoded = tokenizer(text, truncation=False, add_special_tokens=True)
+            encoded = tokenizer(_as_encoded(tokenizer, text), truncation=False,
+                                add_special_tokens=True)
             ids = encoded["input_ids"] if isinstance(encoded, dict) else encoded.input_ids
             if hasattr(ids, "shape"):
                 length = int(ids.shape[-1])
@@ -1405,7 +1467,6 @@ def generate(
                 and getattr(getattr(pipe, "config", None), "is_distilled", False)):
             warnings.append("This checkpoint is step-distilled and ignores Guidance; "
                             f"{guidance:g} had no effect.")
-        _warn_prompt_truncation(pipe, prompt, negative_prompt, warnings)
         # Scheduler is per-call: _pipeline builds a fresh pipeline object each
         # time, so this cannot leak into the next generation the way an adapter
         # would. Raises on an unusable choice rather than silently ignoring it.
@@ -1431,16 +1492,9 @@ def generate(
         if ((variant := variants.by_repo(model))
                 and variant.cfg_truncation < 1.0 and guidance > 0):
             kwargs["cfg_truncation"] = variant.cfg_truncation
-        if negative_prompt and guidance_mode is Guidance.CFG_EMPTY_NEGATIVE:
-            if warnings is not None:
-                warnings.append("This model takes no negative prompt; it was ignored.")
-        elif negative_prompt:
-            kwargs["negative_prompt"] = negative_prompt
-            if kwargs.get("true_cfg_scale", 2.0) <= 1.0 and warnings is not None:
-                warnings.append(
-                    "This model needs Guidance above 1 for a negative prompt to take effect; "
-                    "the negative prompt was ignored at the selected value."
-                )
+        _apply_negative(kwargs, negative_prompt, guidance, identified.spec, warnings)
+        _warn_prompt_truncation(pipe, prompt, str(kwargs.get("negative_prompt") or ""),
+                                warnings, identified.spec)
         if mode == "txt2img":
             kwargs.update(width=width, height=height)
         elif mode == "reference_edit":

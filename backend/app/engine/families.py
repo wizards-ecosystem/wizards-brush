@@ -90,6 +90,11 @@ class FamilySpec:
     guidance: Guidance
     adapter_family: str
     max_reference_images: int | None = None
+    # The guidance value CFG must exceed before the pipeline runs its
+    # unconditional branch, and with it the negative prompt. Z-Image's
+    # pipelines scale the difference by guidance itself, so any value above 0
+    # counts; the others use the classic `> 1` rule.
+    cfg_above: float = 1.0
 
     def __post_init__(self) -> None:
         if not self.pipeline_classes:
@@ -128,6 +133,7 @@ FAMILIES: tuple[FamilySpec, ...] = (
         denoiser="transformer", text_encoders=("text_encoder",),
         large_text_encoder="text_encoder",
         scheduler_kind=SchedulerKind.FLOW, guidance=Guidance.CFG, adapter_family="zimage",
+        cfg_above=0.0,
     ),
     FamilySpec(
         id="flux2", label="FLUX.2 klein",

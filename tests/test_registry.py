@@ -541,6 +541,20 @@ def test_router_normalises_a_stale_sampler_value():
     assert _common_params({"prompt": "x", "sampler": "LCM"}, "image_local")["sampler"] == "lcm"
 
 
+def test_steps_or_size_without_their_selector_are_honoured_not_replaced():
+    """An API caller who sends steps or width/height and no quality or aspect
+    asked for exactly those; the tier and preset aspect must not replace them."""
+    from backend.app.routers.images import _common_params
+
+    got = _common_params({"prompt": "x", "steps": 23}, "image_local")
+    assert (got["quality"], got["steps"]) == ("Custom", 23)
+    got = _common_params({"prompt": "x", "width": 832, "height": 1216}, "image_local")
+    assert (got["aspect"], got["width"], got["height"]) == ("Custom", 832, 1216)
+    form = _common_params({"prompt": "x", "steps": 23, "quality": "Standard",
+                           "width": 832, "height": 1216, "aspect": "1:1"}, "image_local")
+    assert form["quality"] == "Standard" and form["aspect"] == "1:1"
+
+
 # --- video engines ---------------------------------------------------------
 def test_engine_control_lists_only_engines_the_session_reports(monkeypatch):
     """Offering an engine whose model was never configured queues a job that

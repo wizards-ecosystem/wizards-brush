@@ -83,3 +83,43 @@ def test_refine_uses_the_selected_models_recipe(monkeypatch):
     assert captured["guidance"] == 3.5
     assert captured["negative_prompt"] == "blurry"
     assert captured["model"] == "custom/sdxl"
+
+
+def test_refine_keeps_the_jobs_adapters_and_sampler(monkeypatch):
+    from backend.app.generators import detailer, local_image
+
+    monkeypatch.setattr(detailer, "detect_regions",
+                        lambda *_a, **_kw: [box(100, 100, 100, 100), box(400, 400, 100, 100)])
+    captured = {}
+
+    def generate(**kw):
+        captured.update(kw)
+        kw["warnings"].append("These LoRAs were not applied: character (file is gone)")
+        return kw["image"]
+
+    monkeypatch.setattr(local_image, "generate", generate)
+    loras = [{"path": "character.safetensors", "weight": 0.8}]
+    warnings: list[str] = []
+    detailer.refine(Image.new("RGB", (768, 768)), model="custom/sdxl", loras=loras,
+                    sampler="euler", warnings=warnings)
+    assert captured["loras"] == loras
+    assert captured["sampler"] == "euler"
+    assert warnings == ["These LoRAs were not applied: character (file is gone)"]
+
+
+def test_a_hand_is_prompted_as_a_hand(monkeypatch):
+    from backend.app.generators import detailer, local_image
+
+    found = {"face": [box(100, 100, 120, 120)], "hand": [box(400, 400, 110, 110)]}
+    monkeypatch.setattr(detailer, "detect_regions",
+                        lambda _img, targets=("face",): [b for t in targets for b in found[t]])
+    prompts: list[str] = []
+    def generate(**kw):
+        prompts.append(kw["prompt"])
+        return kw["image"]
+
+    monkeypatch.setattr(local_image, "generate", generate)
+    _out, count = detailer.refine(Image.new("RGB", (768, 768)), prompt="a knight",
+                                  targets=("face", "hand"))
+    assert count == 2
+    assert sorted(prompts) == ["highly detailed face, a knight", "highly detailed hand, a knight"]
