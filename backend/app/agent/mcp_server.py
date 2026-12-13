@@ -602,6 +602,22 @@ async def references(
                                          include_archived=include_archived, full=full))
 
 
+@_tool
+async def training(
+    action: Literal["plan", "start", "list", "get", "cancel", "delete"],
+    character: Annotated[int | None, Field(description="A character's reference set id.")]
+    = None,
+    run_id: int | None = None,
+    body: Body = None,
+    request_id: str | None = None,
+) -> CallToolResult:
+    """Train a LoRA adapter of a character on this machine. A run takes tens of minutes and
+    holds the local GPU throughout, so other local jobs wait. plan {settings, revision}
+    queues nothing; start {settings, captions} runs it; list; get; cancel; delete {detach}.
+    Likeness numbers are automated estimates."""
+    return _result(await core.training(action, character, run_id, body, request_id))
+
+
 # ---- batch and documents -------------------------------------------------------------------
 @_tool("Presets", "additive")
 async def presets(

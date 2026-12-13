@@ -130,6 +130,7 @@ then any Host that presents the token is accepted. See
 | `annotate_assets` | Rate, favourite, tag, file into collections, trash or restore. |
 | `evaluate` | What the checks found on an image; run them again; list and run proposed fixes. |
 | `references` | Saved characters, outfits, styles and scenes: list, get, save, archive, identity summary, score. |
+| `training` | Train a character's LoRA adapter here: plan, start, list, get, cancel, delete. |
 | `presets` | Versioned studio presets: list, get, revisions, save, update, clone, archive. |
 | `recipes` | Saved recipes: list, get, save. Run one with `run`. |
 | `variant_set` | Batches over named axes: preview, create, status, cancel, retry, rerun one item. |
@@ -307,6 +308,32 @@ Without `reference_set`, `save` creates; with it, `save` takes
 reference faces agree; `score {asset_ids}` compares each asset with the
 character. Neither returns a face vector.
 
+### training
+
+```json
+{"action": "plan", "character": 12, "body": {"settings": {"steps": 1000, "resolution": 768}}}
+```
+
+`plan` reports what a run of that character would do and queues nothing:
+the reference counts, which asset ids train, are held out or are rejected
+and why, the settings, `estimate_minutes`, `peak_vram_gb`, whether it
+`fits` this card (with `would_fit` settings when not) and `problems`, every
+reason it cannot run. `start` takes the same body plus `captions` and
+answers at once with the run id and its job; a run takes tens of minutes and
+holds the local GPU until it finishes or is canceled, so other local jobs
+wait. A repeated `request_id` returns the same run (`duplicate: true`).
+`list` (optionally for one `character`) and `get` give the phase, progress,
+the chosen checkpoint and scale and whether the adapter was `attached`;
+`get` adds the likeness numbers under `estimates`, which are automated
+estimates from the app's face model, never a judgement of the adapter.
+`cancel` cancels the run's job as `job` `cancel` does. `delete {detach}`
+removes the run, its files and its adapter; an attached adapter is refused
+(`attached`, naming the character) unless `detach: true`. Results hold ids,
+counts and scores, never a path, a face vector or an image. Nothing is
+downloaded but the base model from the configured model source, and no
+hardware is rented. `capabilities` lists a character's attached adapters
+under its `characters` entry. See [training](training.md).
+
 ### presets
 
 ```json
@@ -395,7 +422,7 @@ the real names. Other codes include `missing_input`, `out_of_range`,
 
 ## Removed tool names
 
-The surface went from 53 tools to 16. The old names were removed without
+The surface went from 53 tools to 16 (17 since `training`). The old names were removed without
 aliases.
 
 | Old tool | Use instead |
@@ -424,6 +451,7 @@ aliases.
 | `list_canvases`, `get_canvas`, `create_canvas`, `save_canvas`, `flatten_canvas`, `add_canvas_layer` | `canvas` |
 | `list_resources`, `get_resource`, `rescan_resources` | HTTP only: `/api/resources` |
 | `prepare_resource_on_remote`, `resource_preparation_status` | HTTP only: copying to a Remote GPU worker stays a person's action |
+| resuming an interrupted training run | HTTP only: `POST /api/training-runs/{id}/resume` |
 
 The resources `brush://kinds`, `brush://kinds/{kind}`, `brush://jobs/{id}`,
 `brush://recipes` and `brush://recipes/{key}` were removed too; their content

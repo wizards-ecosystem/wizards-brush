@@ -2,12 +2,14 @@
 
 `plan` is the dry run: it reads the character's identity references and
 reports what training would use, reject and hold out, whether the settings fit
-the card and how long the run should take, without touching the GPU. `create`
-freezes that plan into a run row and queues its job; `resume` queues a new job
-for an unfinished run, which continues from what the run already saved.
+the card and how long the run should take, without touching the GPU. `start`
+freezes that plan into a run row (`create`) and queues its job; `resume` queues
+a new job for an unfinished run, which continues from what the run already
+saved; `remove` deletes a run. The HTTP routes and the MCP tool both call these.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import secrets
@@ -21,8 +23,10 @@ from ..config import settings as app_settings
 from ..models import TrainingRun
 from ..problems import RequestError
 from ..utils import hashing
-from . import captions, dataset, families, runs
+from . import captions, dataset, families, retention, runs
 from .families import Settings, TrainFamily
+
+_CREATING = asyncio.Lock()
 
 
 def _family(settings: Settings) -> TrainFamily:
@@ -214,3 +218,42 @@ def resumable(run_id: int) -> TrainingRun:
         raise RequestError(409, f"a training run for reference set {row.set_id} is already "
                                 "queued or running", code="busy", field="run_id")
     return row
+
+
+async def _queue(run_id: int) -> None:
+    from ..routers.common import submit
+    from .job import run_training
+
+    submitted = await submit("adapter_train", {"run_id": run_id}, run_training)
+    if "job_id" in submitted:
+        await asyncio.to_thread(runs.update, run_id, job_id=submitted["job_id"])
+
+
+async def start(set_id: int, settings: Settings, revision: int | None = None, *,
+                request_id: str | None = None,
+                caption_overrides: dict[int, str] | None = None) -> dict[str, Any]:
+    """Create a run and queue its `adapter_train` job; a repeated `request_id`
+    answers with the run it made."""
+    from ..routers.common import normalize_request_id
+
+    request_id = normalize_request_id(request_id)
+    if request_id and (existing := await asyncio.to_thread(runs.by_request, request_id)):
+        return {**runs.view(existing), "duplicate": True}
+    async with _CREATING:
+        row = await asyncio.to_thread(create, set_id, settings, revision,
+                                      request_id=request_id, caption_overrides=caption_overrides)
+        assert row.id is not None
+        await _queue(row.id)
+    return {**runs.view(runs.require(row.id)), "duplicate": False}
+
+
+async def resume(run_id: int) -> dict[str, Any]:
+    async with _CREATING:
+        await asyncio.to_thread(resumable, run_id)
+        await _queue(run_id)
+    return runs.view(runs.require(run_id))
+
+
+async def remove(run_id: int, *, detach: bool = False) -> dict[str, Any]:
+    async with _CREATING:
+        return await asyncio.to_thread(retention.delete, run_id, detach=detach)

@@ -27,7 +27,7 @@ from backend.app.routers.common import persist_image
 _TOOLS = {
     "capabilities", "turn", "session", "run", "job",
     "search_assets", "fetch_asset", "import_asset", "annotate_assets", "evaluate",
-    "references", "presets", "recipes", "variant_set", "export", "canvas",
+    "references", "training", "presets", "recipes", "variant_set", "export", "canvas",
 }
 _PAYLOAD_CEILING = 13_000
 
@@ -125,6 +125,7 @@ _BAD: dict[str, tuple[dict[str, Any], str]] = {
     "annotate_assets": ({"asset_ids": [1], "rating": 9}, "out_of_range"),
     "evaluate": ({"asset_id": 1, "action": "correct"}, "missing_input"),
     "references": ({"action": "get"}, "missing_input"),
+    "training": ({"action": "plan"}, "missing_input"),
     "presets": ({"action": "get", "preset": "custom/does-not-exist"}, "unknown_preset"),
     "recipes": ({"action": "save", "body": {"name": "x"}}, "invalid_request"),
     "variant_set": ({"action": "status"}, "missing_input"),

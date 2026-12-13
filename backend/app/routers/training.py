@@ -14,11 +14,10 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..training import families, retention, runs, service
-from .common import error_responses, normalize_request_id, submit
+from ..training import families, runs, service
+from .common import error_responses
 
 router = APIRouter(tags=["training"])
-_CREATING = asyncio.Lock()
 
 
 class TrainingPlanRequest(BaseModel):
@@ -42,15 +41,6 @@ class TrainingCreateRequest(BaseModel):
     request_id: str | None = None
 
 
-async def _queue(run_id: int) -> dict[str, Any]:
-    from ..training.job import run_training
-
-    submitted = await submit("adapter_train", {"run_id": run_id}, run_training)
-    if "job_id" in submitted:
-        await asyncio.to_thread(runs.update, run_id, job_id=submitted["job_id"])
-    return submitted
-
-
 @router.post("/reference-sets/{set_id}/training/plan", responses=error_responses(400, 404, 503))
 async def plan_training(set_id: int, body: TrainingPlanRequest) -> dict[str, Any]:
     """What a run would use, reject and hold out, whether it fits this card and
@@ -62,15 +52,9 @@ async def plan_training(set_id: int, body: TrainingPlanRequest) -> dict[str, Any
 @router.post("/reference-sets/{set_id}/training", responses=error_responses(400, 404, 409))
 async def create_training(set_id: int, body: TrainingCreateRequest) -> dict[str, Any]:
     """Freeze the plan into a run and queue its `adapter_train` job."""
-    request_id = normalize_request_id(body.request_id)
-    if request_id and (existing := await asyncio.to_thread(runs.by_request, request_id)):
-        return {**runs.view(existing), "duplicate": True}
-    async with _CREATING:
-        row = await asyncio.to_thread(service.create, set_id, body.settings, body.revision,
-                                      request_id=request_id, caption_overrides=body.captions)
-        assert row.id is not None
-        await _queue(row.id)
-    return {**runs.view(runs.require(row.id)), "duplicate": False}
+    return await service.start(set_id, body.settings, body.revision,
+                               request_id=body.request_id,
+                               caption_overrides=body.captions)
 
 
 @router.get("/training-runs")
@@ -88,10 +72,7 @@ async def read_training(run_id: int) -> dict[str, Any]:
 @router.post("/training-runs/{run_id}/resume", responses=error_responses(404, 409))
 async def resume_training(run_id: int) -> dict[str, Any]:
     """Queue a new job for an unfinished run; it continues from its last checkpoint."""
-    async with _CREATING:
-        await asyncio.to_thread(service.resumable, run_id)
-        await _queue(run_id)
-    return runs.view(runs.require(run_id))
+    return await service.resume(run_id)
 
 
 @router.delete("/training-runs/{run_id}", responses=error_responses(404, 409))
@@ -99,5 +80,4 @@ async def delete_training(run_id: int, detach: bool = False) -> dict[str, Any]:
     """Delete a run with its files and its adapter. An adapter attached to a
     character is refused (409 `attached`) unless `detach=true`, which first
     removes it from the character as a new revision."""
-    async with _CREATING:
-        return await asyncio.to_thread(retention.delete, run_id, detach=detach)
+    return await service.remove(run_id, detach=detach)

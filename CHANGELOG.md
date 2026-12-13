@@ -8,6 +8,16 @@ contributors know which user-facing changes need release notes.
 
 ### Added
 
+- Character adapter training on this machine (FLUX.2 klein 4B). A dry-run plan
+  reports which references train, are held out or are rejected and why, the
+  expected minutes and VRAM, and every reason it cannot run. A run trains on
+  the base model, renders fixed probes through the ordinary local path,
+  chooses a checkpoint by held-out face likeness (an automated estimate,
+  never loss), confirms it on fresh seeds against the model without an
+  adapter, and only then attaches it to the character. Runs cancel, resume
+  from their last checkpoint and delete with their files. Over HTTP
+  (`/api/reference-sets/{id}/training`, `/api/training-runs`) and the MCP
+  `training` tool; see `docs/training.md`.
 - Evaluations. Every new generated image is measured on the CPU after it is
   saved: faces (count, size, cropped heads), sharpness (Laplacian variance over
   the image and each face), clipped exposure, and near duplicates among the

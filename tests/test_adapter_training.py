@@ -844,3 +844,170 @@ def test_the_bootstrap_keeps_passing_renders_and_varies_them_up_to_the_limit():
     assert varied[0].shot.framing == best.shot.framing
     assert all(r.reason.startswith("face similarity 0.2") for r in pack.rejected)
     assert pack.summary()["by_framing"]["full_body"] == 0
+
+
+# ---- the MCP tool -------------------------------------------------------------------------------
+def _mcp(args: dict):
+    import anyio
+    from mcp import Client
+
+    from backend.app.agent import mcp_server
+
+    async def run():
+        async with Client(mcp_server.mcp) as mcp:
+            return await mcp.call_tool("training", args)
+
+    return anyio.run(run)
+
+
+def _mcp_ok(args: dict) -> dict:
+    result = _mcp(args)
+    assert result.is_error is False, result.content
+    return result.structured_content
+
+
+def _mcp_problem(args: dict) -> dict:
+    result = _mcp(args)
+    assert result.is_error is True, result.content
+    body = result.structured_content
+    assert body == json.loads(result.content[0].text)
+    assert isinstance(body["detail"], str) and isinstance(body["code"], str)
+    return body
+
+
+def _private(text: str) -> None:
+    assert str(APP_ROOT) not in text and str(Path.home()) not in text
+    assert "embedding" not in text and "content_hash" not in text and "crop" not in text
+
+
+def test_the_mcp_plan_matches_the_route_and_queues_nothing(client, faces, offline):
+    from backend.app.models import Job
+
+    set_id, ids = _character(faces)
+    with db.session() as s:
+        jobs_before = len(s.exec(select(Job)).all())
+        runs_before = len(s.exec(select(TrainingRun)).all())
+    planned = _mcp_ok({"action": "plan", "character": set_id,
+                       "body": {"settings": {"steps": 400}}})
+    route = client.post(f"/api/reference-sets/{set_id}/training/plan",
+                        json={"settings": {"steps": 400}}).json()
+    assert planned["ready"] is True and planned["problems"] == []
+    assert planned["references"] == route["dataset"]["counts"]
+    assert sorted(planned["train"] + planned["holdout"]) == sorted(ids)
+    assert len(planned["holdout"]) == route["dataset"]["counts"]["holdout"]
+    assert planned["settings"]["steps"] == 400
+    assert planned["estimate_minutes"] == route["estimate_minutes"] > 0
+    assert planned["peak_vram_gb"] == route["fit"]["peak_vram_gb"] and planned["fits"]
+    with db.session() as s:
+        assert len(s.exec(select(Job)).all()) == jobs_before
+        assert len(s.exec(select(TrainingRun)).all()) == runs_before
+    _private(json.dumps(planned))
+
+
+def test_the_mcp_plan_lists_every_refusal(client, faces, offline, monkeypatch):
+    monkeypatch.setattr(service, "_card_gb", lambda: 8.0)
+    set_id, _ = _character(faces, count=5)
+    planned = _mcp_ok({"action": "plan", "character": set_id,
+                       "body": {"settings": {"resolution": 1024}}})
+    assert planned["ready"] is False and planned["fits"] is False
+    assert any("at least 8 to train" in p for p in planned["problems"])
+    assert any("more than this card has" in p for p in planned["problems"])
+    refused = _mcp_problem({"action": "start", "character": set_id,
+                            "body": {"settings": {"resolution": 1024}}})
+    assert refused["code"] == "not_trainable" and "at least 8 to train" in refused["detail"]
+
+
+def test_mcp_arguments_are_refused_as_problem_objects(client, faces, offline):
+    assert _mcp_problem({"action": "plan"})["code"] == "missing_input"
+    assert _mcp_problem({"action": "get"})["field"] == "run_id"
+    assert _mcp_problem({"action": "train", "character": 1})["code"] == "invalid_request"
+    assert _mcp_problem({"action": "get", "run_id": 10 ** 9})["code"] == "not_found"
+    set_id, _ = _character(faces)
+    bad = _mcp_problem({"action": "plan", "character": set_id,
+                        "body": {"settings": {"rank": 12}}})
+    assert bad["code"] == "invalid_request" and bad["field"].startswith("body.settings.rank")
+    unknown = _mcp_problem({"action": "plan", "character": set_id, "body": {"optimizer": "x"}})
+    assert unknown["field"] == "body.optimizer"
+    assert _mcp_problem({"action": "start", "character": set_id,
+                         "request_id": "short"})["code"]
+    assert _mcp_problem({"action": "delete", "run_id": 1,
+                         "body": {"detach": "maybe"}})["field"] == "body.detach"
+
+
+def test_mcp_start_is_idempotent_then_cancel_and_list(client, faces, offline, no_queue):
+    set_id, ids = _character(faces)
+    request_id = uuid.uuid4().hex
+    args = {"action": "start", "character": set_id, "request_id": request_id,
+            "body": {"settings": {"steps": 100, "checkpoint_every": 50},
+                     "captions": {str(i): t for i, t in _captions(ids).items()}}}
+    started = _mcp_ok(args)
+    assert started["duplicate"] is False and started["status"] == "queued"
+    assert started["character"] == set_id and started["attached"] is False
+    assert db.get_job(started["job_id"]).kind == JobKind.adapter_train.value
+    assert runs.require(started["id"]).request_id == request_id
+    again = _mcp_ok(args)
+    assert again["id"] == started["id"] and again["duplicate"] is True
+    busy = _mcp_problem({**args, "request_id": uuid.uuid4().hex})
+    assert busy["code"] == "busy"
+
+    listed = _mcp_ok({"action": "list", "character": set_id})["runs"]
+    assert [r["id"] for r in listed] == [started["id"]]
+    route = client.get("/api/training-runs", params={"reference_set": set_id}).json()
+    assert [r["id"] for r in route] == [started["id"]]
+
+    canceled = _mcp_ok({"action": "cancel", "run_id": started["id"]})
+    assert canceled["run_id"] == started["id"] and canceled["state"] == "removed_from_queue"
+    assert db.get_job(started["job_id"]).status == JobStatus.canceled.value
+    got = _mcp_ok({"action": "get", "run_id": started["id"]})
+    assert got["status"] == "interrupted" and "estimates" not in got
+    _private(json.dumps(got))
+
+
+def test_mcp_reports_a_finished_run_and_deletes_it_like_http(client, faces, fakes):
+    set_id, ids = _character(faces)
+    row = _run(set_id, ids)
+    _call(row)
+    got = _mcp_ok({"action": "get", "run_id": row.id})
+    assert got["status"] == "done" and got["attached"] is True
+    assert got["chosen"] == {"step": 100, "scale": 1.25}
+    estimates = got["estimates"]
+    assert estimates["label"].startswith("automated estimate")
+    assert estimates["baseline_likeness"] == 0.1
+    assert [c["step"] for c in estimates["checkpoints"]] == [50, 100]
+    assert estimates["confirmation"]["passes"] is True
+    assert estimates["confirmation"]["pairs"] == 12
+    assert got["adapter"]["resource"] == runs.require(int(row.id)).resource_id
+    _private(json.dumps(got))
+
+    import anyio
+
+    from backend.app.agent import core
+    caps = anyio.run(core.capabilities)
+    mine = next(c for c in caps["characters"] if c["id"] == set_id)
+    assert mine["adapters"] == [{"resource": got["adapter"]["resource"], "family": "flux2",
+                                 "scale": 1.25, "trigger": got["trigger"]}]
+    _private(json.dumps(caps))
+
+    refused = _mcp_problem({"action": "delete", "run_id": row.id})
+    assert refused["code"] == "attached" and "Mira" in refused["detail"]
+    assert _mcp_ok({"action": "delete", "run_id": row.id, "body": {"detach": True}}) == {
+        "deleted": row.id, "detached": True}
+    assert runs.get(int(row.id)) is None
+
+
+def test_the_mcp_tool_says_a_run_is_long_and_holds_the_gpu():
+    import anyio
+    from mcp import Client
+
+    from backend.app.agent import mcp_server
+
+    async def run():
+        async with Client(mcp_server.mcp) as mcp:
+            return next(t for t in (await mcp.list_tools()).tools if t.name == "training")
+
+    tool = anyio.run(run)
+    assert "tens of minutes" in tool.description and "holds the local GPU" in tool.description
+    assert set(tool.input_schema["properties"]) == {"action", "character", "run_id", "body",
+                                                    "request_id"}
+    assert tool.input_schema["properties"]["action"]["enum"] == [
+        "plan", "start", "list", "get", "cancel", "delete"]
