@@ -19,7 +19,6 @@ from .common import (
     normalize_request_id,
     parse_payload,
     persist_video_file,
-    register_handler,
     require_upload,
     save_upload,
     submit,
@@ -145,10 +144,14 @@ def build_params(kind: str, raw: dict, image_paths: Sequence[str] = (),
     return params
 
 
+_t2v_handler = _video_handler("t2v")
+_i2v_handler = _video_handler("i2v")
+
+
 @router.post("/generate/video/t2v")
 async def gen_t2v(payload: str = Form(...)) -> dict:
     params = _video_params(parse_payload(payload), JobKind.t2v.value)
-    return await submit(JobKind.t2v.value, params, _video_handler("t2v"))
+    return await submit(JobKind.t2v.value, params, _t2v_handler)
 
 
 @router.post("/generate/video/i2v")
@@ -158,11 +161,7 @@ async def gen_i2v(payload: str = Form(...), image: UploadFile | None = None,
     params["image_path"] = require_upload(await save_upload(image))
     if last_frame is not None:  # FLF2V (first+last frame) — optional
         params["last_image_path"] = await save_upload(last_frame)
-    return await submit(JobKind.i2v.value, params, _video_handler("i2v"))
-
-
-register_handler(JobKind.t2v.value, _video_handler("t2v"))
-register_handler(JobKind.i2v.value, _video_handler("i2v"))
+    return await submit(JobKind.i2v.value, params, _i2v_handler)
 
 
 # ---- Long video: chained shots on the A100, stitched locally ---------------
@@ -248,6 +247,3 @@ def _long_video_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
 async def gen_long(payload: str = Form(...)) -> dict:
     params = _long_params(parse_payload(payload))
     return await submit(JobKind.long_video.value, params, _long_video_handler)
-
-
-register_handler(JobKind.long_video.value, _long_video_handler)

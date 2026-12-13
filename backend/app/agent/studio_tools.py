@@ -315,7 +315,7 @@ async def cancel(job_id: int, *, wait_seconds: float = 0.0) -> dict[str, Any]:
     if before in _TERMINAL:
         return {"job_id": job_id, "state": "already_settled", "status": before,
                 "changed": False, "settled": True}
-    lane = queue.lane_for_job(row)
+    lane = queue.lane_for(row.kind)
     changed = queue.cancel(job_id)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + max(0.0, min(float(wait_seconds), 60.0))

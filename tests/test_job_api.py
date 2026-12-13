@@ -17,11 +17,12 @@ import pytest
 from PIL import Image, ImageDraw
 
 from backend.app import db
+from backend.app import operations as op_registry
 from backend.app import queue as qmod
 from backend.app.config import settings
 from backend.app.generators import matting
 from backend.app.models import JobStatus
-from backend.app.routers import common, job_api, tools
+from backend.app.routers import common, tools
 from backend.app.variant_sets import operations
 
 
@@ -97,14 +98,6 @@ def test_kinds_schema_is_the_registry(client):
 def test_kinds_route_is_not_shadowed_by_job_detail(client):
     # /jobs/{job_id} takes an int; if it matched first this would be a 422.
     assert client.get("/api/jobs/kinds").status_code == 200
-
-
-def test_input_tables_agree_with_variant_operations():
-    """A Variant Set child and an API job of the same kind take the same inputs."""
-    for kind, op in operations.OPERATIONS.items():
-        inputs = job_api.GENERATOR_INPUTS[kind]
-        assert (inputs.min_images, inputs.max_images) == (op.min_sources, op.max_sources), kind
-        assert (inputs.mask == "required") == (op.mask == "required"), kind
 
 
 # ---- parity with the form routes ---------------------------------------------------------------
@@ -271,7 +264,7 @@ def fake_matte(monkeypatch):
 def _run(job_id: int) -> dict:
     job = db.get_job(job_id)
     lane = qmod.JobQueue("test")
-    asyncio.run(lane._execute(job_id, common.get_handler(job.kind), job.kind))
+    asyncio.run(lane._execute(job_id, op_registry.handler(job.kind), job.kind))
     return db.get_job(job_id).result
 
 
@@ -401,7 +394,7 @@ def test_openapi_describes_responses_not_just_requests(client):
 def test_the_api_guide_covers_every_kind():
     """docs/api.md's kind table is prose; this keeps it from drifting."""
     guide = (Path(__file__).resolve().parent.parent / "docs" / "api.md").read_text()
-    for kind in [*job_api.GENERATOR_INPUTS, *tools.TOOLS]:
+    for kind in op_registry.kinds():
         assert f"`{kind}`" in guide, f"docs/api.md does not mention {kind}"
 
 

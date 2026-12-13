@@ -33,7 +33,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..engine.families import Operation as FamilyOperation
+from .. import operations
+from ..engine.families import required_for
 from ..engine.identify import Evidence, for_model
 from ..problems import RequestError
 from . import contracts
@@ -49,8 +50,6 @@ MANAGED = frozenset({"prompt", "negative_prompt", "loras", "finish_steps", "mode
 # Keys a builder adds that are inputs (paths) or transport, never plan content.
 _PATH_KEYS = frozenset({"image_path", "image_paths", "mask_path", "last_image_path",
                         "request_id"})
-_IMAGE_KINDS = frozenset({"image_local", "image_colab", "img2img", "inpaint", "inpaint_remote",
-                          "outpaint", "image_edit", "control_local"})
 _VIDEO_ENGINE = {"video": "wan", "video_hunyuan": "hunyuan", "video_ltx": "ltx"}
 _NORMALIZED_WHY = {
     "steps": "the quality tier sets the step count unless quality is Custom",
@@ -351,8 +350,9 @@ def _resolve(request: ResolveRequest, ctx: Context,
     chosen = next((c for c in candidates if c["target"] == target and c["slot"]), None)
     # No slot serves this model on the chosen target: there is no kind to run.
     # Building one anyway would run the lane's default model in its place.
-    kind = (contracts.KIND_FOR.get((operation, target))
-            if chosen is not None and target is not None else None)
+    executor = (operations.executor_for(operation, target)
+                if chosen is not None and target is not None else None)
+    kind = executor.kind if executor is not None else None
     if chosen is None:
         offered = [c for c in candidates if c["slot"]]
         blockers.append(_issue(
@@ -572,19 +572,10 @@ def _model_facts(model_id: str, row: Any) -> dict[str, Any]:
             "family": family, "verification": verification, "known": row is not None}
 
 
-_FAMILY_OPERATION = {
-    "text_to_image": FamilyOperation.TEXT_TO_IMAGE,
-    "image_to_image": FamilyOperation.IMAGE_TO_IMAGE,
-    "inpaint": FamilyOperation.INPAINT,
-    "outpaint": FamilyOperation.INPAINT,
-    "control": FamilyOperation.CONTROL,
-}
-
-
 def _serves(slot: Slot, operation: str, target: str, model_id: str, ctx: Context) -> bool:
     if slot.target != target or ctx.resource_for_repo(slot.repo) != model_id:
         return False
-    needed = _FAMILY_OPERATION.get(operation)
+    needed = required_for(operation)
     if target == "local" and needed is not None and not for_model(slot.repo).allows(needed):
         return False
     if operation == "edit" or (operation == "inpaint" and target == "remote"):
@@ -602,9 +593,10 @@ def _candidates(operation: str, model_id: str, ctx: Context) -> list[dict[str, A
     out = []
     slots = ctx.slots()
     for target in ("local", "remote"):
-        kind = contracts.KIND_FOR.get((operation, target))
-        if kind is None:
+        executor = operations.executor_for(operation, target)
+        if executor is None:
             continue
+        kind = executor.kind
         slot = next((s for s in slots if _serves(s, operation, target, model_id, ctx)), None)
         issues: list[dict[str, Any]] = []
         if slot is None:
@@ -1079,7 +1071,7 @@ def _effective(kind: str | None, raw: dict[str, Any], paths: list[str], mask_pat
     from ..routers import images, videos
 
     try:
-        if kind in _IMAGE_KINDS:
+        if operations.executor(kind).category == "image":
             built = images.build_params(kind, dict(raw), paths, mask_path)
         else:
             built = videos.build_params(kind, dict(raw), paths, last_path)

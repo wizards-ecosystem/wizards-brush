@@ -34,7 +34,7 @@
   **resume_queued** → warm/sweep thread). `reconcile_orphans` cancels only *running* jobs  -
   their handler died with the old process. Jobs still **queued** never started, so they
   survive the restart and `resume_queued()` puts them back on their lanes by
-  `get_handler(kind)`; a kind with no registered handler is canceled with a reason rather
+  `operations.handler(kind)`; a kind with no executor is canceled with a reason rather
   than left pending forever. Cancelling the whole queue on restart used to throw away work
   the user had deliberately lined up, opt-in API_TOKEN middleware, per-subdir static mounts (never the output root - gen.db/runtime_settings.json must stay unreachable)
 - `backend/app/config.py` - pydantic-settings from root `.env`; mutable paths are
@@ -44,8 +44,16 @@
   as a new **append-only** module registered in `MIGRATIONS` (SQLModel never ALTERs an
   existing table). Never reorder or edit one that has shipped; an id the build does not
   know is fatal, and a backup is taken before the first unapplied one
+- `backend/app/operations.py` - **one executor row per persisted job kind**: `operation`
+  (what it does) x `backend` (`local` | `remote`, which is the queue lane), plus its input
+  contract, output, category (image / video / tool), sizing profile, handler (a dotted path
+  imported on first use) and the flags the rest of the app asks about (`model_keyed`,
+  `model_access`, `fans_out`, `gridable`, `composite`, `set_note`). Lanes, model keys,
+  `/api/jobs/kinds`, the resolver's `executor_for(operation, backend)`, error hints, IPTC
+  labels, grids and Variant Set operations are all queries on it, never their own tables.
+  Torch-free. `tests/test_operations.py` holds every surface to it
 - `backend/app/queue.py` - two lanes: `local` (DB-priority-ordered, serialized) and `remote` (Remote GPU, network-bound); `GPU_LOCK` in `generators/base.py` serializes ALL local GPU ops; cooperative cancel + skip via sets checked in `progress_cb`; `progress_cb(frac, msg, preview=...)` takes raw JPEG **bytes** and fans them out as a binary WebSocket frame only (never the DB, never base64 - see `app/wsframe.py`, which must stay in step with `frontend/src/lib/wsframe.ts`)
-- `backend/app/generators/registry.py` - **single source of truth for UI controls**; the frontend renders `GET /api/models` dynamically - never hardcode generator controls in React. New generator = registry entry + `JobKind` + handler + route + `register_handler()` (that's what makes rerun work) + `_LOCAL_KINDS` if it runs locally. Controls carry `tier`: `"basic"` ones make up the **Simple form** (the default), everything else appears only under "Full controls". Hiding a control never changes the request - its default still ships - so every non-basic control must have a sane `default`, and a test asserts every generator's Simple form at least has a prompt
+- `backend/app/generators/registry.py` - **single source of truth for UI controls**; the frontend renders `GET /api/models` dynamically - never hardcode generator controls in React. New generator = registry entry + `JobKind` + an executor row in `operations.py` naming its module-level handler (that's what makes rerun and restart work) + route. Another backend for an existing operation is the same list with the same `operation`; `studio/contracts.Operation` grows only for a new operation. Controls carry `tier`: `"basic"` ones make up the **Simple form** (the default), everything else appears only under "Full controls". Hiding a control never changes the request - its default still ships - so every non-basic control must have a sane `default`, and a test asserts every generator's Simple form at least has a prompt
 - `backend/app/generators/variants.py` - **the model catalogue for BOTH lanes**, keyed by
   `lane` ("local" | the legacy internal key `"colab"`): which models each `model_variant` picker offers and each one's
   step tier + CFG. Local = Z-Image Turbo/base, an SDXL slot, Chroma, FLUX.1-dev; Remote GPU =
@@ -152,8 +160,8 @@
   through the routes' own builders and the one `submit` path, so an API job is identical to a
   form job. `GET /api/jobs/kinds` publishes inputs + a JSON Schema derived from the same
   controls. Its router is included **before** `jobs.router` (`/jobs/kinds` vs
-  `/jobs/{job_id}`). `GENERATOR_INPUTS` must agree with `variant_sets/operations.py` and every
-  kind must appear in `docs/api.md` - both are tests. `scripts/api_example.py` is run by the
+  `/jobs/{job_id}`). Inputs come from the kind's executor row, and every kind must appear
+  in `docs/api.md` - a test. `scripts/api_example.py` is run by the
   suite through the real queue, so a breaking API change fails it. Remote kinds are gated
   on the live worker via `remote_gpu_client.remote_gpu_status()` (re-checks `/health` when
   its answer is older than 15 s): unavailable in `/kinds`, 503 on submit, a preview
@@ -178,10 +186,11 @@
 - `backend/app/controls.py` - registry controls as a validation contract and JSON Schema,
   shared by the job API and Variant Set recipes. A new control `type` must be handled here
   and rendered by `DynamicControls` (`tests/test_registry.py` `VALID_TYPES`)
-- `backend/app/routers/tools.py` `TOOLS` - one catalogue for tools (asset kind, controls,
-  params builder, handler) read by the per-tool routes and the job API. A new tool = a
-  `TOOLS` entry + `JobKind` + `_LOCAL_KINDS`/`errors._LOCAL_GPU_KINDS` if local +
-  `metadata._COMPOSITE_KINDS` if it keeps source pixels + frontend `LOCAL_TOOL_KINDS`.
+- `backend/app/routers/tools.py` `TOOLS` - one catalogue of tool forms (title, controls,
+  params builder, availability) read by the per-tool routes and the job API. A new tool = a
+  `TOOLS` entry + `JobKind` + an executor row (`category="tool"`, its input asset kind,
+  output, backend, handler, `composite` if it keeps source pixels) + frontend
+  `LOCAL_TOOL_KINDS` if local.
   `matte` (BiRefNet-lite) writes `matte:cutout` or a `mask` asset
 - `frontend/src/lib/generators.ts` - GEN_TO_SPEC / laneOf / HIDE_KEYS shared maps; `lib/jobEvents.ts` - pure WS reducer (previews kept OUT of the jobs map)
 

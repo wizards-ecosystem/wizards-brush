@@ -21,23 +21,22 @@ value is a 400 that names it.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import controls, db
+from .. import controls, db, operations
 from ..models import Asset, AssetKind, AssetRead, JobKind, JobRead, JobStatus
+from ..operations import Inputs
 from ..problems import RequestError, as_request_error, close_suggestions
-from ..queue import lane_for
 from . import images, tools, videos
 from .common import (
     _submission_response,
     as_int,
     error_responses,
-    get_handler,
     normalize_request_id,
     submit,
 )
@@ -49,59 +48,17 @@ MAX_WAIT_SECONDS = 60.0
 _POLL_SECONDS = 0.4
 
 
-@dataclass(frozen=True)
-class Inputs:
-    """What a kind takes besides its settings, as gallery asset ids."""
-    min_images: int = 0
-    max_images: int = 0
-    image_kind: str = AssetKind.image.value     # the asset kind `images` must be
-    mask: Literal["none", "required"] = "none"
-    last_frame: bool = False
-
-
-_IMAGE_KINDS = frozenset({
-    JobKind.image_local.value, JobKind.image_colab.value, JobKind.img2img.value,
-    JobKind.inpaint.value, JobKind.inpaint_remote.value, JobKind.outpaint.value,
-    JobKind.image_edit.value, JobKind.control_local.value,
-})
-_VIDEO_KINDS = frozenset({JobKind.t2v.value, JobKind.i2v.value, JobKind.long_video.value})
-# The routes that check the local card before queuing, and the ones that also
-# refuse a gated model with no cached weights; mirrored so the answer matches.
-_LOCAL_GPU = frozenset({JobKind.image_local.value, JobKind.img2img.value,
-                        JobKind.inpaint.value, JobKind.outpaint.value,
-                        JobKind.control_local.value})
-_MODEL_ACCESS = _LOCAL_GPU - {JobKind.control_local.value}
-_FANOUT = frozenset({JobKind.image_local.value, JobKind.image_colab.value})
-
-GENERATOR_INPUTS: dict[str, Inputs] = {
-    JobKind.image_local.value: Inputs(),
-    JobKind.image_colab.value: Inputs(),
-    JobKind.img2img.value: Inputs(1, 1),
-    JobKind.inpaint.value: Inputs(1, 1, mask="required"),
-    JobKind.inpaint_remote.value: Inputs(1, 1, mask="required"),
-    JobKind.outpaint.value: Inputs(1, 1),
-    JobKind.image_edit.value: Inputs(1, 3),
-    JobKind.control_local.value: Inputs(1, 1),
-    JobKind.t2v.value: Inputs(),
-    JobKind.i2v.value: Inputs(1, 1, last_frame=True),
-    JobKind.long_video.value: Inputs(),
-}
-
-
 def inputs_for(kind: str, spec: dict[str, Any] | None = None) -> Inputs:
     """The inputs `kind` takes right now.
 
     i2v's last frame is only offered while the connected worker can condition
     on one, which the registry already knows; see its `image_inputs`.
     """
-    if kind in tools.TOOLS:
-        tool = tools.TOOLS[kind]
-        return Inputs(1, 1, image_kind=tool.input)
-    base = GENERATOR_INPUTS[kind]
+    base = operations.executor(kind).inputs
     if base.last_frame and spec is not None:
         offered = {str(i.get("name")) for i in spec.get("image_inputs") or []}
         if "last_frame" not in offered:
-            return Inputs(base.min_images, base.max_images, base.image_kind, base.mask, False)
+            return replace(base, last_frame=False)
     return base
 
 
@@ -282,6 +239,8 @@ class JobKindInfo(BaseModel):
     title: str
     description: str = ""
     category: Literal["generator", "tool"]
+    operation: str = Field(description="What it does, independent of where it runs.")
+    backend: Literal["local", "remote"] = Field(description="Where it runs; the same as `lane`.")
     output: str
     lane: Literal["local", "remote"]
     available: bool
@@ -329,25 +288,26 @@ def _catalogue(remote: dict[str, Any] | None = None) -> dict[str, JobKindInfo]:
     offline = remote_blocker(remote)
     out: dict[str, JobKindInfo] = {}
     for kind, spec in registry_specs().items():
-        if kind not in GENERATOR_INPUTS:
+        row = operations.find(kind)
+        if row is None or row.category == "tool":
             continue
         inputs = inputs_for(kind, spec)
         reason = spec.get("unavailable_reason") or (
-            offline if lane_for(kind) == "remote" else None)
+            offline if row.backend == "remote" else None)
         out[kind] = JobKindInfo(
             kind=kind, title=str(spec.get("title") or kind),
             description=str(spec.get("subtitle") or ""), category="generator",
-            output=str(spec.get("output") or "image"),
-            lane="local" if lane_for(kind) == "local" else "remote",
+            operation=row.operation, backend=row.backend, output=row.output, lane=row.backend,
             available=not reason, unavailable_reason=reason,
             inputs=_inputs_view(inputs),
             params=controls.params_schema(_controls_of(spec)),
         )
     for kind, tool in tools.TOOLS.items():
-        reason = tool.unavailable() or (offline if lane_for(kind) == "remote" else None)
+        row = operations.executor(kind)
+        reason = tool.unavailable() or (offline if row.backend == "remote" else None)
         out[kind] = JobKindInfo(
             kind=kind, title=tool.title, description=tool.description, category="tool",
-            output=tool.output, lane="local" if lane_for(kind) == "local" else "remote",
+            operation=row.operation, backend=row.backend, output=row.output, lane=row.backend,
             available=not reason, unavailable_reason=reason,
             inputs=_inputs_view(inputs_for(kind)),
             params=controls.params_schema({str(c["name"]): c for c in tool.controls}),
@@ -371,7 +331,8 @@ def _catalogue(remote: dict[str, Any] | None = None) -> dict[str, JobKindInfo]:
             kind="refine", title="Refine",
             description="One-sentence edit of a gallery image. Routes to masked "
                         "inpaint or a restyle; each turn is an ordinary job.",
-            category="generator", output="image", lane=target.lane,
+            category="generator", operation="refine", backend=target.backend,
+            output="image", lane=target.lane,
             available=target.available, unavailable_reason=target.unavailable_reason,
             inputs=_inputs_view(Inputs(1, 1)),
             params=controls.params_schema(known),
@@ -568,22 +529,23 @@ async def _create_job(body: JobCreate) -> JobSubmission | DryRunResult | Prepare
     known = _controls_of(spec)
     clean = _validated(body.kind, body.params, known)
     paths, mask_path, last_path = _resolve(body.kind, inputs_for(body.kind, spec), body.inputs)
-    if body.kind in _LOCAL_GPU:
+    row = operations.executor(body.kind)
+    if row.loads_local_model:
         images.require_local_gpu()
     raw = {**clean, **_composed(body, known), "request_id": request_id}
-    if body.kind in _IMAGE_KINDS:
+    if row.category == "image":
         params = images.build_params(body.kind, raw, paths, mask_path)
     else:
         params = videos.build_params(body.kind, raw, paths, last_path)
-    if body.kind in _MODEL_ACCESS:
+    if row.model_access:
         images.require_model_access(params)
     if body.dry_run:
         return _dry(body.kind, params, _would_queue(body.kind, params))
     await _require_runnable(info)
-    handler = get_handler(body.kind)
-    if handler is None:  # pragma: no cover — every catalogued kind registers one at import
+    handler = operations.handler(body.kind)
+    if handler is None:  # pragma: no cover — every catalogued kind has an executor
         raise HTTPException(status_code=500, detail=f"no handler for {body.kind}")
-    fanned = await images.maybe_fanout(body.kind, params, handler) if body.kind in _FANOUT else None
+    fanned = await images.maybe_fanout(body.kind, params, handler) if row.fans_out else None
     return _submission(fanned or await submit(body.kind, params, handler), duplicate=False)
 
 
@@ -716,7 +678,7 @@ def _dry(kind: str, params: dict[str, Any], would_queue: int) -> DryRunResult:
 
 
 def _would_queue(kind: str, params: dict[str, Any]) -> int:
-    if kind not in _FANOUT or not params.get("combinatorial"):
+    if not operations.executor(kind).fans_out or not params.get("combinatorial"):
         return 1
     from ..prompt_engine import count_variants
 
@@ -790,7 +752,8 @@ def _contract(kind: str) -> tuple[dict[str, dict[str, Any]], Inputs] | None:
     from ..variant_sets.operations import registry_specs
 
     specs = registry_specs()
-    if kind not in specs or kind not in GENERATOR_INPUTS:
+    row = operations.find(kind)
+    if kind not in specs or row is None or row.category == "tool":
         return None
     spec = specs[kind]
     return _controls_of(spec), inputs_for(kind, spec)
@@ -812,8 +775,7 @@ def _require_known(kind: str) -> JobKindInfo:
 
 def _image_settings(kind: str, raw: dict[str, Any]) -> dict[str, Any]:
     """Image-job settings with no input files attached."""
-    profile = JobKind.image_local.value if kind == JobKind.control_local.value else kind
-    params = images.common_params(raw, profile)
+    params = images.common_params(raw, kind)
     if kind == JobKind.control_local.value:
         return images.control_extras(params, raw)
     if kind == JobKind.outpaint.value:
@@ -953,9 +915,10 @@ async def dry_run_unsaved(
     if kind in tools.TOOLS:
         tool = tools.TOOLS[kind]
         clean = _validated(kind, params, {str(c["name"]): c for c in tool.controls})
-        _expect_memory(kind, Inputs(1, 1, image_kind=tool.input), images_in, mask)
+        taken = inputs_for(kind)
+        _expect_memory(kind, taken, images_in, mask)
         stand_in = Asset(
-            kind=tool.input, path="", filename="dry-run",
+            kind=taken.image_kind, path="", filename="dry-run",
             width=images_in[0].width, height=images_in[0].height,
         )
         built = tool.build(stand_in, clean)
@@ -988,15 +951,16 @@ async def dry_run_unsaved(
     clean = _validated(kind, params, _controls_of(spec or {}))
     _expect_memory(kind, taken, images_in, mask)
     raw = {**clean, "request_id": normalized}
-    if kind in _LOCAL_GPU:
+    row = operations.executor(kind)
+    if row.loads_local_model:
         images.require_local_gpu()
-    if kind in _IMAGE_KINDS:
+    if row.category == "image":
         built = _image_settings(kind, raw)
     elif kind == JobKind.i2v.value:
         built = videos.build_params(kind, raw, ["."])
         built.pop("image_path", None)
         built.pop("last_image_path", None)
-    elif kind in _VIDEO_KINDS:
+    elif row.category == "video":
         built = videos.build_params(kind, raw)
     else:
         raise RequestError(
@@ -1004,7 +968,7 @@ async def dry_run_unsaved(
             code="invalid_request", field="kind",
             suggestions=["Import the file, then pass its asset id."],
         )
-    if kind in _MODEL_ACCESS:
+    if row.model_access:
         images.require_model_access(built)
     return _dry(kind, built, _would_queue(kind, built))
 
@@ -1028,7 +992,7 @@ async def _create_refine(body: JobCreate, info: JobKindInfo,
     if body.dry_run:
         return _dry(kind, params, 1)
     await _require_runnable(info)
-    handler = get_handler(kind)
+    handler = operations.handler(kind)
     if handler is None:
         raise HTTPException(status_code=500, detail=f"no handler for {kind}")
     return _submission(await submit(kind, params, handler), duplicate=False)

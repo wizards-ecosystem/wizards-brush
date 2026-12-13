@@ -43,13 +43,13 @@ def test_running_is_canceled_but_queued_survives():
     assert got_queued.status == JobStatus.queued.value
 
 
-def test_resume_puts_queued_jobs_back_on_a_lane():
+def test_resume_puts_queued_jobs_back_on_a_lane(monkeypatch):
     """A queued DB row alone is inert — the lanes hold their pending set in
     memory, so without this the job looks queued forever and never runs."""
     from backend.app.queue import LANES, lane_for, resume_queued
-    from backend.app.routers.common import register_handler
+    from backend.app.routers import images
 
-    register_handler("image_local", lambda job_id, params, cb: {"asset_ids": []})
+    monkeypatch.setattr(images, "_txt2img_handler", lambda job_id, params, cb: {"asset_ids": []})
     jid = _mk("image_local", JobStatus.queued.value)
     lane = LANES[lane_for("image_local")]
     lane._pending.pop(jid, None)
@@ -60,16 +60,16 @@ def test_resume_puts_queued_jobs_back_on_a_lane():
     lane._pending.pop(jid, None)
 
 
-def test_resume_is_idempotent_when_the_lane_already_has_the_job():
+def test_resume_is_idempotent_when_the_lane_already_has_the_job(monkeypatch):
     """A duplicate startup or a resumed lane must not enqueue the same row twice."""
     from backend.app.queue import LANES, lane_for, resume_queued
-    from backend.app.routers.common import register_handler
+    from backend.app.routers import images
 
     for j in db.list_jobs(limit=200):
         if j.status == JobStatus.queued.value:
             db.set_job_status(j.id, JobStatus.done)
 
-    register_handler("image_local", lambda job_id, params, cb: {"asset_ids": []})
+    monkeypatch.setattr(images, "_txt2img_handler", lambda job_id, params, cb: {"asset_ids": []})
     jid = _mk("image_local", JobStatus.queued.value)
     lane = LANES[lane_for("image_local")]
     lane._pending[jid] = (lambda *args: {"asset_ids": []}, "image_local")

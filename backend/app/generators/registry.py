@@ -17,7 +17,7 @@ Control schema fields the frontend understands:
 """
 from __future__ import annotations
 
-from .. import backends
+from .. import backends, operations
 from ..config import settings
 from ..engine.families import Operation, SchedulerKind
 from ..engine.identify import family_key, for_model, refusal
@@ -653,8 +653,7 @@ def _controlnet_entries() -> list[dict]:
     return [{
         "id": "control_local", "kind": "control_local", "title": "ControlNet (Local)",
         "subtitle": "Z-Image Fun Union · canny / depth / pose",
-        "endpoint": "/api/generate/image/control", "output": "image",
-        "group": "local", "device": "local", "needs_image": True, "needs_remote": False,
+        "endpoint": "/api/generate/image/control", "group": "local",
         "image_inputs": [{"name": "image", "label": "Control source image", "required": True}],
         "controls": [
             _PROMPT, _NEGATIVE, _AUTO_NEG_IMAGE,
@@ -680,7 +679,19 @@ def registry() -> list[dict]:
     from ..finishing import describe
 
     processors = describe()
-    return [_with_aliases(entry, processors) for entry in _entries()]
+    return [_with_aliases(_with_executor(entry), processors) for entry in _entries()]
+
+
+def _with_executor(entry: dict) -> dict:
+    """The facts the operation registry owns, stated in the form the UI reads."""
+    row = operations.executor(str(entry["kind"]))
+    facts: dict = {"output": row.output, "needs_image": row.inputs.min_images > 0,
+                   "needs_remote": row.backend == "remote"}
+    if row.inputs.mask == "required":
+        facts["needs_mask"] = True
+    if row.profile is not None:
+        facts["device"] = row.profile.device
+    return {**entry, **facts}
 
 
 def _with_aliases(entry: dict, processors: list[dict] | None = None) -> dict:
@@ -712,16 +723,14 @@ def _entries() -> list[dict]:
         {
             "id": "image_local", "kind": "image_local", "title": "Local Image",
             "subtitle": _lane_subtitle("local", "local GPU"),
-            "endpoint": "/api/generate/image/local", "output": "image",
-            "group": "local", "device": "local", "needs_image": False, "needs_remote": False,
+            "endpoint": "/api/generate/image/local", "group": "local",
             "controls": _img_controls("local", guidance=_GUID_LOCAL, steps=_STEPS_LOCAL,
                                       extra=[_model_variant()]),
         },
         {
             "id": "image_colab", "kind": "image_colab", "title": "Remote GPU Image",
             "subtitle": _lane_subtitle("colab", "Remote GPU"),
-            "endpoint": "/api/generate/image/remote", "output": "image",
-            "group": "a100", "device": "a100", "needs_image": False, "needs_remote": True,
+            "endpoint": "/api/generate/image/remote", "group": "a100",
             "controls": _img_controls("a100", guidance=_guid_remote_image(), steps=_STEPS_A100,
                                       extra=[*_remote_model_picker(), *_image_speed("image"),
                                              _BACKGROUND]),
@@ -729,8 +738,7 @@ def _entries() -> list[dict]:
         {
             "id": "img2img", "kind": "img2img", "title": "Img2Img (Local)",
             "subtitle": f"{short_name(settings.local_image_model)} · transform an input image",
-            "endpoint": "/api/generate/image/img2img", "output": "image",
-            "group": "local", "device": "local", "needs_image": True, "needs_remote": False,
+            "endpoint": "/api/generate/image/img2img", "group": "local",
             "controls": _img_controls(
                 "local", guidance=_GUID_LOCAL, steps=_STEPS_LOCAL, aspect=_INPUT_ASPECT,
                 extra=[_STRENGTH, _model_variant(
@@ -740,9 +748,7 @@ def _entries() -> list[dict]:
         {
             "id": "inpaint", "kind": "inpaint", "title": "Inpaint (Local)",
             "subtitle": f"{short_name(settings.local_image_model)} · paint a mask, regenerate",
-            "endpoint": "/api/generate/image/inpaint", "output": "image",
-            "group": "local", "device": "local", "needs_image": True, "needs_mask": True,
-            "needs_remote": False,
+            "endpoint": "/api/generate/image/inpaint", "group": "local",
             "controls": _img_controls(
                 "local", guidance=_GUID_LOCAL, steps=_STEPS_LOCAL, aspect=None,
                 extra=[_STRENGTH, _INPAINT_AREA,
@@ -753,8 +759,7 @@ def _entries() -> list[dict]:
         {
             "id": "outpaint", "kind": "outpaint", "title": "Outpaint (Local)",
             "subtitle": f"{short_name(settings.local_image_model)} · extend past the frame",
-            "endpoint": "/api/generate/image/outpaint", "output": "image",
-            "group": "local", "device": "local", "needs_image": True, "needs_remote": False,
+            "endpoint": "/api/generate/image/outpaint", "group": "local",
             "image_inputs": [{"name": "image", "label": "Image to extend", "required": True}],
             # No aspect/size controls: the canvas is derived from the source plus
             # the requested growth, and the source is never scaled or cropped.
@@ -770,8 +775,7 @@ def _entries() -> list[dict]:
         {
             "id": "image_edit", "kind": "image_edit", "title": "Image Edit (A100)",
             "subtitle": f"{short_name(settings.qwen_edit_model)} · 1-3 input images",
-            "endpoint": "/api/generate/image/edit", "output": "image",
-            "group": "a100", "device": "a100", "needs_image": True, "needs_remote": True,
+            "endpoint": "/api/generate/image/edit", "group": "a100",
             "image_inputs": [
                 {"name": "image", "label": "Image 1", "required": True},
                 {"name": "image_2", "label": "Image 2", "required": False},
@@ -789,9 +793,7 @@ def _entries() -> list[dict]:
             "id": "inpaint_remote", "kind": "inpaint_remote",
             "title": "Inpaint (A100)",
             "subtitle": f"{short_name(settings.qwen_edit_model)} · masked edit, unmasked pixels locked",
-            "endpoint": "/api/generate/image/inpaint-remote", "output": "image",
-            "group": "a100", "device": "a100", "needs_image": True, "needs_mask": True,
-            "needs_remote": True,
+            "endpoint": "/api/generate/image/inpaint-remote", "group": "a100",
             "image_inputs": [{"name": "image", "label": "Image", "required": True}],
             "controls": [
                 _PROMPT_PHOTO, _NEGATIVE, _AUTO_NEG_IMAGE, _quality(), _GUID_A100, _SEED,
@@ -804,8 +806,7 @@ def _entries() -> list[dict]:
         {
             "id": "t2v", "kind": "t2v", "title": "Text → Video",
             "subtitle": f"{short_name(settings.video_model)} · Remote GPU",
-            "endpoint": "/api/generate/video/t2v", "output": "video",
-            "group": "video", "needs_image": False, "needs_remote": True,
+            "endpoint": "/api/generate/video/t2v", "group": "video",
             "controls": [
                 _PROMPT, _NEGATIVE, _AUTO_NEG_VIDEO, _quality(), _CAMERA, _ORIENT, _RES,
                 _video_frames(video_extras),
@@ -816,8 +817,7 @@ def _entries() -> list[dict]:
         {
             "id": "i2v", "kind": "i2v", "title": "Image → Video",
             "subtitle": f"{short_name(settings.video_model)} · Remote GPU",
-            "endpoint": "/api/generate/video/i2v", "output": "video",
-            "group": "video", "needs_image": True, "needs_remote": True,
+            "endpoint": "/api/generate/video/i2v", "group": "video",
             "image_inputs": [
                 {"name": "image", "label": "First frame", "required": True},
                 # Offered only when the connected A100 actually supports it.
@@ -838,8 +838,7 @@ def _entries() -> list[dict]:
         {
             "id": "long_video", "kind": "long_video", "title": "Long Video (Extend)",
             "subtitle": "Chained shots on A100, stitched locally",
-            "endpoint": "/api/generate/video/long", "output": "video",
-            "group": "video", "needs_image": False, "needs_remote": True,
+            "endpoint": "/api/generate/video/long", "group": "video",
             "controls": [
                 _PROMPT, _NEGATIVE, _AUTO_NEG_VIDEO, _quality(), _CAMERA, _SHOTS, _ORIENT, _RES,
                 _video_frames([]), _GUID_VIDEO, _FPS, _SEED,

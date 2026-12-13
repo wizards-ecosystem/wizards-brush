@@ -26,7 +26,7 @@ import secrets
 from collections import OrderedDict
 from typing import Any
 
-from .. import db, log
+from .. import db, log, operations
 from ..models import ExecutionPlan
 from ..problems import RequestError
 from . import contracts
@@ -36,8 +36,6 @@ logger = log.get("plans")
 REQUEST_DOMAIN = "wizards-brush/resolve-request"
 _RECENT: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _RECENT_LIMIT = 256
-_MODEL_KEYED = frozenset({"image_local", "img2img", "inpaint", "outpaint", "control_local",
-                          "image_colab"})
 
 
 class PlanStale(RuntimeError):
@@ -142,8 +140,8 @@ def _path(asset_id: int) -> str:
 def _model_key(plan: dict[str, Any]) -> str | None:
     """Affinity by runtime identity: the planned model's repo, never re-derived
     from a variant name that could point somewhere else by dispatch time."""
-    return str(plan["model"]["repo"]) if plan["kind"] in _MODEL_KEYED and plan["model"]["repo"] \
-        else None
+    keyed = operations.executor(str(plan["kind"])).model_keyed
+    return str(plan["model"]["repo"]) if keyed and plan["model"]["repo"] else None
 
 
 def _backend_id(plan: dict[str, Any]) -> str | None:
@@ -159,7 +157,7 @@ def _backend_id(plan: dict[str, Any]) -> str | None:
 
 
 async def submit_plan(body: Any, plan: dict[str, Any], request: Any) -> Any:
-    from ..routers.common import _create_and_enqueue, _submission_response, get_handler, normalize_request_id
+    from ..routers.common import _create_and_enqueue, _submission_response, normalize_request_id
     from ..routers.job_api import JobSubmission
 
     request_id = normalize_request_id(body.request_id)
@@ -196,7 +194,7 @@ async def submit_plan(body: Any, plan: dict[str, Any], request: Any) -> Any:
                  "kind form of this request", code="invalid_request",
             field="settings.combinatorial")
     kind = str(plan["kind"])
-    handler = get_handler(kind)
+    handler = operations.handler(kind)
     if handler is None:  # pragma: no cover — every planned kind registers one at import
         raise RequestError(500, f"no handler for {kind}", code="internal")
     params = job_params(plan)
@@ -285,7 +283,7 @@ def _check_model(plan: dict[str, Any]) -> None:
 
     variant = plan["model"].get("variant")
     kind = plan["kind"]
-    if kind not in _MODEL_KEYED or not variant:
+    if not operations.executor(kind).model_keyed or not variant:
         return
     lane = "local" if plan["target"]["resolved"] == "local" else "colab"
     known = variants.exact(str(variant), lane)
@@ -355,7 +353,7 @@ def replay_problems(plan: dict[str, Any]) -> list[dict[str, Any]]:
 
 async def replay_job(job_id: int, *, request_id: str | None = None) -> Any:
     """Run a planned job again exactly: same plan, same resources, same seed."""
-    from ..routers.common import _create_and_enqueue, get_handler, normalize_request_id
+    from ..routers.common import _create_and_enqueue, normalize_request_id
     from ..routers.job_api import JobSubmission
 
     job = db.get_job(job_id)
@@ -380,7 +378,7 @@ async def replay_job(job_id: int, *, request_id: str | None = None) -> Any:
             suggestions=["Clone the setup with the current resources (run the latest preset).",
                          "Restore the missing resource and replay again."])
     kind = str(plan["kind"])
-    handler = get_handler(kind)
+    handler = operations.handler(kind)
     if handler is None:  # pragma: no cover
         raise RequestError(500, f"no handler for {kind}", code="internal")
     rid = normalize_request_id(request_id) or f"replay-{secrets.token_hex(12)}"

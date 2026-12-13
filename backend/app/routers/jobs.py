@@ -6,7 +6,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
-from .. import db, queue
+from .. import db, operations, queue
 from ..models import JobRead, JobStatus
 from ..queue import cancel as cancel_job
 from ..queue import hub
@@ -30,12 +30,12 @@ async def queue_eta() -> dict:
     reload is a promise that will be broken.
     """
     from .. import eta
-    from ..queue import LANES, lane_for
+    from ..queue import LANES
 
     resident = _resident_model()
     out: dict[str, dict] = {}
     for lane in LANES:
-        kinds = {k for k in _all_kinds() if lane_for(k) == lane}
+        kinds = _lane_kinds(lane)
         jobs = [j for j in db.list_jobs(limit=200)
                 if j.kind in kinds
                 and j.status in (JobStatus.queued.value, JobStatus.running.value)]
@@ -145,7 +145,7 @@ async def move(job_id: int, req: MoveReq) -> dict:
     if job.status != JobStatus.queued.value:
         raise HTTPException(status_code=409, detail="job is no longer queued")
     lane = queue.lane_for(job.kind)
-    kinds = {k for k in _all_kinds() if queue.lane_for(k) == lane}
+    kinds = _lane_kinds(lane)
     ordered = db.queued_jobs_for_lane(kinds)
     idx = next((i for i, j in enumerate(ordered) if j.id == job_id), None)
     if idx is None:
@@ -164,10 +164,8 @@ async def move(job_id: int, req: MoveReq) -> dict:
     return {"ok": True, "changed": True, "id": job_id}
 
 
-def _all_kinds() -> set[str]:
-    from ..models import JobKind
-
-    return {k.value for k in JobKind}
+def _lane_kinds(lane: str) -> set[str]:
+    return set(operations.kinds(lambda e: e.backend == lane))
 
 
 @router.post("/jobs/{job_id}/rerun")
@@ -183,12 +181,12 @@ async def rerun(job_id: int, reseed: bool = False) -> dict:
     hides the useful failure diagnosis.
     """
     from ..utils.seeds import resolve_seed
-    from .common import get_handler, model_key_for, submit
+    from .common import model_key_for, submit
 
     job = db.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="job not found")
-    handler = get_handler(job.kind)
+    handler = operations.handler(job.kind)
     if not handler:
         raise HTTPException(status_code=400, detail=f"kind '{job.kind}' cannot be re-run")
     if not reseed:

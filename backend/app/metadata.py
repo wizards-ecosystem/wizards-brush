@@ -30,15 +30,15 @@ from typing import Any
 
 from PIL import Image
 
+from . import operations
+
 IPTC_NS = "http://iptc.org/std/DigitalSourceType/2021-04-27/"
 
-# Job kinds whose output contains real pixels alongside generated ones.
-_COMPOSITE_KINDS = frozenset({
-    "img2img", "inpaint", "inpaint_remote", "outpaint", "image_edit", "upscale", "face_restore",
-    "detail", "interpolate", "extend_video", "i2v", "matte",
-    # File writers pass the persisted generator identifier, not the route's job
-    # kind. Keep both vocabularies explicit so real source pixels are never
-    # mislabeled as a wholly synthetic image in the XMP packet.
+# File writers pass the persisted generator identifier, not the job kind, so the
+# generators whose output keeps real source pixels are listed beside the
+# executors marked `composite`. Missing one would label a photograph wholly
+# synthetic in the XMP packet.
+_COMPOSITE_GENERATORS = frozenset({
     "local_image:img2img", "local_image:inpaint", "local_image:outpaint",
     "local_flux:img2img", "local_flux:inpaint", "colab_edit", "colab_inpaint", "matte:cutout",
 })
@@ -70,8 +70,9 @@ _SETTING_PAIR = re.compile(
 
 def digital_source_type(kind: str) -> str:
     """The IPTC value for a job of this kind."""
-    suffix = ("compositeWithTrainedAlgorithmicMedia" if kind in _COMPOSITE_KINDS
-              else "trainedAlgorithmicMedia")
+    row = operations.find(kind)
+    composite = row.composite if row is not None else kind in _COMPOSITE_GENERATORS
+    suffix = "compositeWithTrainedAlgorithmicMedia" if composite else "trainedAlgorithmicMedia"
     return IPTC_NS + suffix
 
 

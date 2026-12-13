@@ -28,6 +28,24 @@ class Operation(StrEnum):
     CONTROL = "control"
 
 
+_REQUIRED_FOR: dict[str, Operation] = {
+    "text_to_image": Operation.TEXT_TO_IMAGE,
+    "image_to_image": Operation.IMAGE_TO_IMAGE,
+    "inpaint": Operation.INPAINT,
+    "outpaint": Operation.INPAINT,
+    "control": Operation.CONTROL,
+}
+
+
+def required_for(operation: str) -> Operation | None:
+    """The family capability a job operation needs from its model, if it needs one.
+
+    Outpainting runs on the inpaint pipeline. An operation absent here (a tool,
+    a video, a remote instruction edit) asks nothing of a local model family.
+    """
+    return _REQUIRED_FOR.get(operation)
+
+
 class SchedulerKind(StrEnum):
     """FLOW: flow matching. EPSILON: a discrete noise-prediction schedule (epsilon or v)."""
 

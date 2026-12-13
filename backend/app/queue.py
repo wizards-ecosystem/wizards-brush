@@ -23,7 +23,7 @@ import traceback
 from collections.abc import Callable
 from typing import Any
 
-from . import db, errors, log, notify, wsframe
+from . import db, errors, log, notify, operations, wsframe
 from .models import Job, JobStatus
 from .params import TrackedParams
 from .redaction import redact_text
@@ -648,25 +648,10 @@ class JobQueue:
 # ---- the two lanes --------------------------------------------------------
 LANES: dict[str, JobQueue] = {"local": JobQueue("local"), "remote": JobQueue("remote")}
 
-# Local-GPU/CPU work serializes in the local lane; everything else uses Remote GPU.
-_LOCAL_KINDS = {"image_local", "img2img", "inpaint", "outpaint", "upscale",
-                "face_restore", "interpolate", "detail", "control_local", "matte",
-                "region_mask"}
-
-
 def lane_for(kind: str) -> str:
-    return "local" if kind in _LOCAL_KINDS else "remote"
-
-
-def lane_for_job(job: Any) -> str:
-    """A planned job's lane comes from the target it was planned for; older
-    jobs keep the kind-based answer."""
-    backend = str(getattr(job, "backend_id", "") or "")
-    if backend == "local":
-        return "local"
-    if backend.startswith("remote"):
-        return "remote"
-    return lane_for(job.kind)
+    """A kind's executor backend; an unknown kind keeps the remote lane."""
+    row = operations.find(kind)
+    return row.backend if row is not None else "remote"
 
 
 def release_device(job_id: int) -> None:
@@ -694,17 +679,14 @@ async def resume_queued() -> int:
     reason rather than left pending, because a job nothing can ever pick up is
     worse than one that visibly failed.
     """
-    from . import db
-    from .routers.common import get_handler
-
     resumed = 0
     for job in db.queued_jobs_for_lane():
         if job.id is None:
             continue
-        lane = LANES[lane_for_job(job)]
+        lane = LANES[lane_for(job.kind)]
         if job.id in lane._pending:
             continue
-        handler = get_handler(job.kind)
+        handler = operations.handler(job.kind)
         if handler is None:
             db.set_job_status(job.id, JobStatus.canceled,
                               message=f"cannot resume: no handler for {job.kind}")

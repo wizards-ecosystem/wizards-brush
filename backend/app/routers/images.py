@@ -10,9 +10,9 @@ from collections.abc import Sequence
 from fastapi import APIRouter, Form, HTTPException, UploadFile
 from PIL import Image
 
-from .. import finishing
+from .. import finishing, operations
 from ..config import settings
-from ..engine.families import Operation, SchedulerKind
+from ..engine.families import SchedulerKind, required_for
 from ..engine.identify import family_key, for_model, refusal
 from ..generators import schedulers
 from ..generators.base import batch_for, dims_for, dims_for_ratio
@@ -35,7 +35,6 @@ from .common import (
     normalize_request_id,
     parse_payload,
     persist_image,
-    register_handler,
     require_upload,
     resolve_finish,
     save_upload,
@@ -44,31 +43,6 @@ from .common import (
 )
 
 router = APIRouter(tags=["images"])
-
-# Kinds that take exactly one source image in `image_path`.
-_SINGLE_INPUT_KINDS = frozenset({
-    JobKind.img2img.value, JobKind.inpaint.value, JobKind.inpaint_remote.value,
-    JobKind.outpaint.value, JobKind.control_local.value,
-})
-
-# kind -> (device for sizing, step group, default guidance, default steps).
-_PROFILE = {
-    "image_local": ("local", "local", 1.0, 9),
-    "img2img": ("local", "local", 1.0, 9),
-    "inpaint": ("local", "local", 1.0, 9),
-    "outpaint": ("local", "local", 1.0, 9),
-    "image_colab": ("a100", "a100", 4.0, 30),
-    "image_edit": ("a100", "a100", 4.0, 30),
-    "inpaint_remote": ("a100", "a100", 4.0, 30),
-}
-
-# The family operation each local kind needs beyond text-to-image.
-_LOCAL_OPERATION = {
-    JobKind.img2img.value: Operation.IMAGE_TO_IMAGE,
-    JobKind.inpaint.value: Operation.INPAINT,
-    JobKind.outpaint.value: Operation.INPAINT,
-}
-
 
 def require_local_gpu() -> None:
     """Reject only a completed negative probe; unknown startup state may queue."""
@@ -101,7 +75,10 @@ def common_params(p: dict, kind: str) -> dict:
     generate routes, X/Y grid cells and Variant Set children all derive their
     params here, so a value that is clamped for one is clamped for all.
     """
-    device, group, def_guidance, def_steps = _PROFILE[kind]
+    profile = operations.executor(kind).profile
+    assert profile is not None, f"{kind} is not an image kind"
+    device, group = profile.device, profile.step_group
+    def_guidance, def_steps = profile.guidance, profile.steps
     # Each local model has its own step tier and CFG regime — a distilled 8-step
     # model and a real-CFG one cannot share either. The catalogue in
     # generators/variants.py holds both, so this is a lookup rather than a chain
@@ -141,7 +118,7 @@ def common_params(p: dict, kind: str) -> dict:
         # its ~1.05 MP bucket rather than inherit the card's DiT-shaped budget.
         identified = for_model(variants.repo_of(variant))
         family = identified.family
-        operation = _LOCAL_OPERATION.get(kind)
+        operation = required_for(operations.executor(kind).operation)
         if operation is not None and not identified.allows(operation):
             raise HTTPException(status_code=400, detail=refusal(identified, operation))
         scheduler_kind = identified.spec.scheduler_kind if identified.spec else None
@@ -277,12 +254,13 @@ def attach_inputs(kind: str, params: dict, image_paths: Sequence[str] = (),
     persisted width/height are the ones the job will actually use.
     """
     paths = list(image_paths)
-    if kind == JobKind.image_edit.value:
+    row = operations.executor(kind)
+    if row.inputs.max_images > 1:
         params["image_paths"] = paths
         return params
-    if kind in _SINGLE_INPUT_KINDS:
+    if row.single_input:
         params["image_path"] = paths[0]
-    if kind == JobKind.inpaint.value or kind == JobKind.inpaint_remote.value:
+    if row.inputs.mask == "required":
         params["mask_path"] = mask_path
     if kind in (JobKind.img2img.value, JobKind.inpaint.value):
         _size_uploaded_input(params, params["image_path"])
@@ -319,9 +297,7 @@ def build_params(kind: str, raw: dict, image_paths: Sequence[str] = (),
     reuse a gallery asset rather than an upload — so they queue a job that is
     indistinguishable from one a person submitted through the form.
     """
-    # ControlNet sizes and steps like local txt2img; see gen_control.
-    profile = JobKind.image_local.value if kind == JobKind.control_local.value else kind
-    params = common_params(raw, profile)
+    params = common_params(raw, kind)
     if kind == JobKind.control_local.value:
         control_extras(params, raw)
     elif kind == JobKind.outpaint.value:
@@ -457,6 +433,11 @@ def _local_handler(mode: str):
     return handler
 
 
+_txt2img_handler = _local_handler("txt2img")
+_img2img_handler = _local_handler("img2img")
+_inpaint_handler = _local_handler("inpaint")
+
+
 async def maybe_fanout(kind: str, params: dict, handler) -> dict | None:
     """Combinatorial toggle: queue one job per {a|b|c} combination (batch 1 each)."""
     if not params.get("combinatorial"):
@@ -473,8 +454,8 @@ async def gen_local(payload: str = Form(...)) -> dict:
     require_local_gpu()
     params = common_params(parse_payload(payload), JobKind.image_local.value)
     require_model_access(params)
-    fanned = await maybe_fanout(JobKind.image_local.value, params, _local_handler("txt2img"))
-    return fanned or await submit(JobKind.image_local.value, params, _local_handler("txt2img"))
+    fanned = await maybe_fanout(JobKind.image_local.value, params, _txt2img_handler)
+    return fanned or await submit(JobKind.image_local.value, params, _txt2img_handler)
 
 
 @router.post("/generate/image/img2img")
@@ -483,7 +464,7 @@ async def gen_img2img(payload: str = Form(...), image: UploadFile | None = None)
     params = common_params(parse_payload(payload), JobKind.img2img.value)
     require_model_access(params)
     attach_inputs(JobKind.img2img.value, params, [require_upload(await save_upload(image))])
-    return await submit(JobKind.img2img.value, params, _local_handler("img2img"))
+    return await submit(JobKind.img2img.value, params, _img2img_handler)
 
 
 @router.post("/generate/image/inpaint")
@@ -495,7 +476,7 @@ async def gen_inpaint(payload: str = Form(...), image: UploadFile | None = None,
     image_path = require_upload(await save_upload(image))
     mask_path = require_upload(await save_upload(mask), "mask image")
     attach_inputs(JobKind.inpaint.value, params, [image_path], mask_path)
-    return await submit(JobKind.inpaint.value, params, _local_handler("inpaint"))
+    return await submit(JobKind.inpaint.value, params, _inpaint_handler)
 
 
 # ---- outpainting (local; inpaint on an extended canvas) -------------------
@@ -955,18 +936,8 @@ def _control_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
 async def gen_control(payload: str = Form(...), image: UploadFile | None = None) -> dict:
     require_local_gpu()
     p = parse_payload(payload)
-    params = common_params(p, JobKind.image_local.value)  # sizing/steps like local txt2img
+    params = common_params(p, JobKind.control_local.value)
     control_extras(params, p)
     attach_inputs(JobKind.control_local.value, params, [require_upload(await save_upload(image))])
     return await submit(JobKind.control_local.value, params, _control_handler)
 
-
-# Register handlers so jobs of these kinds can be re-run by id (retry / generate-more).
-register_handler(JobKind.image_local.value, _local_handler("txt2img"))
-register_handler(JobKind.img2img.value, _local_handler("img2img"))
-register_handler(JobKind.inpaint.value, _local_handler("inpaint"))
-register_handler(JobKind.outpaint.value, _outpaint_handler)
-register_handler(JobKind.image_colab.value, _remote_image_handler)
-register_handler(JobKind.image_edit.value, _remote_edit_handler)
-register_handler(JobKind.inpaint_remote.value, _remote_inpaint_handler)
-register_handler(JobKind.control_local.value, _control_handler)

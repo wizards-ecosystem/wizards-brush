@@ -181,7 +181,9 @@ Each entry has the following fields:
 | --- | --- |
 | `kind` | The id to submit. |
 | `category` | `generator` (makes something new) or `tool` (post-processes an asset). |
-| `lane` | `local` (this machine's GPU/CPU) or `remote` (the Remote GPU worker). |
+| `operation` | What it does, independent of where: `text_to_image`, `image_to_image`, `inpaint`, `outpaint`, `edit`, `control`, `text_to_video`, `image_to_video`, `long_video`, or the tool's own name. Two kinds can share one (`image_local` and `image_colab` are both `text_to_image`). `refine` reports `refine`. |
+| `backend` | Where it runs: `local` or `remote`. |
+| `lane` | `local` (this machine's GPU/CPU) or `remote` (the Remote GPU worker). The same as `backend`. |
 | `output` | `image` or `video`. |
 | `available`, `unavailable_reason` | False with a reason when the device probe failed, a tool's dependency is missing, or, for `remote` kinds, the Remote GPU is not connected right now. |
 | `inputs` | `images: {min, max, asset_kind}`, `mask` (`none` or `required`), `last_frame`. |

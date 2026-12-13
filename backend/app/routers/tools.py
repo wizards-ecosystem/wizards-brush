@@ -22,7 +22,7 @@ from fastapi import APIRouter, HTTPException
 from PIL import Image, ImageOps
 from pydantic import BaseModel
 
-from .. import db
+from .. import db, operations
 from ..models import Asset, JobKind
 from ..queue import ProgressCb
 from .common import (
@@ -33,7 +33,6 @@ from .common import (
     error_responses,
     persist_image,
     persist_video_file,
-    register_handler,
     snap_scale,
     submit,
 )
@@ -376,14 +375,12 @@ def _region_mask_params(a: Asset, raw: dict[str, Any]) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class Tool:
+    """A tool's form and builder; its inputs, output and handler are its executor's."""
     kind: str
     title: str
     description: str
-    input: str                    # the asset kind it takes: "image" | "video"
-    output: str                   # what it makes
     controls: tuple[dict[str, Any], ...]
     build: Callable[[Asset, dict[str, Any]], dict[str, Any]]
-    handler: Callable
     unavailable: Callable[[], str | None] = lambda: None
 
 
@@ -403,29 +400,26 @@ _SEED_CONTROL = {"name": "seed", "label": "Seed", "type": "number", "default": -
                  "min": -1, "max": 2**32 - 1}
 
 TOOLS: dict[str, Tool] = {t.kind: t for t in (
-    Tool("upscale", "Upscale", "Real-ESRGAN, 2x or 4x.", "image", "image",
+    Tool("upscale", "Upscale", "Real-ESRGAN, 2x or 4x.",
          ({"name": "scale", "label": "Scale", "type": "select", "default": 4,
            "options": [2, 4]},),
-         _upscale_params, _upscale_handler),
-    Tool("face_restore", "Face restore", "GFPGAN over every detected face.", "image", "image",
-         (), _face_params, _face_handler),
+         _upscale_params),
+    Tool("face_restore", "Face restore", "GFPGAN over every detected face.",
+         (), _face_params),
     Tool("detail", "Detail", "Re-render detected faces or hands with a masked low-denoise pass.",
-         "image", "image",
          ({"name": "prompt", "label": "Prompt", "type": "textarea", "default": ""},
           {"name": "denoise", "label": "Denoise", "type": "slider", "default": 0.35,
            "min": 0.1, "max": 0.9, "step": 0.05},
           {"name": "targets", "label": "Targets", "type": "multiselect", "default": ["face"],
            "options": ["face", "hand"]}),
-         _detail_params, _detail_handler),
+         _detail_params),
     Tool("matte", "Background matte",
          "Cut the subject out onto transparency, or save it (or its surroundings) as a mask.",
-         "image", "image",
          ({"name": "mode", "label": "Output", "type": "select", "default": "cutout",
            "options": list(MATTE_MODES)},),
-         _matte_params, _matte_handler, _matte_unavailable),
+         _matte_params, _matte_unavailable),
     Tool("region_mask", "Region mask",
          "SCHP / BiSeNet mask for hair, face, clothes, mouth or eyes.",
-         "image", "image",
          ({"name": "region", "label": "Region", "type": "select", "default": "upper-clothes",
            "options": ["hair", "face", "upper-clothes", "clothes", "mouth", "eyes",
                        "subject_minus_face"]},
@@ -435,16 +429,15 @@ TOOLS: dict[str, Tool] = {t.kind: t for t in (
            "min": -1, "max": 16384},
           {"name": "grow", "label": "Grow (px)", "type": "slider", "default": 4,
            "min": 0, "max": 32}),
-         _region_mask_params, _region_mask_handler, _region_mask_unavailable),
-    Tool("interpolate", "Interpolate", "Multiply a clip's frame rate.", "video", "video",
+         _region_mask_params, _region_mask_unavailable),
+    Tool("interpolate", "Interpolate", "Multiply a clip's frame rate.",
          ({"name": "factor", "label": "Factor", "type": "select", "default": 2,
            "options": [2, 4]},
           {"name": "method", "label": "Method", "type": "select", "default": "rife",
            "options": ["rife", "minterpolate"]}),
-         _interpolate_params, _interpolate_handler),
+         _interpolate_params),
     Tool("extend_video", "Extend video",
          "Continue a clip from its last frame on the Remote GPU and stitch the result.",
-         "video", "video",
          ({"name": "prompt", "label": "Prompt", "type": "textarea", "default": ""},
           {"name": "num_frames", "label": "Frames", "type": "slider", "default": 49,
            "min": 25, "max": 121, "step": 4},
@@ -455,18 +448,20 @@ TOOLS: dict[str, Tool] = {t.kind: t for t in (
           {"name": "fps", "label": "FPS", "type": "slider", "default": 20, "min": 8, "max": 30},
           _SEED_CONTROL,
           {"name": "speed_mode", "label": "Speed mode", "type": "toggle", "default": False}),
-         _extend_params, _extend_handler),
+         _extend_params),
 )}
 
 
 async def submit_tool(kind: str, asset_id: int, raw: dict[str, Any],
                       request_id: str | None = None) -> dict:
     """Queue tool `kind` on gallery asset `asset_id`: the one way a tool job is made."""
-    tool = TOOLS[kind]
+    tool, row = TOOLS[kind], operations.executor(kind)
     if reason := tool.unavailable():
         raise HTTPException(status_code=503, detail=reason)
-    a = require_asset(asset_id, tool.input)
-    return await submit(kind, tool.build(a, raw), tool.handler, request_id=request_id)
+    a = require_asset(asset_id, row.inputs.image_kind)
+    handler = operations.handler(kind)
+    assert handler is not None
+    return await submit(kind, tool.build(a, raw), handler, request_id=request_id)
 
 
 # ---- routes -----------------------------------------------------------------
@@ -554,7 +549,3 @@ async def tool_interpolate(req: ToolReq) -> dict:
     return await submit_tool(JobKind.interpolate.value, req.asset_id,
                              {"factor": req.factor, "method": req.method})
 
-
-# Register so finished tool jobs can be re-run by id even in a fresh process.
-for _tool in TOOLS.values():
-    register_handler(_tool.kind, _tool.handler)

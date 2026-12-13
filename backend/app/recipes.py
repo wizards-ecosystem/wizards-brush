@@ -18,8 +18,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from . import controls
+from .operations import Inputs
 from .problems import RequestError, close_suggestions
-from .routers.job_api import Inputs, kind_contract, require_input_asset
+from .routers.job_api import kind_contract, require_input_asset
 
 _SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _MAX_FIELDS = 32

@@ -333,18 +333,6 @@ def test_the_negative_field_admits_when_it_does_nothing():
     assert "ignores it" in TUNING_HINTS["negative_prompt"]
 
 
-def test_every_generator_kind_has_a_registered_handler():
-    """register_handler() is what makes rerun work. A new generator that skips it
-    looks fine until someone hits Retry and the job dies with 'unknown kind'."""
-    import backend.app.routers.grid
-    import backend.app.routers.images
-    import backend.app.routers.videos  # noqa: F401
-    from backend.app.routers.common import _HANDLERS
-
-    for e in _entries():
-        assert e["kind"] in _HANDLERS, f"{e['kind']} has no registered handler — rerun would fail"
-
-
 def test_controlnet_entry_appears_only_when_enabled(monkeypatch):
     """It is gated on ENABLE_CONTROLNET because it needs an extra ~1 GB model
     download that most users will not want by default."""

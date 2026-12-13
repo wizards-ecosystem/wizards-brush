@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from functools import reduce
 from pathlib import Path
 
+from . import operations
 from .config import ROOT
 from .presets import FACE_NEGATIVE, IMAGE_NEGATIVE, PHOTOREAL_NEGATIVE, WAN_NEGATIVE_ZH
 
@@ -251,9 +252,10 @@ def resolve_negative(kind: str, negative: str, auto: bool = True) -> str:
         return negative
     if not auto:
         return ""
-    if kind in ("t2v", "i2v", "long_video"):
+    row = operations.find(kind)
+    if row is not None and row.category == "video":
         return WAN_NEGATIVE_ZH
-    if kind in ("img2img", "inpaint", "inpaint_remote"):
+    if row is not None and row.operation in ("image_to_image", "inpaint"):
         return FACE_NEGATIVE
     return IMAGE_NEGATIVE
 

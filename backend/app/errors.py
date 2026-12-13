@@ -31,6 +31,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
 
+from . import operations
+
 
 class Severity(IntEnum):
     """How bad a failure is, in numeric bands.
@@ -138,15 +140,9 @@ def _rule(pattern: str | None, tip: str, *, oom: bool = False, clears_gpu: bool 
 
 
 # Ordered: the first match wins, so put the specific before the general.
-_LOCAL_GPU_KINDS = (
-    "",  # direct callers/tests with no queue kind retain conservative cleanup
-    "image_local", "img2img", "inpaint", "outpaint", "control_local",
-    "upscale", "face_restore", "detail", "interpolate", "matte", "region_mask",
-)
-_LOCAL_MODEL_KINDS = (
-    "",  # direct model-loader callers retain useful guidance
-    "image_local", "img2img", "inpaint", "outpaint", "control_local",
-)
+# "" is a direct caller with no queue kind: it keeps the cleanup and the guidance.
+_LOCAL_GPU_KINDS = ("", *operations.kinds(lambda e: e.backend == "local"))
+_LOCAL_MODEL_KINDS = ("", *operations.kinds(lambda e: e.loads_local_model))
 _rule(None, "The GPU ran out of memory. Try a lower quality tier, a smaller "
             "batch, or fewer LoRAs — then run it again.",
       oom=True, clears_gpu=True, kinds=_LOCAL_GPU_KINDS)
