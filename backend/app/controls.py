@@ -97,6 +97,8 @@ def check_value(control: Mapping[str, Any], value: Any) -> Any:
                 code="out_of_range",
                 suggestions=[f"Use a value between {low} and {high}."],
             )
+        if control.get("strict_step"):
+            _check_step(control, value)
         return value
     if kind == "toggle":
         if not isinstance(value, bool):
@@ -112,8 +114,6 @@ def check_value(control: Mapping[str, Any], value: Any) -> Any:
             )
         return value
     if kind == "lora":
-        # A path relative to LORA_DIR, or {"path", "weight"}; loras.sanitize()
-        # resolves and bounds them at the route, as it does for the form.
         if not isinstance(value, list) or not all(isinstance(v, (str, Mapping)) for v in value):
             _reject(
                 control,
@@ -121,6 +121,13 @@ def check_value(control: Mapping[str, Any], value: Any) -> Any:
                 code="invalid_type",
                 suggestions=["Pass a list of LoRA paths or {\"path\", \"weight\"} objects."],
             )
+        from .loras import LoraProblem, check
+
+        try:
+            check(value)
+        except LoraProblem as problem:
+            _reject(control, f"{name}: {problem}", code=problem.code,
+                    suggestions=[problem.suggestion])
         return value
     if kind == "multiselect":
         options = [str(o) for o in control.get("options") or []]
@@ -139,6 +146,27 @@ def check_value(control: Mapping[str, Any], value: Any) -> Any:
         except FinishingError as error:
             _reject(control, f"{name}: {error}", code="invalid_option")
     _reject(control, f"{name} cannot be set here", code="invalid_request")
+
+
+def _check_step(control: Mapping[str, Any], value: float) -> None:
+    """Refuse a value off the control's `min + k * step` grid, naming the nearest ones.
+
+    Only for controls whose step is part of the model's contract (Wan renders
+    4k+1 frames), never for a slider's display granularity.
+    """
+    low, high, step = control.get("min") or 0, control.get("max"), control.get("step") or 1
+    offset = (value - low) / step
+    if offset == int(offset):
+        return
+    below = low + int(offset) * step
+    nearest = [v for v in (below, below + step) if high is None or v <= high]
+    shown = " or ".join(str(v) for v in nearest)
+    _reject(
+        control,
+        f"{control.get('name')} must be {low} plus a multiple of {step}; {value} is not",
+        code="out_of_range", valid_options=nearest,
+        suggestions=[f"Use {shown}."],
+    )
 
 
 def check_params(params: Mapping[str, Any], controls: Mapping[str, Mapping[str, Any]], *,
@@ -214,9 +242,15 @@ def schema_for(control: Mapping[str, Any]) -> dict[str, Any]:
         out["title"] = str(control["label"])
     if "default" in control:
         out["default"] = control["default"]
+    notes = []
+    if control.get("strict_step"):
+        notes.append(f"Must be {control.get('min') or 0} plus a multiple of "
+                     f"{control.get('step') or 1}.")
     if isinstance(control.get("overrides_by"), Mapping):
         field = control["overrides_by"].get("field")
-        out["description"] = f"Limits depend on `{field}`; the tighter ones are shown."
+        notes.append(f"Limits depend on `{field}`; the tighter ones are shown.")
+    if notes:
+        out["description"] = " ".join(notes)
     return out
 
 

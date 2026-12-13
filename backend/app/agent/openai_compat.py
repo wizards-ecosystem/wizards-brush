@@ -619,7 +619,34 @@ def _job_params(parsed: _Parsed, variant: Variant, kind: str) -> tuple[dict[str,
         **_size_params(parsed.size, controls, warnings),
         **_background_params(parsed.background, controls),
     }
+    _fit_to_model(kind, params, warnings)
     return params, tuple(warnings)
+
+
+def _fit_to_model(kind: str, params: dict[str, Any], warnings: list[str]) -> None:
+    """Turn an OpenAI `size` or `n` into what the model runs, and say so.
+
+    OpenAI clients send the sizes their SDK knows. The job API refuses a size
+    or batch the model would change, so the adapter asks for the runnable
+    values instead and reports the difference as a warning.
+    """
+    from fastapi import HTTPException
+
+    from ..routers import images
+
+    try:
+        built = images.common_params(dict(params), kind)
+    except HTTPException:
+        return
+    if params.get("aspect") == "Custom":
+        asked = (params["width"], params["height"])
+        runs = (built["width"], built["height"])
+        if asked != runs:
+            params["width"], params["height"] = runs
+            warnings.append(f"size {asked[0]}x{asked[1]} runs as {runs[0]}x{runs[1]} on this model")
+    if "batch" in params and params["batch"] != built["batch"]:
+        warnings.append(f"n {params['batch']} runs as {built['batch']} images on this machine")
+        params["batch"] = built["batch"]
 
 
 def _kind(variant: Variant, *, mask: bool, edit: bool) -> str:

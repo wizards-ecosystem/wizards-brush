@@ -284,6 +284,34 @@ def common_params(p: dict, kind: str) -> dict:
 _common_params = common_params  # the historical name, still imported by callers
 
 
+def refuse_adjusted(raw: dict, params: dict) -> None:
+    """Refuse an explicit size or batch that `common_params` had to change.
+
+    Custom sizes snap to /16 and fit the device's side limit, and a batch
+    fits the card. The builder keeps doing both for stored jobs; a new request
+    is refused instead, with the values that would run, so nothing it asked
+    for is quietly reduced.
+    """
+    from ..problems import RequestError
+
+    if params.get("aspect") == "Custom":
+        width, height = int(params["width"]), int(params["height"])
+        for side in ("width", "height"):
+            if side in raw and float(raw[side]) != params[side]:
+                raise RequestError(
+                    400, f"{side} {raw[side]} cannot run as asked: this model renders sides "
+                         f"that are multiples of 16 within its size limit, which makes "
+                         f"{width}x{height}",
+                    code="out_of_range", field=side,
+                    suggestions=[f"Use width {width} and height {height}."])
+    if "batch" in raw and int(float(raw["batch"])) != params["batch"]:
+        raise RequestError(
+            400, f"batch {raw['batch']} is more than this machine runs in one job; "
+                 f"the most is {params['batch']}",
+            code="out_of_range", field="batch",
+            suggestions=[f"Use batch {params['batch']} or less."])
+
+
 def attach_inputs(kind: str, params: dict, image_paths: Sequence[str] = (),
                   mask_path: str | None = None) -> dict:
     """Attach input files to `params` exactly as the upload routes do.

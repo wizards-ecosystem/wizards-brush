@@ -660,6 +660,7 @@ def prepare_job(body: JobCreate, request_id: str | None = None) -> PreparedJob |
     if row.category == "image":
         params = images.build_params(body.kind, raw, paths, mask_path, edit=edit,
                                      path_of=_asset_path)
+        images.refuse_adjusted(clean, params)
     else:
         params = videos.build_params(body.kind, raw, paths, last_path)
     if row.model_access:
@@ -1093,6 +1094,7 @@ async def dry_run_unsaved(
         images.require_local_gpu()
     if row.category == "image":
         built = _image_settings(kind, raw)
+        images.refuse_adjusted(clean, built)
     elif kind == JobKind.i2v.value:
         built = videos.build_params(kind, raw, ["."])
         built.pop("image_path", None)

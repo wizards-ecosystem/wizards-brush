@@ -362,6 +362,7 @@ def test_finished_response_keeps_sdk_size_and_brush_pixels(client, monkeypatch):
     assert body["output_format"] == "png"
     assert body["size"] == "1536x1024"
     assert body["brush"]["size"] == "8x8"
+    assert "size 1536x1024 runs as" in response.headers["X-Brush-Warning"]
     assert body["brush"]["job_ids"]
     raw = base64.b64decode(body["data"][0]["b64_json"])
     assert raw.startswith(b"\x89PNG")

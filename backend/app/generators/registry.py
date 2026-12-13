@@ -116,7 +116,8 @@ _PROMPT_SYNTAX = {
 _AUTO_NEG_IMAGE = {"name": "auto_negative", "label": "Auto negative when blank", "type": "toggle",
                    "default": False}
 _AUTO_NEG_VIDEO = {**_AUTO_NEG_IMAGE, "default": True}
-_SEED = {"name": "seed", "label": "Seed (-1 random)", "type": "number", "default": -1, "hint_key": "seed"}
+_SEED = {"name": "seed", "label": "Seed (-1 random)", "type": "number", "default": -1,
+         "min": -1, "max": 2**32 - 1, "hint_key": "seed"}
 # Local lane only: the Remote GPU worker keeps the scheduler its model ships with.
 _SAMPLER = {"name": "sampler", "label": "Sampler", "type": "select", "default": "default",
             "options": SAMPLER_OPTIONS, "section": "Advanced", "hint_key": "sampler"}
@@ -251,7 +252,8 @@ _RES = {"name": "resolution", "label": "Resolution", "type": "select", "default"
         "options": ["720p", "480p"], "hint_key": "resolution", "tier": "basic"}
 _FRAMES = {
     "name": "num_frames", "label": "Length (frames · 4n+1)", "type": "slider", "default": 49,
-    "min": 25, "max": 121, "step": 4, "hint_key": "num_frames", "tier": "basic",
+    "min": 25, "max": 121, "step": 4, "strict_step": True, "hint_key": "num_frames",
+    "tier": "basic",
     "overrides_by": {
         "field": "engine",
         "map": {

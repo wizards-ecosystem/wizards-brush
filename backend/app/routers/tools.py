@@ -447,7 +447,7 @@ TOOLS: dict[str, Tool] = {t.kind: t for t in (
          "Continue a clip from its last frame on the Remote GPU and stitch the result.",
          ({"name": "prompt", "label": "Prompt", "type": "textarea", "default": ""},
           {"name": "num_frames", "label": "Frames", "type": "slider", "default": 49,
-           "min": 25, "max": 121, "step": 4},
+           "min": 25, "max": 121, "step": 4, "strict_step": True},
           {"name": "steps", "label": "Steps", "type": "slider", "default": 40,
            "min": 1, "max": 100},
           {"name": "guidance", "label": "Guidance", "type": "slider", "default": 5.0,
