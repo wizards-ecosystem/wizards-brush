@@ -50,6 +50,38 @@ The model is sent `intent.prompt` when there is one. Without it, the whole
 asks for more rather than describing the image. `compiled.prompt.source`
 names what was used.
 
+## Character quality
+
+Reference images anchor identity; they are not a ceiling on image quality.
+Keep two separate questions in the review:
+
+- Does this remain the same character: face structure, eye color, hair color
+  and length, and build, across the requested pose, expression and outfit?
+- Is it a good image: correct anatomy and interaction with objects, natural
+  texture and lighting, and the composition and action the prompt requested?
+
+The face similarity estimate answers neither question by itself. It sees
+the aligned inner face, not hair, build, hands or the scene. A generic
+threshold passing is not approval of a character image. Compare finalists
+individually at high resolution with the reference views before selecting
+or exporting them; a contact sheet can hide small-face and hand defects.
+
+A new character foundation needs both close face views and full-body views,
+with consistent proportions, neutral lighting and simple clothing. Keep
+accessories and outfits separate from identity. When redesigning, review
+the candidate before replacing the existing references or training an
+adapter: matching a flawed draft more closely is not an improvement.
+Use fresh scenes, expressions, hairstyles and outfits to check a chosen
+foundation, keeping some prompts and references out of training and tuning.
+
+For character images, face detail uses the source model, adapters and supported
+identity references, refusing an unavailable source model. It preserves pixels
+outside its mask. If normal face detection finds
+nothing, it retries at ±30 degrees, first at full resolution and then at
+reduced resolution if needed. This can recover tilted faces; it does not
+guarantee detection of every profile or occluded face. Inspect the result
+again: detail can improve a face without fixing the rest of the image.
+
 ## Transports
 
 Streamable HTTP, for clients that can send headers:

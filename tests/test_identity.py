@@ -13,7 +13,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from backend.app import identity_eval as ev
 from backend.app.generators import identity
@@ -54,6 +54,122 @@ def test_detections_from_both_passes_merge_into_one_per_face():
     doubled = _face().scaled(2.0)
     assert doubled.box == (20.0, 24.0, 200.0, 200.0)
     assert doubled.landmarks[0] == (80.0, 100.0)
+
+
+@pytest.mark.parametrize("size", [(160, 120), (241, 83)])
+@pytest.mark.parametrize("angle", [-30, 30])
+def test_rotated_face_landmarks_return_to_the_original_pixels(size, angle):
+    image = Image.new("RGB", size)
+    points = ((70, 25), (100, 25), (85, 40), (75, 55), (95, 55))
+    colours = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (255, 0, 255))
+    draw = ImageDraw.Draw(image)
+    for (x, y), colour in zip(points, colours, strict=True):
+        draw.rectangle((x - 2, y - 2, x + 2, y + 2), fill=colour)
+    rotated = image.rotate(angle, expand=True)
+    landmarks = []
+    for colour in colours:
+        pixels = [(x, y) for y in range(rotated.height) for x in range(rotated.width)
+                  if rotated.getpixel((x, y)) == colour]
+        landmarks.append((sum(x for x, _ in pixels) / len(pixels),
+                          sum(y for _, y in pixels) / len(pixels)))
+    xs, ys = zip(*landmarks, strict=True)
+    face = identity.Face((min(xs) - 10, min(ys) - 10,
+                          max(xs) - min(xs) + 20, max(ys) - min(ys) + 20),
+                         tuple(landmarks), 0.95)
+    restored = identity._unrotate(face, angle, image.size, rotated.size)
+    assert restored is not None
+    for actual, expected in zip(restored.landmarks, points, strict=True):
+        assert actual == pytest.approx(expected, abs=0.3)
+    left, top, width, height = restored.box
+    assert 0 <= left < left + width <= image.width
+    assert 0 <= top < top + height <= image.height
+    assert all(left <= px <= left + width and top <= py <= top + height
+               for px, py in restored.landmarks)
+    assert restored.score == face.score
+
+
+@pytest.mark.parametrize("normal_pass", [0, 1])
+def test_normal_detections_do_not_trigger_rotation(monkeypatch, normal_pass):
+    calls = []
+    face = _face()
+
+    def detect_at(image, weights):
+        calls.append(image.size)
+        assert len(calls) <= 2
+        return [face] if len(calls) - 1 == normal_pass else []
+
+    monkeypatch.setattr(identity, "_weight", lambda *args: "weights.onnx")
+    monkeypatch.setattr(identity, "_detect_at", detect_at)
+    found = identity.detect(Image.new("RGB", (1000, 800)))
+    assert calls == [(1000, 800), (640, 512)]
+    assert found == [face if normal_pass == 0 else face.scaled(1000 / 640)]
+
+
+def test_rotation_fallback_merges_detections_in_source_coordinates(monkeypatch):
+    calls = []
+    image = Image.new("RGB", (200, 200))
+
+    def detect_at(rotated, weights):
+        calls.append(rotated.size)
+        if rotated.size == image.size:
+            return []
+        x, y = rotated.width / 2, rotated.height / 2
+        return [identity.Face((x - 20, y - 30, 40, 60),
+                              ((x - 8, y - 8), (x + 8, y - 8), (x, y),
+                               (x - 6, y + 10), (x + 6, y + 10)),
+                              0.93 if len(calls) == 2 else 0.96)]
+
+    monkeypatch.setattr(identity, "_weight", lambda *args: "weights.onnx")
+    monkeypatch.setattr(identity, "_detect_at", detect_at)
+    [found] = identity.detect(image)
+    assert len(calls) == 3
+    assert found.score == 0.96
+    assert found.landmarks[2] == pytest.approx((100, 100), abs=0.4)
+    assert found.box[0] < 100 < found.box[0] + found.box[2]
+    assert found.box[1] < 100 < found.box[1] + found.box[3]
+
+
+def test_missing_faces_stay_missing_after_bounded_rotation_fallback(monkeypatch):
+    calls = []
+
+    def detect_at(image, weights):
+        calls.append(image.size)
+        return []
+
+    monkeypatch.setattr(identity, "_weight", lambda *args: "weights.onnx")
+    monkeypatch.setattr(identity, "_detect_at", detect_at)
+    assert identity.detect(Image.new("RGB", (1000, 800))) == []
+    assert len(calls) == 6
+
+
+def test_a_large_tilted_portrait_needs_both_reduction_and_rotation(monkeypatch):
+    calls = []
+    image = Image.new("RGB", (1000, 800))
+    reduced = (640, 512)
+    rotated = Image.new("RGB", reduced).rotate(-30, expand=True).size
+    face = identity.Face((350, 250, 100, 120),
+                         ((370, 280), (410, 280), (390, 310), (375, 340), (405, 340)), 0.95)
+
+    def detect_at(candidate, weights):
+        calls.append(candidate.size)
+        return [face] if candidate.size == rotated and len(calls) == 5 else []
+
+    monkeypatch.setattr(identity, "_weight", lambda *args: "weights.onnx")
+    monkeypatch.setattr(identity, "_detect_at", detect_at)
+    [found] = identity.detect(image)
+    expected = identity._unrotate(face, -30, reduced, rotated)
+    assert expected is not None
+    assert found == expected.scaled(1000 / 640)
+    assert len(calls) == 6
+
+
+@pytest.mark.parametrize("face", [
+    identity.Face((0, 0, 10, 10), ((0, 0),) * 5, 0.95),
+    identity.Face((70, 70, 10, 10), ((float("nan"), 70),) * 5, 0.95),
+    identity.Face((70, 70, -10, 10), ((75, 75),) * 5, 0.95),
+])
+def test_rotated_padding_and_invalid_geometry_are_not_faces(face):
+    assert identity._unrotate(face, 30, (100, 100), (138, 138)) is None
 
 
 def test_a_missing_face_is_no_score_never_a_pass(monkeypatch):

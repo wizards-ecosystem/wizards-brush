@@ -32,7 +32,7 @@ from .problems import RequestError
 
 logger = log.get("profiles")
 
-MODEL_ID = f"{identity.SFACE_ID}+{identity.YUNET_ID}+min{identity_eval.MIN_FACE_PX}"
+MODEL_ID = f"{identity.SFACE_ID}+{identity.DETECTION_METHOD}+min{identity_eval.MIN_FACE_PX}"
 MAX_SCORE_ASSETS = 32
 # Statuses whose embedding a candidate is scored with. A reference must be "ok":
 # an image showing two people cannot say which of them the character is.

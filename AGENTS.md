@@ -16,6 +16,10 @@
   Reference photos of real people, adapters trained on them and their evaluation
   images never enter this repository. A session without that private material
   cannot judge likeness of a real person and must say so.
+  References anchor identity, not the quality ceiling. Review anatomy, texture,
+  lighting and prompt adherence separately from likeness; a face score cannot
+  qualify the whole image. A redesigned identity needs reviewed face and body
+  references before it replaces an existing character or trains an adapter.
 - Converge: finish and release what is in flight before starting anything new.
   Open work is the "Not yet qualified" list in the latest release's notes.
 - Hardware is shared and at its limit. Run targeted tests locally, let CI be the

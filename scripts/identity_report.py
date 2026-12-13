@@ -78,6 +78,7 @@ def models() -> dict[str, Any]:
 
     return {
         "detector": {"id": identity.YUNET_ID, "file": identity.YUNET_FILE,
+                     "method": identity.DETECTION_METHOD,
                      "sha256": _sha256(WEIGHTS / identity.YUNET_FILE)},
         "recognizer": {"id": identity.SFACE_ID, "file": identity.SFACE_FILE,
                        "sha256": _sha256(WEIGHTS / identity.SFACE_FILE)},

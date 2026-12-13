@@ -6,6 +6,20 @@ contributors know which user-facing changes need release notes.
 
 ## Unreleased
 
+### Fixed
+
+- Face detection retries tilted views when the ordinary full-resolution and
+  reduced-resolution passes find no face. Face detail and identity checks
+  can now use those detections, with boxes and landmarks mapped back to the
+  original image. Cached face scans and affected checks use new method
+  versions; identity reports record the detector method.
+
+### Changed
+
+- The agent guide separates character consistency from overall image
+  quality and describes reviewing a new character foundation before training.
+  MCP instructions ask agents to inspect both before exporting a result.
+
 ## [0.4.1] - 2026-12-13
 
 ### Fixed
