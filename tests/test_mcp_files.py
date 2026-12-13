@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import uuid
 from pathlib import Path
 from typing import Any
@@ -107,6 +108,7 @@ def test_a_mask_by_path_is_single_and_must_fit(client, tmp_path):
     assert refused["code"] == "invalid_mask"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows paths are native on Windows")
 def test_windows_paths_are_translated_only_under_wsl(client, monkeypatch):
     monkeypatch.setattr(files, "under_wsl", lambda: True)
     assert files.local_path(r"C:\Users\x\a.png", "p") == Path("/mnt/c/Users/x/a.png")
