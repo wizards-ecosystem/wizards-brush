@@ -269,11 +269,12 @@ class _Faces:
     def __init__(self) -> None:
         self.by_colour: dict[tuple[int, int, int], identity_eval.FaceScan] = {}
 
-    def image(self, vector: list[float]) -> int:
+    def image(self, vector: list[float] | None) -> int:
         colour = (len(self.by_colour) + 101, 7, 9)
         self.by_colour[colour] = identity_eval.FaceScan(
             "", "ok", face_count=1, face_px=120.0, confidence=0.93,
-            box=(4.0, 4.0, 120.0, 120.0), embedding=identity_eval.unit(vector))
+            box=(4.0, 4.0, 120.0, 120.0), embedding=identity_eval.unit(vector)
+        ) if vector is not None else identity_eval.FaceScan("", "no_face")
         return _image(colour)
 
     def __call__(self, image: Image.Image) -> identity_eval.FaceScan:
@@ -314,6 +315,33 @@ def test_a_character_is_saved_summarised_and_scored(client, monkeypatch):
         "roles": [{"role": "outfit", "entries": [{"asset_id": _image()}]}]}, kind="outfit")
     refused = _call("references", {"action": "identity", "reference_set": outfit["id"]})
     assert _problem(refused)["code"] == "not_a_character"
+
+
+def test_a_character_saves_from_the_short_form_and_reports_unusable_faces(client, monkeypatch):
+    faces = _Faces()
+    monkeypatch.setattr(profiles, "_scan", faces)
+    good = faces.image(_vector(0, 1, 0.1))
+    blank = faces.image(None)
+    fresh = _image((7, 8, 9))
+    profiles.scans([good, blank])
+    saved = _ok("references", {"action": "save", "body": {
+        "name": f"Mara {uuid.uuid4().hex[:6]}", "kind": "character",
+        "description": "short silver hair", "images": [good, blank, fresh]}})
+    assert saved["definition"]["roles"][0]["role"] == "identity"
+    assert saved["definition"]["description"] == "short silver hair"
+    status = {r["asset_id"]: r["status"] for r in saved["identity_check"]}
+    assert status == {good: "ok", blank: "no_face", fresh: "not_scanned"}
+    assert str(blank) in saved["note"]
+    outfit = _ok("references", {"action": "save", "body": {
+        "name": f"Coat {uuid.uuid4().hex[:6]}", "kind": "outfit", "images": [fresh]}})
+    assert outfit["definition"]["roles"][0]["role"] == "outfit" and "identity_check" not in outfit
+
+    for wrong in ({"name": "Mara", "kind": "character", "roles": {"identity": [good]}},
+                  {"name": "Mara", "kind": "character",
+                   "definition": {"roles": [{"role": "face", "entries": [{"asset_id": good}]}]}}):
+        problem = _problem(_call("references", {"action": "save", "body": wrong}))
+        assert '"images": [12, 13]' in problem["suggestions"][0]
+        assert "'identity' role" in problem["suggestions"][1]
 
 
 def test_reference_sets_match_http_and_conflicts_lose_nothing(client):

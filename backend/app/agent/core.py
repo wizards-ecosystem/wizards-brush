@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -881,6 +882,98 @@ def _reference_row(item: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+class ReferenceFlat(BaseModel):
+    """The short form of a new reference set: its images fill the kind's own role."""
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80)
+    kind: Literal["generic", "character", "outfit", "style", "scene"] = "generic"
+    description: str = Field(default="", max_length=1000)
+    prompt: str = Field(default="", max_length=600)
+    images: list[Annotated[int, Field(ge=1)]] = Field(min_length=1, max_length=16)
+
+
+def role_of_kind(kind: str) -> str:
+    from .. import references as sets
+
+    return sets.REQUIRED_ROLE.get(kind, "reference")
+
+
+def _reference_help(kind: str | None, error: RequestError) -> RequestError:
+    """A refused save, with a minimal working example and the roles the kind takes."""
+    from .. import references as sets
+
+    chosen = kind if kind in sets.KINDS else "character"
+    example = json.dumps({"name": "Mara", "kind": chosen, "description": "short silver hair",
+                          "images": [12, 13]})
+    roles = (f"A {chosen} set's images become its '{role_of_kind(chosen)}' role"
+             + (f"; with definition.roles it takes only {', '.join(sets.ROLES)}."
+                if chosen != "generic" else "; any role names are allowed."))
+    return RequestError(error.status_code, str(error.detail), code=error.code,
+                        field=error.field, valid_options=error.valid_options,
+                        suggestions=[f"Send body {example}.", roles, *(error.suggestions or [])],
+                        retryable=error.retryable, state=error.state)
+
+
+def _reference_create(body: dict[str, Any] | None) -> tuple[str, str, dict[str, Any]]:
+    """(name, kind, definition) from the full form {name, kind, definition} or the
+    short form {name, kind, description, prompt, images}."""
+    from ..routers.reference_sets import ReferenceSetCreate
+
+    raw = dict(body or {})
+    kind = raw.get("kind") if isinstance(raw.get("kind"), str) else None
+    try:
+        if "definition" in raw:
+            made = parse(ReferenceSetCreate, raw)
+            return made.name, made.kind, made.definition
+        flat = parse(ReferenceFlat, raw)
+    except RequestError as error:
+        raise _reference_help(kind, error) from None
+    definition: dict[str, Any] = {
+        "description": flat.description,
+        "roles": [{"role": role_of_kind(flat.kind),
+                   "entries": [{"asset_id": i} for i in flat.images]}]}
+    if flat.prompt and flat.kind != "generic":
+        definition["profile"] = {"prompt": flat.prompt}
+    return flat.name, flat.kind, definition
+
+
+def identity_check(made: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """Each identity reference of a character as the face cache knows it. Nothing is
+    scanned here: an image with no cached scan is `not_scanned`."""
+    from .. import profiles
+
+    if made.get("kind") != "character":
+        return None
+    roles = {r["role"]: r for r in made["definition"].get("roles", [])}
+    ids = [int(e["asset_id"]) for e in roles.get("identity", {}).get("entries", [])]
+    cached = profiles.cached_scans(ids)
+    rows = []
+    for asset_id in ids:
+        found = cached.get(asset_id)
+        row: dict[str, Any] = {"asset_id": asset_id,
+                               "status": found.status if found else "not_scanned"}
+        if found is not None and found.face_px:
+            row["face_px"] = round(found.face_px, 1)
+        rows.append(row)
+    return rows
+
+
+def _saved_set(made: dict[str, Any]) -> dict[str, Any]:
+    out = made
+    check = identity_check(made)
+    if check is not None:
+        out = {**out, "identity_check": check}
+        unusable = [r["asset_id"] for r in check if r["status"] not in ("ok", "not_scanned")]
+        if unusable:
+            out["note"] = (f"Assets {unusable} have no single usable face, so generation will "
+                           "not use them for identity. Replace them with clear face images.")
+        elif any(r["status"] == "not_scanned" for r in check):
+            out["note"] = ("Faces are not scanned yet; references action identity scans them "
+                           "and reports any that cannot be used.")
+    return out
+
+
 async def references(action: str, reference_set: int | None, revision: int | None,
                      body: dict[str, Any] | None, *, kind: str | None,
                      include_archived: bool, full: bool) -> dict[str, Any]:
@@ -888,7 +981,6 @@ async def references(action: str, reference_set: int | None, revision: int | Non
     from .. import references as sets
     from ..routers.reference_sets import (
         IdentityScoreRequest,
-        ReferenceSetCreate,
         ReferenceSetUpdate,
     )
 
@@ -901,17 +993,23 @@ async def references(action: str, reference_set: int | None, revision: int | Non
         return _json(paged("reference_sets", rows if full else [_reference_row(r) for r in rows],
                            body))
     if action == "save" and reference_set is None:
-        made = parse(ReferenceSetCreate, body)
-        return _json(await asyncio.to_thread(sets.create, made.name, made.definition,
-                                             kind=made.kind, client=client_tag.current()))
+        name, set_kind, definition = _reference_create(body)
+        try:
+            created = await asyncio.to_thread(sets.create, name, definition, kind=set_kind,
+                                              client=client_tag.current())
+        except RequestError as error:
+            if error.status_code != 400 or not (error.field or "").startswith("definition"):
+                raise
+            raise _reference_help(set_kind, error) from None
+        return _json(_saved_set(created))
     set_id = need(reference_set, "reference_set", action)
     if action == "get":
         return _json(await asyncio.to_thread(sets.get, set_id, revision))
     if action == "save":
         edit = parse(ReferenceSetUpdate, body)
-        return _json(await asyncio.to_thread(sets.update, set_id, edit.definition,
-                                             base_revision=edit.base_revision, name=edit.name,
-                                             client=client_tag.current()))
+        return _json(_saved_set(await asyncio.to_thread(
+            sets.update, set_id, edit.definition, base_revision=edit.base_revision,
+            name=edit.name, client=client_tag.current())))
     if action in ("archive", "unarchive"):
         return _json(await asyncio.to_thread(sets.archive, set_id, action == "archive"))
     if action == "identity":

@@ -71,7 +71,7 @@ _INSTRUCTIONS = (
     "nothing here rents hardware."
 )
 
-Body = Annotated[dict[str, Any] | None, Field(description="The HTTP API's JSON body for the action.")]
+Body = Annotated[dict[str, Any] | None, Field(description="The action's JSON body.")]
 
 
 def _seconds(description: str) -> Any:
@@ -647,9 +647,10 @@ async def references(
     include_archived: bool = False,
     full: bool = False,
 ) -> CallToolResult:
-    """Saved characters, outfits, styles and scenes (reference sets). save creates
-    {name, kind, definition} or, with reference_set, saves {definition, base_revision}.
-    identity: how a character's faces agree. score {asset_ids}: each asset against it."""
+    """Characters, outfits, styles and scenes (reference sets). save {name, kind,
+    description, images: [asset ids]}: images fill the kind's role (character: identity,
+    generic: reference, else the kind's name). With reference_set: {definition,
+    base_revision}. identity: face agreement. score {asset_ids}."""
     return _result(await core.references(action, reference_set, revision, body, kind=kind,
                                          include_archived=include_archived, full=full))
 

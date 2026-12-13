@@ -400,11 +400,19 @@ each finding gets at most two attempts.
 
 ```json
 {"action": "save", "body": {"name": "Courier", "kind": "character",
- "definition": {"roles": [{"role": "identity", "entries": [{"asset_id": 31}]}]}}}
+ "description": "short silver hair", "images": [31, 32, 33]}}
 ```
 
-Without `reference_set`, `save` creates; with it, `save` takes
-`{definition, base_revision}` and a stale revision is `revision_conflict`.
+Without `reference_set`, `save` creates. `images` fill the kind's role: a
+character's `identity`, an outfit's `outfit`, a style's `style`, a scene's
+`scene` and a generic set's `reference`; an optional `prompt` becomes the
+profile prompt. The full form `{name, kind, definition}` still works, and a
+refused shape answers with a working example and the roles that kind takes.
+A character's answer has `identity_check`, one status per identity image
+from the face cache (`not_scanned` until `identity` scans it), so a reference
+with no usable face shows at save rather than at generation. With
+`reference_set`, `save` takes `{definition, base_revision}` and a stale
+revision is `revision_conflict`.
 `get` takes an optional `revision`. `identity` summarises how a character's
 reference faces agree; `score {asset_ids}` compares each asset with the
 character. Neither returns a face vector.
