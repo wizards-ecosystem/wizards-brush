@@ -42,14 +42,25 @@ class Bridge:
         return sent
 
     def forward(self, message: dict[str, Any]) -> list[str]:
-        """POST one JSON-RPC message. Each returned string is one stdout line."""
+        """POST one JSON-RPC message. Each returned string is one stdout line.
+
+        `initialize` always opens a new session. A session id is kept only from
+        an accepted answer, and a 404 for the held session (the app restarted)
+        drops it, so the client's next `initialize` starts cleanly.
+        """
+        if message.get("method") == "initialize":
+            self.session_id = ""
+            self.protocol = ""
         try:
             response = self.http.post(self.url, headers=self.headers(), json=message)
         except httpx.HTTPError as exc:
             return self._error(message, f"brush is not reachable: {exc}")
         session = response.headers.get("mcp-session-id")
-        if session:
+        if session and response.status_code < 400:
             self.session_id = session
+        if response.status_code == 404 and self.session_id:
+            self.session_id = ""
+            self.protocol = ""
         if response.status_code == 401:
             return self._error(message, "unauthorized")
         if response.status_code == 202:

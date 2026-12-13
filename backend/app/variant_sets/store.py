@@ -154,6 +154,8 @@ def refresh_set(set_id: int) -> VariantSet | None:
             status = INCOMPLETE
         counts = {"total": len(rows), **totals,
                   "stages": [{"stage": k, **v} for k, v in sorted(stages.items())]}
+        if row.counts_json == dumps(counts) and row.status == status:
+            return row
         row.counts_json = dumps(counts)
         row.status = status
         row.updated_at = _now()

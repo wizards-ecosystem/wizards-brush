@@ -498,3 +498,204 @@ def test_a_refused_import_or_annotation_makes_no_collection(client):
     _problem(_call("annotate_assets", {"asset_ids": [10_000_000],
                                        "collection_add": ["never made by annotate"]}))
     assert names() == before
+
+
+# ---- annotations ---------------------------------------------------------------------------
+_EFFECTS: dict[str, dict[str | None, str]] = {
+    "capabilities": {None: "read"},
+    "turn": {None: "additive"},
+    "session": {"start": "additive", "list": "read", "get": "read", "update": "additive",
+                "read_turn": "read", "select": "additive"},
+    "run": {None: "additive"},
+    "job": {"get": "read", "wait": "read", "cancel": "destructive", "retry": "additive",
+            "replay": "additive"},
+    "search_assets": {None: "read"},
+    "fetch_asset": {None: "read"},
+    "import_asset": {None: "additive"},
+    "annotate_assets": {None: "destructive"},
+    "evaluate": {"read": "read", "run": "additive", "corrections": "read",
+                 "correct": "additive"},
+    "references": {"list": "read", "get": "read", "save": "additive", "archive": "additive",
+                   "unarchive": "additive", "identity": "read", "score": "read"},
+    "presets": {"list": "read", "get": "read", "revisions": "read", "save": "additive",
+                "update": "additive", "clone": "additive", "archive": "additive",
+                "unarchive": "additive"},
+    "recipes": {"list": "read", "get": "read", "save": "destructive"},
+    "variant_set": {"preview": "read", "create": "additive", "status": "read",
+                    "cancel": "destructive", "retry": "additive", "rerun_item": "additive"},
+    "export": {"sprites_preview": "read", "sprites": "additive", "artifact": "read",
+               "fetch": "read"},
+    "canvas": {"list": "read", "get": "read", "create": "additive", "save": "additive",
+               "flatten": "additive", "add_layer": "additive"},
+}
+
+
+def _listed_tools():
+    async def run():
+        async with Client(mcp_server.mcp) as mcp:
+            return (await mcp.list_tools()).tools
+
+    return anyio.run(run)
+
+
+def test_each_tools_annotations_follow_its_most_consequential_action():
+    tools = _listed_tools()
+    assert {tool.name for tool in tools} == set(_EFFECTS)
+    for tool in tools:
+        action = tool.input_schema["properties"].get("action")
+        actions = set(action["enum"]) if action else {None}
+        assert actions == set(_EFFECTS[tool.name]), f"classify every action of {tool.name}"
+        effects = set(_EFFECTS[tool.name].values())
+        hints = tool.annotations
+        assert hints is not None and hints.title, tool.name
+        assert hints.open_world_hint is False, tool.name
+        assert bool(hints.read_only_hint) == (effects == {"read"}), tool.name
+        if effects != {"read"}:
+            assert (hints.destructive_hint is False) == ("destructive" not in effects), tool.name
+
+
+_DERIVED_CACHES = {"faceembedding"}
+
+
+def _database() -> dict[str, list[tuple]]:
+    """Every row of every table except caches recomputable from the files."""
+    from sqlalchemy import text
+
+    with db.session() as s:
+        connection = s.connection()
+        tables = [row[0] for row in connection.execute(text(
+            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"))
+            if row[0] not in _DERIVED_CACHES]
+        return {table: [tuple(row) for row in connection.execute(text(
+            f'SELECT * FROM "{table}" ORDER BY rowid'))] for table in tables}
+
+
+def _library(monkeypatch) -> dict[str, Any]:
+    """One of everything the tools read, made through the tools."""
+    from backend.app.routers import images
+
+    monkeypatch.setattr(images, "require_local_gpu", lambda: None)
+    monkeypatch.setattr(images, "require_model_access", lambda params: None)
+    faces = _Faces()
+    monkeypatch.setattr(profiles, "_scan", faces)
+    portraits = [faces.image(_vector(0, n, 0.1)) for n in range(1, 4)]
+    character = _ok("references", {"action": "save", "body": {
+        "name": f"Reader {uuid.uuid4().hex[:6]}", "kind": "character",
+        "definition": {"roles": [{"role": "identity",
+                                  "entries": [{"asset_id": i} for i in portraits]}]}}})
+    preset = _ok("presets", {"action": "save", "body": _definition()})
+    batch = {"recipe": {"stages": [{"preset": {"id": preset["id"]}, "prompt": "a {{animal}}",
+                                    "axes": [{"name": "animal", "values": ["fox"]}]}]}}
+    asset = _soft_face_asset()
+    document = {"schema_version": 1, "width": 8, "height": 8, "color_space": "srgb",
+                "background": "transparent",
+                "layers": [{"id": "a", "name": "a", "asset_id": asset}]}
+    turn = _ok("turn", {"wait": False, "body": {"text": "a quiet harbour",
+                                                "intent": {"operation": "generate"}}})
+    return {
+        "portraits": portraits, "character": character, "asset": asset, "turn": turn,
+        "job_id": turn["jobs"][0]["id"], "preset": preset, "batch": batch,
+        "recipe": _ok("recipes", {"action": "save", "body": {
+            "name": f"Read cup {uuid.uuid4().hex[:6]}", "kind": "image_local",
+            "params": {"prompt": "a cup"}, "expose": ["prompt"]}}),
+        "variant_set": _ok("variant_set", {"action": "create", "body": {
+            **batch, "name": "read set", "request_id": f"read-{uuid.uuid4().hex}"}}),
+        "canvas": _ok("canvas", {"action": "create", "body": {"name": "read poster",
+                                                              "document": document}}),
+    }
+
+
+def test_a_read_action_writes_nothing(client, enqueued, local_ready, monkeypatch):
+    seeded = _library(monkeypatch)
+    portraits, character, asset = seeded["portraits"], seeded["character"], seeded["asset"]
+    turn, job_id, preset, batch = (seeded["turn"], seeded["job_id"], seeded["preset"],
+                                   seeded["batch"])
+    recipe, made, poster = seeded["recipe"], seeded["variant_set"], seeded["canvas"]
+    reads: dict[str, dict[str | None, dict[str, Any]]] = {
+        "capabilities": {None: {}},
+        "session": {"list": {}, "get": {"session_id": turn["session_id"]},
+                    "read_turn": {"session_id": turn["session_id"], "turn_id": turn["id"]}},
+        "job": {"get": {"job_id": job_id, "full": True},
+                "wait": {"job_id": job_id, "timeout": 0}},
+        "search_assets": {None: {"q": "harbour"}},
+        "fetch_asset": {None: {"asset_id": asset}},
+        "evaluate": {"read": {"asset_id": asset}, "corrections": {"asset_id": asset}},
+        "references": {"list": {}, "get": {"reference_set": character["id"]},
+                       "identity": {"reference_set": character["id"]},
+                       "score": {"reference_set": character["id"],
+                                 "body": {"asset_ids": [portraits[0]]}}},
+        "presets": {"list": {}, "get": {"preset": preset["id"]},
+                    "revisions": {"preset": preset["id"]}},
+        "recipes": {"list": {}, "get": {"recipe": recipe["slug"]}},
+        "variant_set": {"preview": {"body": batch},
+                        "status": {"variant_set": made["id"], "items": True}},
+        "export": {"sprites_preview": {"variant_set": made["id"],
+                                       "profile": {"mode": "grid", "columns": 2}},
+                   "artifact": {"artifact": 10**9}, "fetch": {"artifact": 10**9}},
+        "canvas": {"list": {}, "get": {"canvas": poster["id"]}},
+    }
+    expected = {(name, action) for name, actions in _EFFECTS.items()
+                for action, effect in actions.items() if effect == "read"}
+    assert {(name, action) for name, actions in reads.items() for action in actions} == expected
+    for name, actions in reads.items():
+        for action, args in actions.items():
+            before = _database()
+            result = _call(name, {**args, **({"action": action} if action else {})})
+            assert _database() == before, (name, action, result.structured_content)
+
+
+# ---- pages ---------------------------------------------------------------------------------
+def test_every_list_is_bounded_and_names_its_next_page(client, enqueued, local_ready,
+                                                       monkeypatch):
+    from backend.app.routers import images
+
+    monkeypatch.setattr(images, "require_local_gpu", lambda: None)
+    monkeypatch.setattr(images, "require_model_access", lambda params: None)
+    for _ in range(2):
+        _ok("session", {"action": "start", "body": {"title": "paged"}})
+        _ok("references", {"action": "save", "body": {
+            "name": f"Paged {uuid.uuid4().hex[:6]}",
+            "definition": {"roles": [{"role": "product", "entries": [{"asset_id": _image()}]}]}}})
+        _ok("presets", {"action": "save", "body": _definition()})
+        _ok("recipes", {"action": "save", "body": {
+            "name": f"Paged {uuid.uuid4().hex[:6]}", "kind": "image_local",
+            "params": {"prompt": "a cup"}, "expose": ["prompt"]}})
+        _ok("canvas", {"action": "create", "body": {"name": "paged", "document": {
+            "schema_version": 1, "width": 8, "height": 8, "color_space": "srgb",
+            "background": "transparent", "layers": []}}})
+    preset = _ok("presets", {"action": "save", "body": _definition()})
+    made = _ok("variant_set", {"action": "create", "body": {
+        "name": "paged", "request_id": f"paged-{uuid.uuid4().hex}",
+        "recipe": {"stages": [{"preset": {"id": preset["id"]}, "prompt": "a {{animal}}",
+                               "axes": [{"name": "animal", "values": ["fox", "owl"]}]}]}}})
+
+    def rows(answer: dict[str, Any], key: str) -> list[Any]:
+        return answer["set"]["items"] if key == "items" else answer[key]
+
+    lists = [
+        ("session", {"action": "list"}, "sessions"),
+        ("references", {"action": "list"}, "reference_sets"),
+        ("presets", {"action": "list"}, "presets"),
+        ("recipes", {"action": "list"}, "recipes"),
+        ("canvas", {"action": "list"}, "canvases"),
+        ("variant_set", {"action": "status", "variant_set": made["id"], "items": True}, "items"),
+    ]
+    for name, args, key in lists:
+        first = _ok(name, {**args, "body": {"limit": 1}})
+        assert len(rows(first, key)) == 1 and first["next_offset"] == 1, name
+        second = _ok(name, {**args, "body": {"limit": 1, "offset": 1}})
+        assert rows(second, key) != rows(first, key), name
+        offset: int | None = 0
+        while offset is not None:
+            page = _ok(name, {**args, "body": {"limit": 200, "offset": offset}})
+            assert len(rows(page, key)) <= 200, name
+            assert page["next_offset"] in (None, offset + 200), name
+            offset = page["next_offset"]
+        past = _ok(name, {**args, "body": {"offset": 10**6}})
+        assert rows(past, key) == [] and past["next_offset"] is None, name
+        assert _problem(_call(name, {**args, "body": {"limit": 201}}))["field"] == "body.limit"
+    page = _ok("search_assets", {"limit": 1})
+    assert len(page["items"]) == 1 and page["next_cursor"]
+    nxt = _ok("search_assets", {"limit": 1, "cursor": page["next_cursor"]})
+    assert nxt["items"][0]["id"] != page["items"][0]["id"]
+    assert len(_ok("search_assets", {"limit": 500})["items"]) <= 50

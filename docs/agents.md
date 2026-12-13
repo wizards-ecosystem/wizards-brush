@@ -50,6 +50,48 @@ Stdio, for clients that cannot. `scripts/brush-mcp.sh` (or `make mcp-stdio`)
 relays each JSON-RPC line to that URL. It does not start a second server.
 Point it elsewhere with `--url` or `BRUSH_URL`. The token is `BRUSH_API_TOKEN`.
 
+## Connect a client
+
+Start the app first. Replace `/path/to/wizards-brush` with this checkout; the
+stdio script needs the checkout's `.venv` (`make setup`). Leave out the token
+lines when `API_TOKEN` is unset.
+
+Claude Code, HTTP:
+
+```
+claude mcp add --transport http brush http://127.0.0.1:8000/api/mcp
+claude mcp add --transport http brush http://127.0.0.1:8000/api/mcp \
+  --header "Authorization: Bearer $BRUSH_API_TOKEN"
+```
+
+Claude Code, stdio:
+
+```
+claude mcp add brush -- /path/to/wizards-brush/scripts/brush-mcp.sh
+claude mcp add brush -e BRUSH_API_TOKEN=... -- /path/to/wizards-brush/scripts/brush-mcp.sh
+```
+
+`--scope project` writes the same entry to `.mcp.json`:
+
+```json
+{"mcpServers": {"brush": {"type": "http", "url": "http://127.0.0.1:8000/api/mcp"}}}
+```
+
+Codex CLI:
+
+```
+codex mcp add brush --url http://127.0.0.1:8000/api/mcp
+codex mcp add brush --url http://127.0.0.1:8000/api/mcp --bearer-token-env-var BRUSH_API_TOKEN
+codex mcp add brush -- /path/to/wizards-brush/scripts/brush-mcp.sh
+```
+
+Claude Desktop speaks stdio only; see [Claude Desktop](#claude-desktop). A
+generic client takes the URL above with an `Authorization: Bearer` header, or
+the script as a command with `BRUSH_API_TOKEN` in its environment.
+
+The Python SDK's client is checked against both transports by
+`tests/test_stdio_bridge.py`: it lists the tools and sends a dry-run `turn`.
+
 ## Authentication
 
 With `API_TOKEN` unset, only a loopback `Host` is accepted and no credential
@@ -99,6 +141,21 @@ JSON body of the matching HTTP route, checked by the same model, so the
 [HTTP guide](api.md) documents every field. None of the tools starts or rents
 hardware, changes the routing policy (whether Auto may use a remote worker is
 the person's choice in Settings), or changes a secret or the network exposure.
+
+Each tool carries MCP annotations for its most consequential action.
+`capabilities`, `search_assets` and `fetch_asset` are read-only. `job`
+(cancel), `annotate_assets` (trash, replaced tags), `recipes` (save replaces a
+recipe in place) and `variant_set` (cancel) are destructive. The rest only
+add: a new job, asset, revision or artifact, a rename, or an archive flag that
+can be undone. `annotate_assets` is idempotent. No tool is open-world: none
+fetches a URL or calls a third-party service. Reading a character's identity
+may fill the face-embedding cache; no other read writes to the database.
+
+Every list is one page. `session`, `references`, `presets`, `recipes` and
+`canvas` `list`, and `variant_set` `status` with `items: true`, take
+`body: {limit, offset}` (default 50, at most 200; sessions default to 20) and
+answer `next_offset`, which is null on the last page. `search_assets` pages
+with `cursor` and `next_cursor` instead, at most 50 a page.
 
 Results are compact: ids, status, sizes, `file_url` and evaluation summaries.
 `full: true` returns whole records (params, metadata, plans). Image bytes come
