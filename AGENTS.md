@@ -153,6 +153,19 @@
   surfaced error**. Every request stays short (Cloudflare ~100 s limit), so long work is
   submit + poll. A Colab runtime allows one SSH connection at a time: nothing may assume a
   second channel
+- `backend/app/provisioners/` - who makes a session host exist (`REMOTE_GPU_PROVISIONER`):
+  `manual` (default, spends nothing), `runpod`, `colab`; routes in `routers/remote_gpu.py`,
+  the session record in runtime settings. `colab.py` drives the Colab CLI (`COLAB_CLI`, a
+  Windows `colab.exe` under WSL gets paths from `agent.files.windows_path` and its own
+  folder as cwd): `colab new`, a tar of the tree's files (git tracked + untracked, never
+  `.env`/`output/`, always the `build_id()` inputs, so the host reports this build), `colab
+  upload`, then **one** SSH invocation whose stdin carries the setup script and a fresh
+  `API_TOKEN` (never argv), then an `ssh -N -L` forward on a loopback port with the app's
+  own key under `.runtime/colab`. Start creates synchronously (a refusal is a 400) and
+  finishes on a thread whose stages are the session's `detail`; a failed fresh start stops
+  the session. Stop runs `colab stop -s` only when the listed id is the recorded one.
+  The idle guard stops it after `COLAB_IDLE_STOP_MINUTES` with no remote-lane job.
+  Tests drive fake `colab`/`ssh` executables (`tests/test_colab_provisioner.py`)
 - `backend/app/generators/pipelines.py` - the large pipelines (Qwen-Image and its edit
   models, HiDream, Wan, LTX) in the app, run by the ordinary handlers under `GPU_LOCK` on
   whichever device the job is on. **One large model resident at a time**; `claim_device`
