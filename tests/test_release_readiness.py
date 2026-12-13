@@ -96,11 +96,11 @@ def test_tracked_sources_exclude_the_retired_label():
     assert not matches, "retired label found in: " + ", ".join(matches)
 
 
-def test_remote_worker_has_no_dedicated_paired_model_slot_or_safety_bypass():
+def test_remote_pipelines_have_no_dedicated_paired_model_slot_or_safety_bypass():
     from backend.app.generators import variants
 
-    remote = "\n".join(path.read_text(encoding="utf-8")
-                       for path in sorted((ROOT / "worker").glob("*.py")))
+    remote = (ROOT / "backend" / "app" / "generators" / "pipelines.py").read_text(
+        encoding="utf-8")
     retired_fields = {
         "a100_image_model_private",
         "a100_image_lora_private",
@@ -143,15 +143,13 @@ def test_remote_gpu_configuration_uses_neutral_names_with_legacy_fallback():
     assert legacy.remote_gpu_shared_secret == "legacy-secret"
 
 
-def test_release_gate_and_ci_cover_the_renamed_remote_runner():
+def test_release_gate_and_ci_lint_what_ships():
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert ".DEFAULT_GOAL := help" in makefile
     assert "release-check: check doctor offline-check optional-check" in makefile
     assert "sbom-check" in makefile and "scripts/build_sbom.py" in makefile
-    # CI must lint the worker: it is the code with no runtime coverage here, so
-    # static checks are the only gate between a refactor and a broken deploy.
-    assert "worker" in workflow
+    assert "ruff check backend tests scripts" in workflow
     assert "colab.py" not in workflow and "remote_gpu.py" not in workflow
 
 
@@ -249,8 +247,8 @@ def test_bootstrap_and_native_installers_use_reviewed_immutable_inputs():
     # The worker installs nothing at runtime any more; its dependency closure is
     # resolved once, at image build time, from the hashed lock.
     dockerfile = (ROOT / "docker" / "remote-gpu" / "Dockerfile").read_text(encoding="utf-8")
-    worker = "\n".join(path.read_text(encoding="utf-8")
-                       for path in sorted((ROOT / "worker").glob("*.py")))
+    worker = (ROOT / "backend" / "app" / "generators" / "pipelines.py").read_text(
+        encoding="utf-8")
     assert "astral.sh/uv" not in bootstrap and "SHASUMS256.txt" not in bootstrap
     # Four POSIX pins and two native Windows pins per tool.
     assert versions.count("UV_SHA256_") == 6 and versions.count("NODE_SHA256_") == 6

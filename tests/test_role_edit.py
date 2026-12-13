@@ -624,12 +624,6 @@ def test_a_composed_prompt_longer_than_the_remote_worker_takes_is_refused(
     assert not enqueued
 
 
-def test_the_remote_prompt_limit_is_the_workers():
-    source = (Path(__file__).parents[1] / "worker" / "api.py").read_text()
-    assert (f"Prompt = Annotated[str, Field(max_length="
-            f"{op_registry.executor('image_edit').prompt_chars})]") in source
-
-
 # ---- registry -----------------------------------------------------------------------------------
 def _entry(client) -> dict:
     return next(g for g in client.get("/api/models").json()

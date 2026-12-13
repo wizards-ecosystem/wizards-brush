@@ -76,7 +76,8 @@ async def remote_blocker(spec: RecipeSpec) -> str | None:
     from ..routers.job_api import remote_blocker as blocker_for
     from ..routers.job_api import remote_state
 
-    remote = [i + 1 for i, stage in enumerate(spec.stages) if lane_for(stage.operation) == "remote"]
+    remote = [i + 1 for i, stage in enumerate(spec.stages)
+              if lane_for(stage.operation, stage.params) == "remote"]
     if not remote:
         return None
     blocker = blocker_for(await remote_state())
@@ -90,7 +91,7 @@ def local_requirements(spec: RecipeSpec) -> None:
     """The same refusals the generate routes make, made before anything is queued."""
     from ..routers.images import require_local_gpu, require_model_access
 
-    local = [stage for stage in spec.stages if lane_for(stage.operation) == "local"]
+    local = [stage for stage in spec.stages if lane_for(stage.operation, stage.params) == "local"]
     if not local:
         return
     require_local_gpu()

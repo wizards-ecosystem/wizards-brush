@@ -141,14 +141,12 @@ def _rule(pattern: str | None, tip: str, *, oom: bool = False, clears_gpu: bool 
 
 # Ordered: the first match wins, so put the specific before the general.
 # "" is a direct caller with no queue kind: it keeps the cleanup and the guidance.
-_LOCAL_GPU_KINDS = ("", *operations.kinds(lambda e: e.backend == "local"))
+# Every handler runs on this machine's GPU; a session host's failure arrives
+# with its own tip (`remote.client.HostJobError`) and never matches a rule.
 _LOCAL_MODEL_KINDS = ("", *operations.kinds(lambda e: e.loads_local_model))
 _rule(None, "The GPU ran out of memory. Try a lower quality tier, a smaller "
             "batch, or fewer LoRAs — then run it again.",
-      oom=True, clears_gpu=True, kinds=_LOCAL_GPU_KINDS)
-_rule(None, "The remote accelerator ran out of memory. Lower quality, frame count, "
-            "or batch size and retry; the local model was left untouched.",
-      oom=True)
+      oom=True, clears_gpu=True)
 _rule(r"mat1 and mat2 shapes|size mismatch for|shape.*invalid for input",
       "This usually means a LoRA was built for a different model than the one "
       "loaded. Check the LoRA's architecture in the picker.")

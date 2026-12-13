@@ -1,8 +1,8 @@
-"""The user-operated Remote GPU server as a backend.
+"""The remote session (a session host) as a backend.
 
-Health, catalogue and features come from the last observed `/health`. Jobs do
-not pass through here: `remote_gpu_client.run_remote` owns submit, poll, retry
-and ack as one unit.
+Health, catalogue and features come from the last observed
+`/api/host/health`. Jobs do not pass through here: `remote.client.run` owns
+upload, submit, poll and ack as one unit.
 """
 from __future__ import annotations
 
@@ -30,20 +30,23 @@ class RemoteGPUBackend(Backend):
         """
         raw = remote_gpu_client.last_health()
         connected = bool(raw.get("connected"))
+        reported = raw.get("device")
+        device: dict[str, Any] = reported if isinstance(reported, dict) else {}
+        total = _maybe_float(device.get("vram_total_gb"))
+        free = _maybe_float(device.get("vram_free_gb"))
         return Health(
             connected=connected,
             reason=str(raw.get("reason") or ""),
-            device=str(raw.get("gpu") or ("Remote GPU" if connected else "")),
+            device=str(device.get("name") or ("Remote GPU" if connected else "")),
             build=str(raw.get("build") or ""),
             build_stale=bool(raw.get("build_stale")),
             queue_depth=int(raw.get("queue_depth") or 0),
             disk_free_gb=_maybe_float(raw.get("disk_free_gb")),
-            # Reported by the worker since it learned to account for its own
-            # memory; an older worker simply leaves both unknown.
-            vram_gb=_maybe_float(raw.get("vram_total_gb")),
-            vram_used_gb=_maybe_float(raw.get("vram_used_gb")),
+            vram_gb=total,
+            vram_used_gb=round(total - free, 1) if total is not None and free is not None
+            else None,
             features=frozenset(raw.get("features") or ()),
-            models_loaded=tuple(raw.get("models_loaded") or ()),
+            models_loaded=tuple(str(m) for m in raw.get("resident_models") or ()),
         )
 
     def catalog(self) -> list[ModelInfo]:
@@ -55,9 +58,10 @@ class RemoteGPUBackend(Backend):
         """
         raw = remote_gpu_client.last_health()
         reported = raw.get("models")
-        loaded = set(raw.get("models_loaded") or ())
-        if isinstance(reported, list) and reported:
-            return [_model_info(m, loaded, family_key) for m in reported]
+        loaded = {str(m) for m in raw.get("resident_models") or ()}
+        if isinstance(reported, dict) and reported:
+            return [_model_info(str(repo), loaded, family_key)
+                    for repo in dict.fromkeys(reported.values())]
         configured = [
             (settings.a100_image_model, "image"),
             (settings.a100_image_model_hidream, "image"),

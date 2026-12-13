@@ -351,3 +351,13 @@ def test_features_follow_this_installs_settings(monkeypatch):
         monkeypatch.setattr(settings, name, value)
     monkeypatch.setattr(pipelines, "supports_flf2v", lambda model: False)
     assert pipelines.features() == ["edit_inpaint", "speed_edit", "ltx"]
+
+
+def test_a_model_that_fits_the_gpu_but_not_host_ram_is_refused_naming_ram(monkeypatch):
+    """Measured on a 12 GB Colab host: a load larger than host RAM did not fail,
+    it sat for 25 minutes at 240 MB free. A pipeline is built in host RAM first."""
+    monkeypatch.setattr(settings, "local_offload", "auto")
+    card = Device(cuda=True, vram=80 * GIB, host_ram=12 * GIB, disk=None)
+    with pytest.raises(DoesNotFit, match=r"loads through host RAM and needs .* of it; "
+                                         r"this device has 12\.0 GiB of host RAM"):
+        pipelines.plan("Qwen/Qwen-Image-2512", working=2 * GIB, sizes=QWEN, device=card)

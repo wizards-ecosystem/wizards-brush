@@ -6,9 +6,14 @@ submits the job to the host's `/api/host/jobs`, relays progress and previews,
 and saves each output as a local asset through `persist_image` /
 `persist_video_file` as the host persists it, so a batch arrives image by image.
 
-Which configured URL is a session host: the one Remote GPU URL is probed at
-`/api/host/health` by `remote_gpu_client`, which calls `remember` or `forget`.
-The transport, bounded reads and secret redaction are `remote_gpu_client`'s.
+The one Remote GPU URL is probed at `/api/host/health` by `remote_gpu_client`,
+which calls `remember` or `forget`. The transport, bounded reads and secret
+redaction are `remote_gpu_client`'s.
+
+Submit is safe to retry: the host keys a job by the request id this install
+stored before the first attempt, so a retry after a lost response finds the
+job the first attempt made. A job this install stops tracking (a failure here,
+a restart) is acknowledged by that request id, which cancels it on the host.
 """
 from __future__ import annotations
 
@@ -36,6 +41,11 @@ POLL_SECONDS = 1.0
 POLL_MISSES = 10
 STALL_SECONDS = 1800.0
 CONTROL_TIMEOUT = 30.0
+SUBMIT_TIMEOUT = 120.0
+SUBMIT_ATTEMPTS = 5
+MAX_VIDEO_SECONDS = 600.0
+MAX_VIDEO_FPS = 60.0
+MAX_VIDEO_FRAMES = 36_000
 UPLOAD_TIMEOUT = 600.0
 DOWNLOAD_TIMEOUT = 300.0
 MAX_IMAGE_BYTES = 96 * 1024 * 1024
@@ -249,25 +259,39 @@ def _submit(http: httpx.Client, kind: str, sent: dict[str, Any], inputs: dict[st
              **{adapter_shas[n]: p for n, p in adapters.items()}}
     body = {"kind": kind, "params": sent, "files": shas, "loras": adapter_shas,
             "model": model, "request_id": client_id}
-    for attempt in range(2):
-        for sha, path in every.items():
-            _upload(http, sha, path, force=attempt > 0)
-        code, data = _call(http, "POST", "/api/host/jobs", limit=MAX_CONTROL_RESPONSE_BYTES,
-                           json=body)
+    for sha, path in every.items():
+        _upload(http, sha, path)
+    reuploaded = False
+    for attempt in range(SUBMIT_ATTEMPTS):
+        try:
+            code, data = _call(http, "POST", "/api/host/jobs", limit=MAX_CONTROL_RESPONSE_BYTES,
+                               timeout=SUBMIT_TIMEOUT, json=body)
+        except RuntimeError as error:
+            if attempt == SUBMIT_ATTEMPTS - 1:
+                raise
+            logger.info("submit to the session host failed (%s); retrying", error)
+            time.sleep(min(2 ** attempt, 10))
+            continue
         if code == 200:
             job_id = _json(data).get("job_id")
             if not isinstance(job_id, int):
                 raise RuntimeError("Session host returned an invalid job id")
             return job_id
         message, problem = _refusal(code, data)
-        if problem == "missing_upload" and attempt == 0:
+        if problem == "missing_upload" and not reuploaded:
+            reuploaded = True
+            for sha, path in every.items():
+                _upload(http, sha, path, force=True)
+            continue
+        if code in (502, 503, 504) and attempt < SUBMIT_ATTEMPTS - 1:
+            time.sleep(min(2 ** attempt, 10))
             continue
         if code >= 500:
             raise RuntimeError(f"Session host error {code}: {_redacted(message)}")
         raise HostJobError(f"Session host refused the job ({code}): {_redacted(message)}",
                            tip="The session host refused this job; its message says what to "
                                "change.")
-    raise RuntimeError("Session host kept losing the uploaded files")
+    raise RuntimeError("Session host did not accept the job")
 
 
 # ---- outputs ----------------------------------------------------------------------------
@@ -280,6 +304,29 @@ def _download(http: httpx.Client, output: Mapping[str, Any]) -> bytes:
     if hashlib.sha256(data).hexdigest() != output.get("sha256"):
         raise RuntimeError("A session host output did not match its SHA-256")
     return data
+
+
+def _write_video(path: Path, data: bytes) -> None:
+    """Write a downloaded clip and probe it before anything decodes a frame."""
+    import shutil
+
+    from ..remote_gpu_client import (
+        MAX_REMOTE_VIDEO_PIXELS,
+        MAX_REMOTE_VIDEO_SIDE,
+        MIN_REMOTE_DISK_RESERVE_BYTES,
+    )
+    from ..utils.io import validate_video_file
+
+    if shutil.disk_usage(path.parent).free < len(data) + MIN_REMOTE_DISK_RESERVE_BYTES:
+        raise RuntimeError("Not enough free disk space to save the session host's video")
+    path.write_bytes(data)
+    try:
+        validate_video_file(path, max_side=MAX_REMOTE_VIDEO_SIDE,
+                            max_pixels=MAX_REMOTE_VIDEO_PIXELS, max_seconds=MAX_VIDEO_SECONDS,
+                            max_fps=MAX_VIDEO_FPS, max_frames=MAX_VIDEO_FRAMES)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
 
 
 def _image(data: bytes):
@@ -341,7 +388,7 @@ def _adopt(http: httpx.Client, job_id: int, params: Mapping[str, Any],
 
         settings.ensure_dirs()
         temporary = settings.videos_dir / f"_persist_{stamp_name(tag, 'mp4')}"
-        temporary.write_bytes(data)
+        _write_video(temporary, data)
         try:
             return persist_video_file(temporary, job_id=job_id, generator=generator, meta=meta,
                                       tag=tag, post_interpolate=False, cb=lambda *a, **k: None)
@@ -356,7 +403,7 @@ def _adopt(http: httpx.Client, job_id: int, params: Mapping[str, Any],
 def run(job_id: int, kind: str, params: Mapping[str, Any],
         cb: Callable[..., None]) -> dict[str, Any]:
     """Run one job on the session host; the handler-shaped result with local ids."""
-    from ..queue import CancelledJob, SkipItem
+    from ..queue import SkipItem
     from ..remote_gpu_client import MAX_CONTROL_RESPONSE_BYTES, MAX_PREVIEW_BYTES
 
     host = last_host()
@@ -367,12 +414,19 @@ def run(job_id: int, kind: str, params: Mapping[str, Any],
     client_id = _client_id(job_id)
     cb(0.01, "sending to the session host")
     with _session() as http:
-        host_job = _submit(http, kind, sent, inputs, adapters, model, client_id)
+        try:
+            host_job = _submit(http, kind, sent, inputs, adapters, model, client_id)
+        except HostJobError:
+            raise
+        except BaseException:
+            abandon(client_id)
+            raise
         adopted: dict[int, int] = {}
         order: list[int] = []
         last_seq = 0
         misses = 0
         last_change, last_seen = time.monotonic(), None
+        last_load: tuple[str, str] | None = None
         try:
             while True:
                 try:
@@ -404,6 +458,14 @@ def run(job_id: int, kind: str, params: Mapping[str, Any],
                 status = str(state.get("status") or "")
                 progress = float(state.get("progress") or 0.0)
                 message = str(state.get("message") or status)
+                load = state.get("load") if isinstance(state.get("load"), Mapping) else None
+                if load is not None and status == "running":
+                    stage = (str(load.get("stage") or ""), str(load.get("detail") or ""))
+                    if stage != last_load:
+                        last_load = stage
+                        _relay_load(job_id, kind, *stage)
+                    if stage[0] != "ready":
+                        message = " ".join(part for part in stage if part)
                 preview = None
                 seq = int(state.get("preview_seq") or 0)
                 if seq > last_seq:
@@ -438,9 +500,16 @@ def run(job_id: int, kind: str, params: Mapping[str, Any],
                     raise RuntimeError(f"Session host job stalled: no progress for "
                                        f"{STALL_SECONDS:g} seconds")
                 time.sleep(POLL_SECONDS)
-        except CancelledJob:
+        except BaseException:
             _ack(http, host_job)
             raise
+
+
+def _relay_load(job_id: int, kind: str, stage: str, detail: str) -> None:
+    from ..queue import hub
+
+    hub.emit({"type": "model_load", "id": job_id, "kind": kind, "stage": stage,
+              "detail": f"session host: {detail}" if detail else "session host"})
 
 
 def _ack(http: httpx.Client, host_job: int) -> None:

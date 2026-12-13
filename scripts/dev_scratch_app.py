@@ -1,12 +1,12 @@
-"""Start a throwaway copy of the app against the stand-in Remote GPU worker.
+"""Start a throwaway copy of the app against the stand-in session host.
 
 A development and evaluation tool. Each scratch app has its own name and lives
 under `.runtime/tmp/<name>/`: its library and database in `output/`, its logs,
 the stand-in worker's secret, the PIDs and a `run/` directory for client logs
 and saved files. The local GPU is hidden from the app (its device probe is
-answered "no GPU" before it runs, and `CUDA_VISIBLE_DEVICES` is empty), every job
-therefore runs on the Remote GPU lane, and that lane is the stand-in, which
-draws placeholders with Pillow. Nothing downloads (`HF_HUB_OFFLINE=1`).
+answered "no GPU" before it runs, and `CUDA_VISIBLE_DEVICES` is empty), so the
+kinds that run are the ones whose default device is the remote session, and that
+session is the stand-in, which draws placeholders with Pillow. Nothing downloads (`HF_HUB_OFFLINE=1`).
 
     python scripts/dev_scratch_app.py <name> [port] [-- <stand-in worker args>]
     python scripts/dev_scratch_app.py stop <name>
@@ -165,8 +165,8 @@ def start(name: str, port: int, worker_args: list[str]) -> int:
                         str(base / "imported-at-exit.json")]),
             cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     (base / "app.pid").write_text(str(app.pid))
-    worker_ok = _wait_http(f"http://127.0.0.1:{worker_port}/health",
-                           {"X-Gen-Secret": secret}, 30)
+    worker_ok = _wait_http(f"http://127.0.0.1:{worker_port}/api/host/health",
+                           {"X-API-Token": secret}, 30)
     app_ok = _wait_http(f"http://127.0.0.1:{port}/llms.txt", {}, 90)
     if not (worker_ok and app_ok):
         stop(name)

@@ -39,12 +39,16 @@ logger = log.get("host")
 
 REQUEST_PREFIX = "host-"
 TTL_SECONDS = 6 * 3600
-SWEEP_EVERY = 600.0
+SWEEP_EVERY = 60.0
+LEASE_SECONDS = 600.0
 _TERMINAL = frozenset({JobStatus.done.value, JobStatus.error.value, JobStatus.canceled.value})
 _SUFFIX = re.compile(r"\.[a-z0-9]{1,8}")
 _CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{16,96}")
 
 _OUTPUT_SHA: dict[int, str] = {}
+_SEEN: dict[int, float] = {}
+_PLACED: dict[tuple[str, int, int], str] = {}
+_PLACING: dict[str, threading.Lock] = {}
 _LOCK = threading.Lock()
 _LAST_SWEEP = [float("-inf")]
 
@@ -121,9 +125,11 @@ def health() -> dict[str, Any]:
     from ..backends.local import gpu_state
     from ..generators import pipelines
     from ..generators.local_image import resident_models
+    from ..utils.hostmem import probe
     from ..version import build_id, get_version
 
     gpu = gpu_state()
+    memory = probe()
     try:
         disk = round(shutil.disk_usage(settings.output_path).free / 1024 ** 3, 1)
     except OSError:
@@ -140,8 +146,14 @@ def health() -> dict[str, Any]:
         "resident_models": [*resident_models(), *pipelines.resident_models()],
         "image_variant": pipelines.resident_image_variant(),
         "disk_free_gb": disk,
+        "host_ram_total_gb": _gib(memory.total_bytes),
+        "host_ram_available_gb": _gib(memory.available_bytes),
         "queue_depth": len(db.queued_jobs_for_lane()),
     }
+
+
+def _gib(value: int | None) -> float | None:
+    return None if value is None else round(value / 1024 ** 3, 1)
 
 
 # ---- uploads ----------------------------------------------------------------------------
@@ -254,14 +266,55 @@ def _place_loras(params: Mapping[str, Any], uploaded: Mapping[str, str]) -> None
             raise RequestError(409, f"adapter {name} has not been uploaded",
                                code="missing_upload", field=f"loras.{name}",
                                suggestions=["PUT it, then submit again."])
+        _place(name, field, source, target, sha)
+
+
+def _place(name: str, field: str, source: Path, target: Path, sha: str) -> None:
+    """Make `target` the uploaded adapter, atomically: a reader sees no file or
+    the whole one. One name is placed by one request at a time, and a placed
+    file's hash is remembered by size and mtime so a submit never rehashes it."""
+    with _LOCK:
+        lock = _PLACING.setdefault(name, threading.Lock())
+    with lock:
         if target.exists():
-            if _file_sha256(target) != sha:
+            if _placed_sha(target) != sha:
                 raise RequestError(409, f"{field}: this host already has a different {name}",
                                    code="conflict", field=field,
                                    suggestions=["Rename the adapter on one machine."])
-            continue
+            return
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+        temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.part")
+        try:
+            try:
+                os.link(source, temporary)
+            except OSError:
+                shutil.copyfile(source, temporary)
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+        _remember_placed(target, sha)
+
+
+def _placed_key(path: Path) -> tuple[str, int, int]:
+    stat = path.stat()
+    return (str(path), stat.st_size, stat.st_mtime_ns)
+
+
+def _remember_placed(path: Path, sha: str) -> None:
+    with _LOCK:
+        _PLACED[_placed_key(path)] = sha
+
+
+def _placed_sha(path: Path) -> str:
+    key = _placed_key(path)
+    with _LOCK:
+        known = _PLACED.get(key)
+    if known is not None:
+        return known
+    digest = _file_sha256(path)
+    with _LOCK:
+        _PLACED[key] = digest
+    return digest
 
 
 def _file_sha256(path: Path) -> str:
@@ -306,11 +359,18 @@ def admit(kind: str, params: Mapping[str, Any], uploaded: Mapping[str, str],
 
 
 def owned(job_id: int) -> Job:
-    """A job this host made for a client; any other job is not found."""
+    """A job this host made for a client; any other job is not found. Asking
+    about it renews the client's lease on it."""
     job = db.get_job(job_id)
     if job is None or not (job.request_id or "").startswith(REQUEST_PREFIX):
         raise RequestError(404, "no such host job", code="not_found", field="job_id")
+    touch(job_id)
     return job
+
+
+def touch(job_id: int) -> None:
+    with _LOCK:
+        _SEEN[job_id] = time.monotonic()
 
 
 def by_client(client_id: str) -> Job | None:
@@ -346,8 +406,12 @@ def view(job: Job, preview_seq: int) -> dict[str, Any]:
         outputs.append({"asset_id": asset.id, "kind": asset.kind, "generator": asset.generator,
                         "meta": redact(asset.meta), "sha256": _output_sha(asset.id, asset.path),
                         "size": Path(asset.path).stat().st_size})
+    from .. import queue
+
     result = {k: v for k, v in job.result.items() if k not in ("asset_ids", "partial")}
-    return {"job_id": job.id, "status": job.status, "progress": job.progress,
+    stage = queue.load_stage(job.id)
+    return {"load": {"stage": stage[0], "detail": redact_text(stage[1])} if stage else None,
+            "job_id": job.id, "status": job.status, "progress": job.progress,
             "message": redact_text(job.message or ""), "error": _first_line(job.error),
             "tip": redact_text(job.tip or ""), "result": redact(result), "outputs": outputs,
             "preview_seq": preview_seq}
@@ -415,6 +479,39 @@ def _drop_uploads(names: Iterable[str], *, keep: set[str]) -> None:
                 path.unlink()
 
 
+def _expire_leases(jobs: list[Job], clock: float) -> None:
+    """Cancel an unfinished job no client has asked about for LEASE_SECONDS: its
+    client failed it, stopped, or lost the network for good. A job this process
+    has not seen yet (it restarted) starts its lease now."""
+    from .. import queue
+
+    expired = []
+    with _LOCK:
+        for job in jobs:
+            if job.id is None:
+                continue
+            if job.status in _TERMINAL:
+                _SEEN.pop(job.id, None)
+                continue
+            if clock - _SEEN.setdefault(job.id, clock) > LEASE_SECONDS:
+                _SEEN.pop(job.id, None)
+                expired.append(job.id)
+    for job_id in expired:
+        logger.info("canceling host job %s: no client has asked about it for %ds",
+                    job_id, int(LEASE_SECONDS))
+        queue.cancel(job_id)
+
+
+def run_sweeper(stop: threading.Event) -> None:
+    """Sweep every SWEEP_EVERY seconds until `stop` is set, so leases expire and
+    unacknowledged outputs go even while no client is calling."""
+    while not stop.wait(SWEEP_EVERY):
+        try:
+            sweep()
+        except Exception:
+            logger.warning("host sweep failed", exc_info=True)
+
+
 def sweep(now: float | None = None, *, force: bool = False) -> None:
     """Reclaim what clients never acked: outputs of jobs finished more than the TTL
     ago, and uploads that old that no unfinished job reads."""
@@ -423,7 +520,9 @@ def sweep(now: float | None = None, *, force: bool = False) -> None:
         return
     _LAST_SWEEP[0] = clock
     wall = time.time() if now is None else now
-    for job in _host_jobs():
+    jobs = _host_jobs()
+    _expire_leases(jobs, clock)
+    for job in jobs:
         if job.id is None or job.status not in _TERMINAL or job.finished_at is None:
             continue
         finished = job.finished_at

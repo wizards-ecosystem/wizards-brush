@@ -40,10 +40,6 @@ for _name, _path in {
     "HF_ASSETS_CACHE": "assets", "HF_MODULES_CACHE": "modules",
 }.items():
     os.environ[_name] = str(_MODELS_ROOT / "huggingface" / _path)
-# Importing the Remote GPU worker package points the HF caches at its own root
-# (by default `.wizards-brush-remote-gpu` in the checkout) for the rest of the
-# process, so that root moves here too.
-os.environ["REMOTE_GPU_ROOT"] = str(_SESSION_TEMP_ROOT / "remote-gpu")
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
 os.environ["WARM_UP"] = "false"

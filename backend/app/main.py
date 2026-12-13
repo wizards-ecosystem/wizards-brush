@@ -210,6 +210,12 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001 — a set that cannot recover must not stop startup
         logger.warning("variant set reconciliation skipped: %s", e)
     threading.Thread(target=_warm_and_sweep, daemon=True).start()
+    host_sweeper = threading.Event()
+    if settings.session_host:
+        from .remote import host as session_host
+
+        threading.Thread(target=session_host.run_sweeper, args=(host_sweeper,),
+                         daemon=True).start()
     # Rented hardware bills whether or not this process is alive, so say plainly
     # what the last run left behind. A previous process may have been killed in a
     # way that ran no shutdown code at all.
@@ -221,6 +227,7 @@ async def lifespan(app: FastAPI):
         try:
             yield
         finally:
+            host_sweeper.set()
             _release_remote_session()
             release_process_lock()
 

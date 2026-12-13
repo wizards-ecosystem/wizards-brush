@@ -210,8 +210,12 @@ async def generate_grid(req: GridReq) -> dict:
     if handler is None:
         raise HTTPException(status_code=500, detail=f"no handler for {req.kind}")
 
+    from .job_api import require_runnable, split_device, with_device
+
     lane = row.variant_lane
-    base_payload = dict(req.payload)
+    base_payload, device = split_device(req.kind, dict(req.payload))
+    if (device or row.backend) == "remote":
+        await require_runnable(req.kind, device)
     x_axis = _materialize_axis(req.x, base_payload, lane=lane)
     y_axis = _materialize_axis(req.y, base_payload, lane=lane) if req.y else None
     y_values: list[Any] = y_axis.values if (y_axis and y_axis.values) else [None]
@@ -245,7 +249,7 @@ async def generate_grid(req: GridReq) -> dict:
             if y_axis and yv is not None:
                 _apply_axis(raw, y_axis, yv)
             # Derive per cell so quality/aspect/speed_mode axes take real effect.
-            p = common_params(raw, req.kind)
+            p = with_device(req.kind, common_params(raw, req.kind), device)
             p["batch"] = 1  # one image per cell
             p["combinatorial"] = False
             p["grid"] = {

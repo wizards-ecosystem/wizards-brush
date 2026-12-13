@@ -73,15 +73,15 @@ remote-gpu-config: ## write the non-secret worker config the container image bak
 remote-gpu-image: remote-gpu-config ## build the Remote GPU container image (tag from the build id)
 	$(PROJECT_ENV) docker build --platform=linux/amd64 \
 	  -f docker/remote-gpu/Dockerfile \
-	  -t wizards-brush-remote-gpu:$$($(PROJECT_ENV) .venv/bin/python -c "from worker import build_id; print(build_id())") .
+	  -t wizards-brush-remote-gpu:$$($(PROJECT_ENV) .venv/bin/python -c "from backend.app.version import build_id; print(build_id())") .
 
 test:         ## run the backend test suite
 	$(PROJECT_ENV) .venv/bin/python -m pytest tests -q
 
-lint:         ## run ruff over backend, tests, scripts, and the remote runner
-	$(PROJECT_ENV) .venv/bin/ruff check backend worker tests scripts
+lint:         ## run ruff over backend, tests and scripts
+	$(PROJECT_ENV) .venv/bin/ruff check backend tests scripts
 
-typecheck:    ## type-check backend, tests, scripts, and remote runner
+typecheck:    ## type-check backend, tests and scripts
 	$(PROJECT_ENV) .venv/bin/python -m mypy
 
 check:        ## everything CI runs: backend (ruff/mypy/pytest) + frontend (lint/format/test/build)

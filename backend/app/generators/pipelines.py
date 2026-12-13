@@ -338,7 +338,8 @@ def plan(repo: str, *, working: int, offloadable: bool = True,
 
     On the GPU when its weights plus `working` plus 1 GiB fit the free memory;
     with Diffusers model offload when its largest component plus `working` fits
-    there and all of its weights fit host RAM; otherwise refused. A model whose
+    there; either way all of its weights must fit host RAM, which a pipeline is
+    built in before it moves to the GPU; otherwise refused. A model whose
     size cannot be read loads on the GPU, with a warning that it was not sized.
     `LOCAL_OFFLOAD` on forces offload and off forbids it.
     """
@@ -360,15 +361,18 @@ def plan(repo: str, *, working: int, offloadable: bool = True,
     from .vram import HOST_SAFETY
 
     host_need = int(sizes.total * HOST_SAFETY)
+    host_fits = device.host_ram is None or host_need <= device.host_ram
     vram = device.vram
-    if mode != "on" and vram is not None and on_gpu <= vram:
+    if mode != "on" and vram is not None and on_gpu <= vram and host_fits:
         return Plan("gpu")
-    if offloadable and mode != "off" and vram is not None and offloaded <= vram and (
-            device.host_ram is None or host_need <= device.host_ram):
+    if offloadable and mode != "off" and vram is not None and offloaded <= vram and host_fits:
         return Plan("offload", [f"{repo} needs {_gb(on_gpu)} of GPU memory and "
                                 f"{_gb(vram)} is free, so it ran with model offload (slower)."])
     if mode == "on" and vram is None:
         return Plan("offload")
+    if not host_fits and vram is not None and (on_gpu <= vram or offloaded <= vram):
+        raise DoesNotFit(f"{repo} loads through host RAM and needs {_gb(host_need)} of it; "
+                         f"this device has {_gb(device.host_ram)} of host RAM available.")
     options = f"{_gb(on_gpu)} of GPU memory"
     if offloadable and mode != "off":
         options += (f", or {_gb(offloaded)} of GPU memory and {_gb(host_need)} of host RAM "

@@ -65,14 +65,16 @@ async def create(body: HostJobCreate) -> dict[str, Any]:
 
     request_id = host.request_id_for(body.request_id)
     if (existing := db.job_for_request(request_id)) is not None:
+        assert existing.id is not None
+        host.touch(existing.id)
         return {"job_id": existing.id, "duplicate": True}
-    await asyncio.to_thread(host.sweep)
     params = await asyncio.to_thread(host.admit, body.kind, body.params, body.files,
                                      body.loras, body.model)
     handler = operations.handler(body.kind)
     assert handler is not None
     result = await submit(body.kind, params, handler, request_id=request_id)
     job_id = int(result["job_id"])
+    host.touch(job_id)
     queue.hub.watch(job_id)
     settled = db.get_job(job_id)
     if settled is None or settled.status in ("done", "error", "canceled"):

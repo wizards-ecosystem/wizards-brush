@@ -214,10 +214,19 @@ def load_reporter(job_id: int, kind: str = ""):
     from .generators.base import LoadReporter
 
     def emit(stage: str, detail: str, extra: dict) -> None:
+        _LOAD_STAGES[job_id] = (stage, detail)
         hub.emit({"type": "model_load", "id": job_id, "kind": kind,
                   "stage": stage, "detail": detail, **extra})
 
     return LoadReporter(emit)
+
+
+_LOAD_STAGES: dict[int, tuple[str, str]] = {}
+
+
+def load_stage(job_id: int) -> tuple[str, str] | None:
+    """The last model-load stage a running job reported, for a session host to relay."""
+    return _LOAD_STAGES.get(job_id)
 
 
 def _free_gpu() -> None:
@@ -343,30 +352,6 @@ class JobQueue:
     @property
     def current(self) -> int | None:
         return self._current
-
-    def release_device(self, job_id: int) -> None:
-        """Remote generation finished; local finishing may continue while the next job submits.
-
-        Handlers call this from their worker thread, and neither the lane's state
-        nor its asyncio.Event may be touched off the lane's loop: the release is
-        handed to that loop instead.
-        """
-        loop = self._task.get_loop() if self._task is not None else None
-        if loop is not None and not loop.is_closed():
-            try:
-                on_loop = asyncio.get_running_loop() is loop
-            except RuntimeError:
-                on_loop = False
-            if not on_loop:
-                loop.call_soon_threadsafe(self._release_device, job_id)
-                return
-        self._release_device(job_id)
-
-    def _release_device(self, job_id: int) -> None:
-        if self.name != "remote" or self._device_job != job_id:
-            return
-        self._device_job = None
-        self._wake.set()
 
     def start(self) -> None:
         loop = asyncio.get_running_loop()
@@ -497,6 +482,7 @@ class JobQueue:
         if not db.mark_running(job_id):
             _CANCELLED.discard(job_id)
             _SKIPPED.discard(job_id)
+            _LOAD_STAGES.pop(job_id, None)
             hub.unwatch(job_id)
             return False
         self._current = job_id
@@ -690,14 +676,6 @@ def _host_handler(kind: str) -> Handler:
         return client.run(job_id, kind, params, cb)
 
     return run
-
-
-def release_device(job_id: int) -> None:
-    """A remote handler calls this after the A100 returns so finishing can overlap."""
-    for q in LANES.values():
-        if job_id in q._inflight or q._device_job == job_id:
-            q.release_device(job_id)
-            return
 
 
 def start_all() -> None:

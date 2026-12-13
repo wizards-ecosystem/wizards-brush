@@ -373,7 +373,7 @@ def test_the_configured_url_is_probed_for_a_session_host(remote_gpu_env, monkeyp
                         lambda **kw: real(transport=httpx.MockTransport(respond), **kw))
     try:
         state = asyncio.run(remote_gpu_client.remote_gpu_health())
-        assert state["connected"] is False and state["session_host"]["kinds"] == ["img2img"]
+        assert state["connected"] is True and state["kinds"] == ["img2img"]
         assert host_client.can_run("img2img") and not host_client.can_run("upscale")
     finally:
         host_client.forget()
@@ -408,3 +408,140 @@ def test_the_remote_lane_groups_by_what_the_host_holds():
         assert "org/model" in queue._resident_for_lane("remote")
     finally:
         host_client.forget()
+
+
+# ---- across real machines ----------------------------------------------------------------
+def test_concurrent_placement_of_one_adapter_is_atomic_and_hashes_nothing(monkeypatch,
+                                                                            tmp_path):
+    """Measured on a Colab T4 host: a 133 MB adapter took a minute to copy into
+    LORA_DIR, and four submits in that minute were refused as a different file
+    because they hashed the half-written copy."""
+    import os
+    import shutil
+
+    data = os.urandom(1 << 16)
+    source = tmp_path / "blob"
+    source.write_bytes(data)
+    target = tmp_path / "loras" / "trained" / "char.safetensors"
+    copying = threading.Event()
+    hashed: list[Path] = []
+    seen_partial: list[bool] = []
+
+    def slow_copy(src, dst):
+        copying.set()
+        Path(dst).write_bytes(Path(src).read_bytes()[:100])
+        time.sleep(0.2)
+        Path(dst).write_bytes(Path(src).read_bytes())
+
+    def no_link(src, dst):
+        raise OSError("another filesystem")
+
+    def counting_hash(path):
+        hashed.append(path)
+        return _sha(Path(path).read_bytes())
+
+    monkeypatch.setattr(os, "link", no_link)
+    monkeypatch.setattr(shutil, "copyfile", slow_copy)
+    monkeypatch.setattr(host, "_file_sha256", counting_hash)
+    errors: list[BaseException] = []
+
+    def place():
+        try:
+            host._place("trained/char.safetensors", "params.loras[0]", source, target,
+                        _sha(data))
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+
+    first = threading.Thread(target=place)
+    first.start()
+    copying.wait(5)
+    seen_partial.append(target.exists())
+    others = [threading.Thread(target=place) for _ in range(4)]
+    for thread in others:
+        thread.start()
+    for thread in (first, *others):
+        thread.join(10)
+    assert errors == [] and seen_partial == [False], "a reader never sees a partial file"
+    assert target.read_bytes() == data
+    assert hashed == [], "a file this host placed is known by its upload's hash"
+    assert not list(target.parent.glob(".*.part"))
+
+
+def test_a_lost_submit_response_is_retried_under_the_same_request_id(monkeypatch):
+    bodies: list[dict] = []
+
+    def call(http, method, path, *, limit, timeout=0, **kwargs):
+        if method == "HEAD":
+            return 200, b""
+        bodies.append(kwargs["json"])
+        if len(bodies) == 1:
+            raise RuntimeError("Session host unreachable: timed out")
+        return 200, b'{"job_id": 7}'
+
+    monkeypatch.setattr(host_client, "_call", call)
+    monkeypatch.setattr(host_client.time, "sleep", lambda s: None)
+    job = host_client._submit(object(), "upscale", {}, {}, {}, None, "c" * 20)
+    assert job == 7 and len(bodies) == 2
+    assert bodies[0]["request_id"] == bodies[1]["request_id"] == "c" * 20
+
+
+def test_a_submit_that_never_lands_cancels_the_host_job_it_may_have_made(monkeypatch):
+    abandoned: list[str] = []
+    monkeypatch.setattr(host_client, "last_host", lambda: {"kinds": ["upscale"]})
+    monkeypatch.setattr(host_client, "outgoing", lambda kind, params: ({}, {}, {}, None))
+    monkeypatch.setattr(host_client, "_client_id", lambda job_id: "d" * 20)
+
+    @contextlib.contextmanager
+    def session():
+        yield object()
+
+    def lost(*args, **kwargs):
+        raise RuntimeError("Session host unreachable: timed out")
+
+    monkeypatch.setattr(host_client, "_session", session)
+    monkeypatch.setattr(host_client, "_submit", lost)
+    monkeypatch.setattr(host_client, "abandon", abandoned.append)
+    with pytest.raises(RuntimeError, match="timed out"):
+        host_client.run(1, "upscale", {}, lambda *a, **k: None)
+    assert abandoned == ["d" * 20]
+
+
+def test_a_host_job_no_client_asks_about_is_canceled(monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.app import queue
+
+    canceled: list[int] = []
+    monkeypatch.setattr(queue, "cancel", canceled.append)
+    monkeypatch.setattr(host, "_SEEN", {})
+    jobs = [SimpleNamespace(id=1, status="running"), SimpleNamespace(id=2, status="queued"),
+            SimpleNamespace(id=3, status="done")]
+    host._expire_leases(jobs, 1000.0)
+    assert canceled == [], "a job first seen now starts its lease"
+    host._SEEN[2] = 1000.0 + host.LEASE_SECONDS
+    host._expire_leases(jobs, 1001.0 + host.LEASE_SECONDS)
+    assert canceled == [1]
+    assert 3 not in host._SEEN
+
+
+def test_host_health_reports_its_memory_and_relays_the_load_stage(hosted):
+    from backend.app import queue
+
+    health = host.health()
+    for key in ("host_ram_total_gb", "host_ram_available_gb", "disk_free_gb", "device"):
+        assert key in health
+    asset = _image("stage.png")
+    png = Path(asset.path).read_bytes()
+    assert _put(hosted, png).status_code == 200
+    made = _submit(hosted, kind="face_restore", params={"src_path": "/client/s.png"},
+                   files={"/client/s.png": _sha(png)}, request_id="stage-request-0000001")
+    job_id = made.json()["job_id"]
+    queue._LOAD_STAGES[job_id] = ("waiting", "for system memory (0.2 of 3.0 GB free)")
+    try:
+        view = hosted.get(f"/api/host/jobs/{job_id}").json()
+        assert view["load"] == {"stage": "waiting",
+                                "detail": "for system memory (0.2 of 3.0 GB free)"}
+    finally:
+        queue._LOAD_STAGES.pop(job_id, None)
+        hosted.post(f"/api/host/jobs/{job_id}/ack")
+        RELEASE.set()

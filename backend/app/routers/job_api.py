@@ -271,10 +271,10 @@ async def remote_state() -> dict[str, Any]:
 
 
 def remote_blocker(state: dict[str, Any] | None) -> str | None:
-    """Why remote-lane work cannot run right now, or None when it can.
+    """Why work for the remote session cannot run right now, or None when it can.
 
-    Configured is not the same as reachable: a remote kind is only available
-    while the worker actually answers, or a job would be queued only to fail.
+    Configured is not the same as reachable: work is sent only while a session
+    host actually answers, or a job would be queued only to fail.
     """
     if state is None or state.get("connected"):
         return None
@@ -282,8 +282,8 @@ def remote_blocker(state: dict[str, Any] | None) -> str | None:
     if reason == "no url set":
         return ("The Remote GPU is not set up: add its URL and secret in "
                 "Settings -> Connections.")
-    return (f"The Remote GPU is not connected ({reason}). Start its worker, then check "
-            "Settings -> Connections.")
+    return (f"The Remote GPU is not connected ({reason}). Start a session host, then check "
+            "Settings -> Connections, or run it on this machine with device local.")
 
 
 def _catalogue(remote: dict[str, Any] | None = None) -> dict[str, JobKindInfo]:

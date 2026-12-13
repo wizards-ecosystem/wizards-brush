@@ -4,7 +4,6 @@ handler stands in for a real generator."""
 from __future__ import annotations
 
 import asyncio
-import threading
 from pathlib import Path
 
 from backend.app import db
@@ -265,47 +264,6 @@ def test_a_lane_restarts_when_its_event_loop_is_gone(client, no_queue):
     asyncio.run(second_life())
     assert ran == [job.id]
     assert db.get_job(job.id).status == "done"
-
-
-def test_release_device_unblocks_the_remote_lane_for_the_next_submit(client, no_queue):
-    lane = JobQueue("remote")
-    a, b = _mk("image_edit"), _mk("image_edit")
-    lane._pending[a.id] = (lambda *x: {}, "image_edit")
-    lane._pending[b.id] = (lambda *x: {}, "image_edit")
-    lane._current = a.id
-    lane._device_job = a.id
-    assert lane.next_pick() is None
-    lane.release_device(a.id)
-    picked = lane.next_pick()
-    assert picked is not None and picked["job_id"] == a.id
-
-
-def test_release_device_from_a_handler_thread_runs_on_the_lane_loop(client, no_queue,
-                                                                     monkeypatch):
-    """Remote handlers release the device from their worker thread; the lane's
-    asyncio.Event is not thread-safe, so the release must land on its loop."""
-    lane = JobQueue("remote")
-    job = _mk("image_edit")
-    monkeypatch.setitem(qmod.LANES, "remote", lane)
-    set_on: list[int] = []
-
-    class RecordingEvent(asyncio.Event):
-        def set(self) -> None:
-            set_on.append(threading.get_ident())
-            super().set()
-
-    async def drive() -> int:
-        lane._task = asyncio.current_task()
-        lane._wake = RecordingEvent()
-        lane._device_job = job.id
-        lane._inflight.add(job.id)
-        await asyncio.to_thread(qmod.release_device, job.id)
-        await asyncio.wait_for(lane._wake.wait(), 1)
-        return threading.get_ident()
-
-    loop_thread = asyncio.run(drive())
-    assert set_on == [loop_thread]
-    assert lane._device_job is None
 
 
 def test_a_cancel_between_pick_and_start_on_the_remote_lane_is_final(client, no_queue,
