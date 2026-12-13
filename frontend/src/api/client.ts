@@ -1,10 +1,13 @@
 import type {
   AppSettings,
   Asset,
+  AssetCorrections,
+  AssetEvaluations,
   AssetPage,
   AssetQuery,
   BackendReport,
   CollectionInfo,
+  CorrectionStarted,
   GeneratorSpec,
   GridConfig,
   GridResult,
@@ -252,6 +255,13 @@ export const api = {
   assets: (query: AssetQuery = {}) =>
     get(`/api/assets?${buildQuery(query as Record<string, unknown>)}`).then((r) => j<AssetPage>(r)),
   asset: (id: number) => get(`/api/assets/${id}`).then((r) => j<Asset>(r)),
+  evaluations: (id: number) => get(`/api/assets/${id}/evaluations`).then((r) => j<AssetEvaluations>(r)),
+  runEvaluations: (id: number) =>
+    postJson(`/api/assets/${id}/evaluations`, {}).then((r) => j<AssetEvaluations>(r)),
+  corrections: (id: number) => get(`/api/assets/${id}/corrections`).then((r) => j<AssetCorrections>(r)),
+  /** Runs one proposed fix. A finding past its attempts is a 409 `correction_limit`. */
+  startCorrection: (id: number, finding: string) =>
+    postJson(`/api/assets/${id}/corrections`, { finding }).then((r) => j<CorrectionStarted>(r)),
   deleteAsset: (id: number) => del(`/api/assets/${id}`).then((r) => j<OkResponse>(r)),
   // Deletes are soft: these move rows to the trash, purge is what unlinks files.
   trash: (query: { limit?: number; cursor?: string } = {}) =>

@@ -276,6 +276,126 @@ export interface Asset {
   is_missing?: boolean;
   /** Who submitted the job that produced this file. Empty for imports. */
   client?: string;
+  /** Over the latest result of each check; null before any check ran. */
+  evaluation?: EvaluationSummary | null;
+}
+
+export type EvaluationStatus = "pass" | "warn" | "fail" | "unavailable";
+/** `objective` is a measurement; `estimate` is a learned similarity. */
+export type EvaluationTier = "objective" | "estimate";
+export type Region = [number, number, number, number];
+
+/** One flagged issue of one check, as the list response names it. */
+export interface EvaluationFlag {
+  check: string;
+  issue: string;
+  tier: EvaluationTier;
+  status: "warn" | "fail";
+  count: number;
+}
+
+export interface EvaluationSummary {
+  counts: Partial<Record<EvaluationStatus, number>>;
+  worst: EvaluationStatus;
+  /** Absent when served by a backend older than the findings list. */
+  findings?: EvaluationFlag[];
+}
+
+export interface EvaluationResult {
+  id: number;
+  check: string;
+  tier: EvaluationTier;
+  status: EvaluationStatus;
+  message: string;
+  score: number | null;
+  threshold: number | null;
+  /** [x, y, width, height] in image pixels when the finding is local. */
+  region: Region | null;
+  measured_by: string;
+  job_id: number | null;
+  source: string | null;
+  details: Record<string, any>;
+  created_at: string;
+}
+
+export interface EvaluationCheck {
+  check: string;
+  tier: EvaluationTier;
+  measures: string;
+  status: EvaluationStatus;
+  /** The latest result per method, newest method first. */
+  results: EvaluationResult[];
+}
+
+export interface NotAssessed {
+  aspect: string;
+  reason: string;
+}
+
+export interface AssetEvaluations {
+  asset_id: number;
+  evaluated: boolean;
+  checks: EvaluationCheck[];
+  summary: EvaluationSummary | null;
+  not_assessed: NotAssessed[];
+}
+
+export interface CorrectionFinding {
+  finding: string;
+  check: string;
+  issue: string;
+  tier: EvaluationTier;
+  region: Region | null;
+  message: string;
+}
+
+export interface CorrectionProposal extends CorrectionFinding {
+  tool: string;
+  params: Record<string, unknown>;
+  why: string;
+  scope: string;
+  attempts_used: number;
+  attempts_left: number;
+}
+
+export interface CorrectionRefusal extends CorrectionFinding {
+  reason: string;
+}
+
+export type CorrectionOutcome = "pending" | "confirmed" | "not_confirmed" | "failed";
+
+export interface CorrectionAttempt {
+  id: number;
+  finding: string;
+  check: string;
+  issue: string;
+  region: Region | null;
+  tool: string;
+  job_id: number | null;
+  asset_id: number;
+  root_asset_id: number;
+  output_asset_id: number | null;
+  outcome: CorrectionOutcome;
+  /** Which attempt at its finding this was, counting from 1. */
+  attempt: number | null;
+  created_at: string;
+}
+
+export interface AssetCorrections {
+  asset_id: number;
+  root_asset_id: number;
+  max_attempts: number;
+  evaluated: boolean;
+  proposals: CorrectionProposal[];
+  not_proposed: CorrectionRefusal[];
+  attempts: CorrectionAttempt[];
+  not_assessed: NotAssessed[];
+}
+
+export interface CorrectionStarted {
+  job_id: number;
+  correction: CorrectionAttempt;
+  attempts_left: number;
 }
 
 export interface HumanGrade {
@@ -412,6 +532,8 @@ export interface AssetQuery {
   collection_id?: number;
   cursor?: string;
   exclude_generator?: string;
+  /** Only assets whose latest result of some check is a warning or failure. */
+  has_findings?: boolean;
 }
 
 export interface OkResponse {
