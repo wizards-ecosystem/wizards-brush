@@ -472,8 +472,18 @@ on a file inside it. The retained decisions and evidence live in
   The client `/ack`s once it has the bytes; a TTL reclaims the rest.
 - Never commit `.env`, `docker/remote-gpu/remote-gpu-config.json`, `output/runtime_settings.json`.
 - **`mediapipe` is capped `<0.10.30`.** It dropped `mp.solutions` there, which breaks the
-  auto-detailer *and* `controlnet_aux` (which imports it at package scope, taking ControlNet
-  depth/pose with it). A test guards the cap.
+  auto-detailer's hands *and* `controlnet_aux` (which imports it at package scope, taking ControlNet
+  depth/pose with it). A test guards the cap. Under the protobuf 5 override its **face**
+  detector cannot parse its own graph (upb's `str()` leaves `"` unescaped in option bytes),
+  so the detailer finds faces with YuNet through `identity.detect`, the identity checks'
+  detector. An import proves nothing here: `make optional-check`
+  (`scripts/check_optional_processors.py`) builds every optional detector and runs it once
+  on a blank image, naming the files a check needs when they are not cached.
+- **controlnet_aux cannot pin weights.** 0.0.10's `from_pretrained` takes no `revision`
+  (passing one made depth and pose a `TypeError` in every release to 0.3.1), so
+  `control_pre.annotator_dir` fetches `ANNOTATOR_FILES[mode]` at
+  `revision_for("lllyasviel/Annotators")` into the app's Hugging Face cache and the
+  detector is built from that folder.
 - **Local CPU/GPU tools must not take the whole machine.** `upscale_image` runs Real-ESRGAN
   in 512px tiles: a single pass allocated activations proportional to the *output* area
   (a 1024² input meant 64-channel maps at 4096²), which fought the resident pipeline for

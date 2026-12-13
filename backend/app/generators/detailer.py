@@ -1,11 +1,10 @@
 """ADetailer-style auto-detailer: detect faces/hands, then re-render each region
 with a masked inpaint pass at low denoise.
 
-Detection uses mediapipe (Apache-2.0, CPU, tiny) via the optional [detailer]
-extra; the detector is isolated behind detect_regions() so it can be swapped
-(e.g. for a YOLO face model) without touching the refine pipeline. The refine
-pass reuses the local inpaint pipeline, so it serializes under GPU_LOCK like
-every other local GPU op.
+Faces are found by the YuNet detector the identity checks use
+(`identity.detect`, OpenCV, CPU); hands by mediapipe's hand landmarker, via the
+optional [detailer] extra. The refine pass reuses the local inpaint pipeline, so
+it serializes under GPU_LOCK like every other local GPU op.
 """
 from __future__ import annotations
 
@@ -40,41 +39,58 @@ _FEATHER_PX = 24        # gaussian feather on the paste mask
 
 
 def detect_regions(img: Image.Image, targets: tuple[str, ...] = ("face",)) -> list[Box]:
-    """Pixel boxes for the requested targets ('face', 'hand'), confidence-filtered."""
+    """Pixel boxes for the requested targets ('face', 'hand'), confidence-filtered,
+    size-filtered and largest first."""
+    w, h = img.size
+    boxes: list[Box] = []
+    if "face" in targets:
+        boxes.extend(_face_boxes(img))
+    if "hand" in targets:
+        boxes.extend(_hand_boxes(img))
+    return _filter_by_size([_clamp_box(b, w, h) for b in boxes], w, h)
+
+
+def _face_boxes(img: Image.Image) -> list[Box]:
+    from . import identity
+
+    try:
+        faces = identity.detect(img)
+    except ImportError as e:
+        raise ToolUnavailable(
+            "Auto-detail face detection needs OpenCV. "
+            "Re-run `make setup` to install project-local optional processors."
+        ) from e
+    boxes: list[Box] = []
+    for face in faces:
+        if face.score >= _MIN_CONFIDENCE:
+            x, y, bw, bh = face.box
+            boxes.append((int(x), int(y), int(x + bw), int(y + bh)))
+    return boxes
+
+
+def _hand_boxes(img: Image.Image) -> list[Box]:
     try:
         import mediapipe as mp
         import numpy as np
     except Exception as e:
         raise ToolUnavailable(
-            "Auto-detail needs the 'detailer' extra (mediapipe). "
+            "Auto-detail hand detection needs the 'detailer' extra (mediapipe). "
             "Re-run `make setup` to install project-local optional processors."
         ) from e
 
     rgb = np.asarray(img.convert("RGB"))
     h, w = rgb.shape[:2]
     boxes: list[Box] = []
-
-    if "face" in targets:
-        with mp.solutions.face_detection.FaceDetection(
-                model_selection=1, min_detection_confidence=_MIN_CONFIDENCE) as det:
-            res = det.process(rgb)
-            for d in res.detections or []:
-                bb = d.location_data.relative_bounding_box
-                boxes.append((int(bb.xmin * w), int(bb.ymin * h),
-                              int((bb.xmin + bb.width) * w), int((bb.ymin + bb.height) * h)))
-
-    if "hand" in targets:
-        with mp.solutions.hands.Hands(
-                static_image_mode=True, max_num_hands=4,
-                min_detection_confidence=_MIN_CONFIDENCE) as det:
-            res = det.process(rgb)
-            for lm in res.multi_hand_landmarks or []:
-                xs = [p.x for p in lm.landmark]
-                ys = [p.y for p in lm.landmark]
-                boxes.append((int(min(xs) * w), int(min(ys) * h),
-                              int(max(xs) * w), int(max(ys) * h)))
-
-    return _filter_by_size([_clamp_box(b, w, h) for b in boxes], w, h)
+    with mp.solutions.hands.Hands(
+            static_image_mode=True, max_num_hands=4,
+            min_detection_confidence=_MIN_CONFIDENCE) as det:
+        res = det.process(rgb)
+        for lm in res.multi_hand_landmarks or []:
+            xs = [p.x for p in lm.landmark]
+            ys = [p.y for p in lm.landmark]
+            boxes.append((int(min(xs) * w), int(min(ys) * h),
+                          int(max(xs) * w), int(max(ys) * h)))
+    return boxes
 
 
 def _filter_by_size(boxes: list[Box], w: int, h: int) -> list[Box]:

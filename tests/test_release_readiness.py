@@ -295,12 +295,12 @@ def test_windows_lan_helper_is_port_and_subnet_scoped_and_reversible():
 def test_patched_protobuf_override_has_an_optional_processor_smoke_test():
     project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
-    smoke = (ROOT / "scripts" / "check_optional_imports.py").read_text(encoding="utf-8")
+    smoke = (ROOT / "scripts" / "check_optional_processors.py").read_text(encoding="utf-8")
     assert '"protobuf>=5.29.6,<6"' in project
     assert '"setuptools==84.2.1"' in project
     assert 'override-dependencies = ["protobuf>=5.29.6,<6", "setuptools==84.2.1"]' in project
     assert "optional-check:" in makefile
-    assert "OpenposeDetector" in smoke and 'hasattr(mp, "solutions")' in smoke
+    assert "detect_regions" in smoke and "detector_class" in smoke
 
 
 def test_dependency_check_allows_only_the_two_smoke_tested_overrides():
