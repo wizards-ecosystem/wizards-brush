@@ -6,6 +6,14 @@ contributors know which user-facing changes need release notes.
 
 ## Unreleased
 
+### Added
+
+- `scripts/identity_report.py` and `backend/app/identity_eval.py`: face
+  detection results, a reference set's internal agreement and outliers, each
+  candidate's similarity to the set and to its nearest reference (to tell a
+  near-copy from identity agreement), and a decision threshold only when faces
+  of other people are supplied to calibrate it.
+
 ### Fixed
 
 - Face identity scores meant nothing: SFace was fed an unaligned box crop

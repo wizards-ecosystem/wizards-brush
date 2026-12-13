@@ -137,6 +137,12 @@
   `render()` is the one Pillow renderer (transform: scale, then top-left at x/y, then
   rotate clockwise about the box centre, as CSS); flatten writes a new `canvas` asset
   with lineage. Editing a layer goes through the ordinary job API - no canvas job kind
+- `backend/app/generators/identity.py` + `backend/app/identity_eval.py` - face identity.
+  SFace only means anything on a face warped onto its five-point template and fed
+  as 0-255 RGB, so every embedding goes through `FaceRecognizerSF.alignCrop` on
+  YuNet landmarks; a face with no landmarks is never scored. `identity_eval` is the
+  pure statistics (reference agreement, outliers, near-copies, a threshold only
+  from supplied impostors) behind `scripts/identity_report.py`
 - `backend/app/exports.py` - the single ZIP writer for gallery and Variant Set exports; the
   `embed_metadata` privacy setting governs manifests, and server paths never enter one
 - `backend/app/routers/job_api.py` - **the API is a first-class client surface** (guide:

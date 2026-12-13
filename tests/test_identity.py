@@ -1,18 +1,21 @@
-"""Face identity: landmark-aligned SFace embeddings.
+"""Face identity: aligned embeddings and the reference-set statistics over them.
 
-Everything here is synthetic: geometry is made up, no weights are fetched and
-no photograph is read.
+Everything here is synthetic: geometry and embeddings are made up, no weights
+are fetched and no photograph is read.
 """
 from __future__ import annotations
 
 import importlib.util
+import math
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 from PIL import Image
 
+from backend.app import identity_eval as ev
 from backend.app.generators import identity
 
 LANDMARKS = ((40.0, 50.0), (72.0, 50.0), (56.0, 68.0), (43.0, 88.0), (69.0, 88.0))
@@ -20,6 +23,18 @@ LANDMARKS = ((40.0, 50.0), (72.0, 50.0), (56.0, 68.0), (43.0, 88.0), (69.0, 88.0
 
 def _face(size: float = 100.0, score: float = 0.95, x: float = 10.0) -> identity.Face:
     return identity.Face(box=(x, 12.0, size, size), landmarks=LANDMARKS, score=score)
+
+
+def _axis(i: int, dim: int = 8, lean: float = 0.0) -> list[float]:
+    v = [lean] * dim
+    v[i] += 1.0
+    return v
+
+
+def _near(base: list[float], wobble: int, amount: float = 0.05) -> list[float]:
+    v = list(base)
+    v[wobble] += amount
+    return v
 
 
 def test_face_row_round_trips_the_detector_layout():
@@ -91,3 +106,128 @@ def test_alignment_uses_the_detector_landmarks_and_embeddings_are_unit_length():
         assert abs(identity.compare(image, image) - 1.0) < 1e-6
     ''')
     subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+
+def test_scan_flags_unscoreable_images_instead_of_scoring_them():
+    img = Image.new("RGB", (8, 8))
+    calls = []
+
+    def embed(image, face):
+        calls.append(face)
+        return _axis(0)
+
+    def run(faces, **kw):
+        return ev.scan("x", img, min_face_px=48, detect=lambda _: faces, embed=embed, **kw)
+
+    assert run([]).status == "no_face"
+    small = run([_face(size=30)])
+    assert small.status == "too_small" and small.face_px == 30 and small.embedding is None
+    both = run([_face(score=0.9), _face(score=0.8, x=200)])
+    assert both.status == "multiple_faces" and both.face_count == 2
+    assert calls == []
+    one = run([_face(score=0.9), _face(size=20, score=0.95)])
+    assert one.status == "ok" and one.scored and one.face_count == 2 and one.confidence == 0.9
+    assert calls == [_face(score=0.9)]
+    lost = ev.scan("x", img, detect=lambda _: [_face()], embed=lambda i, f: None)
+    assert lost.status == "unreadable" and not lost.scored
+
+
+def test_distribution_uses_linear_percentiles():
+    d = ev.distribution([1.0, 2.0, 3.0, 4.0, 5.0])
+    assert (d["n"], d["mean"], d["median"], d["min"], d["max"]) == (5, 3.0, 3.0, 1.0, 5.0)
+    assert d["p25"] == 2.0 and d["p5"] == pytest.approx(1.2)
+    assert ev.distribution([]) == {"n": 0}
+
+
+def test_reference_summary_finds_the_member_that_disagrees():
+    base = _axis(0)
+    refs = [_near(base, i, 0.05 * i) for i in range(1, 7)] + [_axis(7)]
+    labels = [f"r{i}" for i in range(len(refs))]
+    summary = ev.reference_summary(refs, labels)
+    assert summary["outliers"] == ["r6"]
+    assert math.isclose(math.fsum(v * v for v in summary["centroid"]), 1.0, rel_tol=1e-5)
+    loo = {e["label"]: e["similarity"] for e in summary["leave_one_out"]}
+    assert loo["r6"] < 0.5 < min(v for k, v in loo.items() if k != "r6")
+    assert summary["pairwise_distribution"]["n"] == len(refs) * (len(refs) - 1) // 2
+
+
+def test_outliers_need_four_scores_and_survive_a_zero_mad():
+    assert ev.outliers([0.9, 0.1, 0.9]) == []
+    assert ev.outliers([0.9, 0.9, 0.9, 0.9, 0.2]) == [4]
+    assert ev.outliers([0.9, 0.9, 0.9, 0.9]) == []
+
+
+def test_candidates_tell_a_near_copy_from_general_agreement():
+    refs = [_axis(0, lean=0.5), _axis(1, lean=0.5), _axis(2, lean=0.5)]
+    copy, general = _axis(1, lean=0.5), [1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.5, 0.5]
+    rows = ev.candidate_scores(refs, ["a", "b", "c"], [copy, general])
+    assert rows[0]["nearest_reference"] == "b" and rows[0]["nearest_similarity"] == 1.0
+    assert rows[0]["near_copy"] is True and rows[0]["nearest_margin"] > 0
+    assert rows[1]["near_copy"] is False
+    assert rows[1]["centroid_similarity"] > rows[0]["centroid_similarity"]
+
+
+def test_calibration_reports_what_it_achieved_on_this_data():
+    separable = ev.calibrate([0.8, 0.7, 0.75], [0.1, 0.2, 0.3])
+    assert separable["false_accept_rate"] == 0 and separable["false_reject_rate"] == 0
+    assert 0.3 < separable["threshold"] <= 0.7
+    overlap = ev.calibrate([0.9, 0.8, 0.5, 0.4], [0.6, 0.3, 0.2, 0.1])
+    assert overlap["threshold"] == 0.4
+    assert (overlap["false_accept_rate"], overlap["false_reject_rate"]) == (0.25, 0.0)
+    strict = ev.calibrate([0.9, 0.8, 0.5, 0.4], [0.6, 0.3, 0.2, 0.1], max_false_accept=0.0)
+    assert strict["threshold"] == 0.8 and strict["false_reject_rate"] == 0.5
+    with pytest.raises(ValueError):
+        ev.calibrate([0.5], [])
+
+
+def test_rank_correlation():
+    assert ev.rank_correlation([1, 2, 3, 4], [10, 20, 30, 40]) == 1.0
+    assert ev.rank_correlation([1, 2, 3, 4], [4, 3, 2, 1]) == -1.0
+    assert ev.rank_correlation([1, 2], [1, 2]) is None
+    assert ev.rank_correlation([1, 1, 1], [1, 2, 3]) is None
+
+
+def _scanned(label, vector, face_px=100.0):
+    return ev.FaceScan(label, "ok", face_count=1, face_px=face_px, confidence=0.9,
+                       box=(0.0, 0.0, face_px, face_px), embedding=vector)
+
+
+def test_report_invents_no_threshold_without_impostors():
+    refs = [_scanned(f"r{i}", _near(_axis(0), i)) for i in range(1, 5)]
+    cands = [_scanned("c1", _near(_axis(0), 5)), ev.FaceScan("c2", "no_face")]
+    out = ev.report(refs, cands)
+    assert out["threshold"] is None and "impostor" in out["threshold_note"]
+    assert out["candidates"]["status_counts"] == {"ok": 1, "no_face": 1}
+    images = {e["label"]: e for e in out["candidates"]["images"]}
+    assert "centroid_similarity" in images["c1"] and "centroid_similarity" not in images["c2"]
+
+
+def test_report_calibrates_against_impostors_and_marks_candidates():
+    refs = [_scanned(f"r{i}", _near(_axis(0), i)) for i in range(1, 6)]
+    fakes = [_scanned(f"i{i}", _axis(i)) for i in range(1, 5)] + [ev.FaceScan("i9", "too_small")]
+    cands = [_scanned("same", _near(_axis(0), 6)), _scanned("other", _axis(6))]
+    out = ev.report(refs, cands, fakes)
+    assert out["threshold"]["false_accept_rate"] == 0 and out["threshold"]["impostors"] == 4
+    accepted = {e["label"]: e["accepted"] for e in out["candidates"]["images"]}
+    assert accepted == {"same": True, "other": False}
+    assert len(out["impostors"]["images"]) == 5
+
+
+def test_report_needs_two_references():
+    out = ev.report([_scanned("r", _axis(0))], [_scanned("c", _axis(0))])
+    assert out["references"]["summary"] is None and "candidates" not in out
+
+
+def test_report_script_reads_lists_and_keeps_reports_out_of_the_repo(tmp_path, capsys):
+    from scripts import identity_report
+
+    (tmp_path / "a.png").touch()
+    listing = tmp_path / "refs.txt"
+    listing.write_text("# references\na.png\n\n/abs/b.jpg\n")
+    assert identity_report.expand([str(listing), str(tmp_path / "c.webp")]) == [
+        tmp_path / "a.png", Path("/abs/b.jpg"), tmp_path / "c.webp"]
+    inside = identity_report.ROOT / "identity-report.json"
+    with pytest.raises(SystemExit):
+        identity_report.main(["--references", str(listing), "--out", str(inside)])
+    assert "inside the repository" in capsys.readouterr().err
+    assert not inside.exists()
