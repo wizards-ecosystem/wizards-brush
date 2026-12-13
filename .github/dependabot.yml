@@ -38,4 +38,8 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # CodeQL's init and analyze steps must be the same version.
+    groups:
+      codeql:
+        patterns: ["github/codeql-action*"]
     open-pull-requests-limit: 3
