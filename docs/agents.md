@@ -609,3 +609,20 @@ image = client.images.generate(
 queue the same job. Leave `api_key` as any non-empty string when `API_TOKEN`
 is unset; the SDK requires the argument, and the app ignores it until a token
 is configured.
+
+## Trying the surface without a GPU
+
+These are development tools, not part of the product.
+
+- `scripts/dev_fake_worker.py` is a stand-in Remote GPU worker. It speaks the
+  worker protocol and answers every image, edit and inpaint request with a
+  Pillow placeholder. `--delay`, `--slow-prompt` and `--fail-prompt` make jobs
+  slow or failing.
+- `python scripts/dev_scratch_app.py <name> [port]` starts that worker and an
+  app with its own library under `.runtime/tmp/<name>/`, the local GPU
+  hidden, so every job runs on the stand-in. `stop <name>` stops both.
+- `scripts/mcp_cli.py` lists the tools and calls them over streamable HTTP,
+  printing what a client receives and logging each call.
+
+`benchmarks/mcp/` uses all three to measure how well an agent completes
+ordinary requests through MCP.
