@@ -165,8 +165,18 @@ def check_margins(ctx: ValidationContext) -> Result | None:
                   details)
 
 
+_MEASURES = {
+    "file": "the file exists and decodes",
+    "format": "the encoded format",
+    "dimensions": "the pixel size",
+    "alpha": "whether the file carries real transparency",
+    "corners": "the alpha value of the four corners",
+    "coverage": "the share of transparent pixels",
+    "margins": "the clear space between visible content and each edge",
+}
+
 for _name, _check in (("file", check_file), ("format", check_format),
                       ("dimensions", check_dimensions), ("alpha", check_alpha),
                       ("corners", check_corners), ("coverage", check_coverage),
                       ("margins", check_margins)):
-    register(_name, _check)
+    register(_name, _check, measures=_MEASURES[_name], method=f"pillow.{_name}/1")
