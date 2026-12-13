@@ -25,6 +25,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -294,6 +295,49 @@ def _submit(http: httpx.Client, kind: str, sent: dict[str, Any], inputs: dict[st
     raise RuntimeError("Session host did not accept the job")
 
 
+def fetch_to(http: httpx.Client, path: str, target: Path, *, limit: int, sha256: str) -> None:
+    """Stream a host file to `target`, replacing it only once the bytes are whole
+    and hash to `sha256`."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(f".{target.name}.{uuid.uuid4().hex}.part")
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with http.stream("GET", path, headers={"Accept-Encoding": "identity"},
+                         timeout=DOWNLOAD_TIMEOUT) as response:
+            if response.status_code != 200:
+                raise RuntimeError(f"Session host download failed ({response.status_code})")
+            with partial.open("wb") as out:
+                for chunk in response.iter_bytes():
+                    size += len(chunk)
+                    if size > limit:
+                        raise RuntimeError("A session host download exceeded its size limit")
+                    digest.update(chunk)
+                    out.write(chunk)
+        if digest.hexdigest() != sha256:
+            raise RuntimeError("A session host download did not match its SHA-256")
+        partial.replace(target)
+    except (httpx.TransportError, httpx.TimeoutException) as error:
+        raise RuntimeError(f"Session host unreachable: {_redacted(str(error))}") from error
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def post(path: str, http: httpx.Client | None = None) -> dict[str, Any] | None:
+    """POST to the connected host, on `http` or a new session; its JSON answer, or
+    None when it could not be reached or refused. For best-effort calls."""
+    from ..remote_gpu_client import MAX_CONTROL_RESPONSE_BYTES
+
+    try:
+        with contextlib.ExitStack() as stack:
+            session = http or stack.enter_context(_session())
+            code, data = _call(session, "POST", path, limit=MAX_CONTROL_RESPONSE_BYTES)
+        return _json(data) if code == 200 else None
+    except Exception:
+        logger.debug("POST %s to the session host failed", path, exc_info=True)
+        return None
+
+
 # ---- outputs ----------------------------------------------------------------------------
 def _download(http: httpx.Client, output: Mapping[str, Any]) -> bytes:
     limit = MAX_VIDEO_BYTES if output.get("kind") == "video" else MAX_IMAGE_BYTES
@@ -400,8 +444,20 @@ def _adopt(http: httpx.Client, job_id: int, params: Mapping[str, Any],
 
 
 # ---- the job ----------------------------------------------------------------------------
+@dataclass
+class Exchange:
+    """What a kind whose work is not image or video outputs sends, and what it
+    does with the host's answer: `observe` sees every state polled, `finish` the
+    done one before the job is acknowledged, and returns the job's result."""
+    sent: dict[str, Any]
+    inputs: dict[str, Path]
+    model: str | None
+    observe: Callable[[Mapping[str, Any]], None]
+    finish: Callable[[httpx.Client, Mapping[str, Any]], dict[str, Any]]
+
+
 def run(job_id: int, kind: str, params: Mapping[str, Any],
-        cb: Callable[..., None]) -> dict[str, Any]:
+        cb: Callable[..., None], exchange: Exchange | None = None) -> dict[str, Any]:
     """Run one job on the session host; the handler-shaped result with local ids."""
     from ..queue import SkipItem
     from ..remote_gpu_client import MAX_CONTROL_RESPONSE_BYTES, MAX_PREVIEW_BYTES
@@ -410,7 +466,10 @@ def run(job_id: int, kind: str, params: Mapping[str, Any],
     if (why := blocker(kind, host)) is not None:
         raise HostJobError(why, tip=why)
     assert host is not None
-    sent, inputs, adapters, model = outgoing(kind, params)
+    if exchange is None:
+        sent, inputs, adapters, model = outgoing(kind, params)
+    else:
+        sent, inputs, adapters, model = exchange.sent, exchange.inputs, {}, exchange.model
     client_id = _client_id(job_id)
     cb(0.01, "sending to the session host")
     with _session() as http:
@@ -450,6 +509,8 @@ def run(job_id: int, kind: str, params: Mapping[str, Any],
                        "session host link hiccup, retrying")
                     time.sleep(min(POLL_SECONDS * misses, 15))
                     continue
+                if exchange is not None:
+                    exchange.observe(state)
                 for output in state.get("outputs") or []:
                     remote_id = int(output["asset_id"])
                     if remote_id not in adopted:
@@ -479,8 +540,10 @@ def run(job_id: int, kind: str, params: Mapping[str, Any],
                 if seen != last_seen:
                     last_change, last_seen = now, seen
                 if status == "done":
+                    result = ({"asset_ids": [adopted[i] for i in order]} if exchange is None
+                              else exchange.finish(http, state))
                     _ack(http, host_job)
-                    return {"asset_ids": [adopted[i] for i in order], "host_job_id": host_job}
+                    return {**result, "host_job_id": host_job}
                 if status == "error":
                     _ack(http, host_job)
                     raise HostJobError(f"Session host job failed: "

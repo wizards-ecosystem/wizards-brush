@@ -673,9 +673,9 @@ async def training(
     body: Body = None,
     request_id: str | None = None,
 ) -> CallToolResult:
-    """Train a character's LoRA on this machine: tens of minutes; holds the local GPU.
-    plan {settings, revision} queues nothing; start {settings, captions}; list; get; cancel;
-    resume from the last checkpoint; delete {detach}. Likeness numbers are estimates."""
+    """Train a character's LoRA: tens of minutes; holds the GPU. plan {settings, revision,
+    device: local|remote} queues nothing; start {settings, captions, device}; list; get;
+    cancel; resume {device} from its checkpoint; delete {detach}. Likeness is an estimate."""
     return _result(await core.training(action, character, run_id, body, request_id))
 
 

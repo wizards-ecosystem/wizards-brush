@@ -68,6 +68,9 @@ async def create(body: HostJobCreate) -> dict[str, Any]:
         assert existing.id is not None
         host.touch(existing.id)
         return {"job_id": existing.id, "duplicate": True}
+    if (live := await asyncio.to_thread(host.live_for, body.kind, body.params)) is not None:
+        host.touch(live)
+        return {"job_id": live, "duplicate": True}
     params = await asyncio.to_thread(host.admit, body.kind, body.params, body.files,
                                      body.loras, body.model)
     handler = operations.handler(body.kind)
@@ -133,3 +136,24 @@ async def asset_file(asset_id: int) -> FileResponse:
     if not path.is_file():
         raise RequestError(404, "the output file is gone", code="not_found", field="asset_id")
     return FileResponse(path)
+
+
+@router.get("/training/{key}/adapter", responses=error_responses(404))
+async def training_adapter(key: str) -> FileResponse:
+    """The chosen checkpoint of a finished training run a client sent here."""
+    from ..training import hosted
+
+    path = await asyncio.to_thread(hosted.adapter_file, key)
+    if path is None:
+        raise RequestError(404, "no finished run with a chosen adapter under this key",
+                           code="not_found", field="key")
+    return FileResponse(path, media_type="application/octet-stream")
+
+
+@router.post("/training/{key}/release", responses=error_responses(400))
+async def training_release(key: str) -> dict[str, Any]:
+    """The client is done with a training run: delete its state, references and
+    probes here."""
+    from ..training import hosted
+
+    return await asyncio.to_thread(hosted.release, key)

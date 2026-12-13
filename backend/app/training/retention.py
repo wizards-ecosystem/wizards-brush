@@ -108,6 +108,10 @@ def on_assets_purged(asset_ids: Iterable[int]) -> list[int]:
         if not used & gone or row.metrics.get("files_removed"):
             continue
         storage.remove_run_files(row.token)
+        if row.metrics.get("state_on") == "remote":
+            from .remote import release_on_host
+
+            release_on_host(row.token)
         if _attached(row) is None:
             _remove_adapter(row)
         runs.merge_metrics(int(row.id or 0), files_removed="a reference photo was purged")
