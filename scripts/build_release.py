@@ -171,6 +171,26 @@ def _tar_filter(info: tarfile.TarInfo, *, epoch: int) -> tarfile.TarInfo:
     return info
 
 
+def smoke_environment(root: Path, version: str) -> dict[str, str]:
+    """The environment for running an extracted bundle: every storage setting
+    points into the bundle, whatever the calling checkout exported."""
+    models = root / "models"
+    return {
+        **os.environ,
+        "PYTHONPATH": str(root),
+        "WARM_UP": "false",
+        "LOG_LEVEL": "WARNING",
+        "OUTPUT_DIR": str(root / "output"),
+        "HF_HOME": str(models / "huggingface"),
+        "MODELS_DIR": str(models),
+        "LORA_DIR": str(models / "loras"),
+        "WEIGHTS_DIR": str(models / "weights"),
+        "TRAINING_DIR": str(models / "training"),
+        "RUNTIME_DIR": str(root / ".runtime"),
+        "WB_RELEASE_EXPECTED_VERSION": version,
+    }
+
+
 def verify_archive(archive: Path, *, runtime_smoke: bool = False) -> None:
     with tempfile.TemporaryDirectory(prefix="wizards-brush-verify-") as raw_temp:
         destination = Path(raw_temp)
@@ -241,20 +261,7 @@ def verify_archive(archive: Path, *, runtime_smoke: bool = False) -> None:
             # This intentionally executes code from the archive. Callers must
             # authenticate the outer archive/checksum or attestation first.
             subprocess.run(["bash", "install.sh", "--check"], cwd=root, check=True)
-            smoke_env = os.environ.copy()
-            smoke_env.update(
-                {
-                    "PYTHONPATH": str(root),
-                    "WARM_UP": "false",
-                    "LOG_LEVEL": "WARNING",
-                    "OUTPUT_DIR": str(root / "output"),
-                    "HF_HOME": str(root / "models" / "huggingface"),
-                    "LORA_DIR": str(root / "models" / "loras"),
-                    "WEIGHTS_DIR": str(root / "models" / "weights"),
-                    "RUNTIME_DIR": str(root / ".runtime"),
-                    "WB_RELEASE_EXPECTED_VERSION": str(release_data["version"]),
-                }
-            )
+            smoke_env = smoke_environment(root, str(release_data["version"]))
             smoke = """
 import os
 from fastapi.testclient import TestClient
