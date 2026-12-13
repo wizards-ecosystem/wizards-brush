@@ -13,6 +13,16 @@ contributors know which user-facing changes need release notes.
   candidate's similarity to the set and to its nearest reference (to tell a
   near-copy from identity agreement), and a decision threshold only when faces
   of other people are supplied to calibrate it.
+- Character profiles. A reference set now has a kind (`generic`, the default
+  and every existing set, or `character`, `outfit`, `style`, `scene`). Profile
+  kinds use fixed roles (`identity`, `outfit`, `pose`, `scene`, `style`) and
+  may carry a `profile`: a plain description, trained adapters by resource id,
+  a character's own similarity bound, and the character an outfit belongs to.
+  `GET /api/reference-sets/{id}/identity` reports whether a character's
+  reference faces agree, and `POST /api/reference-sets/{id}/identity/score`
+  scores other assets against them. Face embeddings are cached per asset in
+  the local database only, and are never returned, exported or embedded.
+  Validation can name a character with `face_identity_character`.
 
 ### Fixed
 

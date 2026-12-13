@@ -830,6 +830,73 @@ than the role accepts is refused, never trimmed. When the role has
 `notes_in_prompt` and the request sends no `notes`, the set's notes fill
 `{{notes}}`.
 
+### Kinds and profiles
+
+`kind` is set on create and never changes. `generic`, the default, is every
+set made before kinds existed: any role names, no profile. The profile kinds
+are `character`, `outfit`, `style` and `scene`. They take only the roles
+`identity`, `outfit`, `pose`, `scene` and `style`, and each needs its own role:
+a character needs `identity`, an outfit `outfit`, a style `style`, a scene
+`scene`. Only a character holds `identity`, and a character holds no `outfit`:
+who someone is and what they wear are separate sets. Within a role the first
+entries are the canonical ones; a consumer that takes N images takes the
+first N. `GET /api/reference-sets?kind=character` lists one kind.
+
+A profile kind may carry `definition.profile`, which is part of the revision
+and its digest:
+
+| Field | Meaning |
+| --- | --- |
+| `prompt` | How to describe the subject to an image model, up to 600 characters |
+| `adapters` | `[{resource, family, scale, trigger}]`: trained adapters by resource id (`local:sha256:...`, `hf:...`), never a file path |
+| `identity_min` | Character only: the face similarity a match must reach. Absent means the general bound, 0.363 |
+| `character` | Outfit only: the id of the live character set this outfit belongs to |
+
+Views carry `kind` and `adapters: [{resource, status}]`, where `status` is
+`ok`, `missing` (not installed in the LoRA library here) or `not_adapter`. A
+missing adapter never makes a set unreadable. Nothing in the app applies the
+prompt or the adapters yet; they are stored for the pieces that will.
+
+```http
+POST /api/reference-sets
+{"name": "Courier", "kind": "character", "definition": {
+  "roles": [{"role": "identity", "entries": [{"asset_id": 41}, {"asset_id": 42}, {"asset_id": 43}]}],
+  "profile": {"prompt": "tall, short dark hair, round glasses", "identity_min": 0.45}}}
+
+GET /api/reference-sets/7/identity
+# → {"id": 7, "revision": 1, "threshold": {"value": 0.45, "source": "profile"},
+#    "entries": [{"asset_id": 41, "status": "ok", "face_count": 1, "face_px": 212.0, ...}, ...],
+#    "usable": 3, "agreement": {"leave_one_out": [{"asset_id": 41, "similarity": 0.71}, ...],
+#    "leave_one_out_distribution": {...}, "pairwise_distribution": {...}}, "outliers": []}
+
+POST /api/reference-sets/7/identity/score
+{"asset_ids": [88, 89]}
+# → {"threshold": {...}, "usable": 3, "scores": [{"asset_id": 88, "status": "ok",
+#    "similarity": 0.62, "nearest_reference": 42, "nearest_similarity": 0.66,
+#    "near_copy": false, "passes": true}, ...]}
+```
+
+`GET /api/reference-sets/{id}/identity` reads the `identity` entries of a
+character set (any revision with `?revision=N`). Each entry has a `status`:
+`ok`, `no_face`, `multiple_faces`, `too_small` (under 48 px) or `unreadable`.
+Only `ok` entries are used. With two or more, `agreement` gives each
+reference's similarity to the others and the distributions, and `outliers`
+names references that disagree with the rest. `POST .../identity/score`
+(`{asset_ids, revision}`, up to 32 ids) scores each asset's strongest face
+against the mean of the usable references. `near_copy` marks a face closer to
+one reference than any two references are to each other. `passes` compares
+`similarity` with `identity_min`, or with the general bound. Both routes refuse
+a set that is not a character (`400 not_a_character`), and scoring needs at
+least one usable reference (`400 no_usable_references`). Without OpenCV they
+answer 503.
+
+The score compares faces only. It says nothing about hair, body, clothing or
+style, and a similar-looking stranger can pass. The general bound is OpenCV's
+published one for its face model, not a value measured for any character.
+The first read of an image detects and embeds its face on the CPU and can take
+seconds; the result is cached in the local database per asset. The embeddings
+themselves are never returned by any route, exported or written into images.
+
 ## Canvas
 
 A canvas project is a layered document over gallery assets. Layers are listed
@@ -1174,6 +1241,7 @@ exist and decode.
 | `safe_margin` | Clear pixels between visible content and every edge |
 | `unmasked_match` | Unmasked source pixels must equal the output (needs the source image and original hard mask) |
 | `face_identity_min` | Minimum OpenCV SFace cosine between the landmark-aligned strongest faces of the source and the output (0–1; OpenCV's general same-person bound is 0.363) |
+| `face_identity_character` | `{id, revision}` of a character set: compare the output's strongest face with that character's identity references instead of the source. The bound is `face_identity_min` when given, else the profile's `identity_min`, else 0.363. A Variant Set pins the revision when it is created |
 
 An output that fails a check is kept, and its item is marked `invalid` with the
 reasons.

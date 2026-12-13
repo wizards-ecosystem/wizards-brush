@@ -162,6 +162,17 @@
   on `job`/`asset`; `prune_job_history` keeps turn jobs). State is carried per role and
   per settings key: absent inherits, a value replaces, `null` clears, and a role in
   `intent.keep` may not also be replaced. `intent` is recorded, never interpreted here
+- `backend/app/references.py` kinds + `backend/app/profiles.py` - character profiles are
+  reference sets with a `kind` (migration `0021`), never a parallel store. `generic` keeps
+  free-form roles and stores and digests exactly what it did before kinds; profile kinds take
+  only `references.ROLES`, and a character holds `identity` but never `outfit`.
+  `definition.profile` adapters are **resource ids**, never paths, and a missing one is a
+  view status, not an error. `profiles` scans faces through `generators.identity`, caches one
+  embedding per (asset, `MODEL_ID`) in `faceembedding` (purge deletes rows, trash keeps them)
+  and reports statistics from `identity_eval`. **Embeddings never leave the database**: no
+  route, export, manifest or image metadata carries one, and tests assert no numeric vector
+  appears in identity responses. Routes run it via `asyncio.to_thread`; tests inject
+  `profiles._scan`
 - `backend/app/exports.py` - the single ZIP writer for gallery and Variant Set exports; the
   `embed_metadata` privacy setting governs manifests, and server paths never enter one
 - `backend/app/routers/job_api.py` - **the API is a first-class client surface** (guide:
