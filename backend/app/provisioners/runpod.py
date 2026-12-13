@@ -27,7 +27,6 @@ from .base import (
     STOP_STATES,
     STOP_UNCONFIRMED,
     STOPPING,
-    Provisioner,
     ProvisionerError,
     Session,
 )
@@ -420,6 +419,3 @@ class RunpodProvisioner:
             f"Stop, which checks with Runpod first. ({exc})",
             uncertain=exc.uncertain, status=exc.status, code=code,
         )
-
-
-_ = Provisioner  # documents the interface this class is written against

@@ -41,7 +41,6 @@ from .studio.contracts import digest
 
 logger = log.get("canvas")
 
-SCHEMA_VERSION = 1
 MAX_SIDE = 8192
 # Flattening holds a few full-size RGBA buffers; this keeps one under ~200 MB.
 MAX_PIXELS = 40_000_000

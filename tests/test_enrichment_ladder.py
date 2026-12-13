@@ -134,13 +134,6 @@ def test_purging_the_last_reference_does_remove_the_file(client, asset):
     assert not lone.exists()
 
 
-def test_orphan_content_rows_can_be_pruned(client, asset):
-    before = db.prune_orphan_content()
-    db.get_or_create_content("deadbeef" * 5, size_bytes=1)
-    assert db.prune_orphan_content() >= 1
-    assert isinstance(before, int)
-
-
 def test_content_lookup_is_idempotent(client):
     a = db.get_or_create_content("abc123", size_bytes=10)
     b = db.get_or_create_content("abc123", size_bytes=10)

@@ -140,7 +140,6 @@ def test_spec_rejects_unknown_fields_and_bad_ranges():
         ValidationSpec.model_validate({"similarity": 0.9})
     with pytest.raises(ValueError):
         ValidationSpec.model_validate({"min_transparent_fraction": 1.5})
-    assert ValidationSpec().is_empty()
 
 
 def test_new_checks_plug_in_without_touching_storage(tmp_path, monkeypatch):

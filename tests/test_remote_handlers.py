@@ -24,15 +24,6 @@ def _b64_png(w: int = 64, h: int = 48, color: str = "purple") -> str:
     return base64.b64encode(buf.getvalue()).decode()
 
 
-@pytest.fixture()
-def no_post(monkeypatch):
-    """Disable post-processing: upscale/face/detail need torch and a GPU."""
-    from backend.app.routers import common
-
-    monkeypatch.setattr(common, "apply_image_post", lambda img, params, cb, **kw: (img, []))
-    return
-
-
 def test_colab_image_persists_every_image_with_its_own_seed_and_prompt(client, no_queue, monkeypatch):
     from backend.app.routers import images
 

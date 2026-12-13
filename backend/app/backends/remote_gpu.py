@@ -1,16 +1,8 @@
 """The user-operated Remote GPU server as a backend.
 
-Wraps `remote_gpu_client`, which keeps every piece of hardening it has earned:
-
-* an idempotency key, so a retry after a lost response cannot enqueue twice;
-* `_PollHiccup` and a miss budget, so a tunnel that drops mid-poll is retried
-  rather than reported as a failed job;
-* secret redaction on every surfaced error;
-* ack-and-TTL rather than free-on-read, because `/result` used to `pop()` and a
-  dropped response then turned every later poll into a 500.
-
-None of that moves. This class is the shape the rest of the app talks to, not a
-reimplementation.
+Health, catalogue and features come from the last observed `/health`. Jobs do
+not pass through here: `remote_gpu_client.run_remote` owns submit, poll, retry
+and ack as one unit.
 """
 from __future__ import annotations
 
@@ -20,10 +12,10 @@ from .. import remote_gpu_client
 from ..config import settings
 from ..engine.identify import family_key
 from ..modelprobe import short_name
-from .base import BackendKind, Health, ModelInfo, RemoteBackend
+from .base import Backend, BackendKind, Health, ModelInfo
 
 
-class RemoteGPUBackend(RemoteBackend):
+class RemoteGPUBackend(Backend):
     id = "remote_gpu"
     label = "Remote GPU"
     kind = BackendKind.remote
@@ -52,8 +44,6 @@ class RemoteGPUBackend(RemoteBackend):
             vram_used_gb=_maybe_float(raw.get("vram_used_gb")),
             features=frozenset(raw.get("features") or ()),
             models_loaded=tuple(raw.get("models_loaded") or ()),
-            extra={k: v for k, v in raw.items()
-                   if k in ("worker_alive", "speed_loaded", "url")},
         )
 
     def catalog(self) -> list[ModelInfo]:
@@ -86,47 +76,6 @@ class RemoteGPUBackend(RemoteBackend):
 
     def features(self) -> frozenset[str]:
         return frozenset(remote_gpu_client.last_features())
-
-    def has_resource(self, digest: str) -> bool:
-        """Whether the session already holds this file.
-
-        Unknown resources report False, which routes to an upload. That is the
-        safe direction: an unnecessary upload costs a few seconds, while assuming
-        a file is present that is not fails the job at generation time.
-        """
-        return digest in set(remote_gpu_client.last_health().get("resources") or ())
-
-    # ---- RemoteBackend ----------------------------------------------------
-    #
-    # Stated once, as a constant rather than by reading `submit.__doc__`: a
-    # docstring is stripped under `python -OO`, which would turn every message
-    # below into `NotImplementedError(None)` in exactly the build where a clear
-    # error matters most.
-    _WHY_UNSPLIT = (
-        "Remote GPU work goes through remote_gpu_client.run_remote, which owns the "
-        "submit/poll/retry loop as one unit. Split it only when a second remote "
-        "backend exists to share the pieces with."
-    )
-
-    def submit(self, path: str, payload: dict[str, Any]) -> str:
-        raise NotImplementedError(self._WHY_UNSPLIT)
-
-    def poll(self, token: str) -> dict[str, Any]:
-        raise NotImplementedError(self._WHY_UNSPLIT)
-
-    def cancel(self, token: str) -> None:
-        raise NotImplementedError(self._WHY_UNSPLIT)
-
-    def ack(self, token: str) -> None:
-        raise NotImplementedError(self._WHY_UNSPLIT)
-
-    def put_resource(self, digest: str, data: bytes, name: str) -> None:
-        raise NotImplementedError(
-            "Uploading a resource to the Remote GPU session needs a receiving endpoint "
-            "in the worker, which does not exist yet. Until it does, a job whose "
-            "inputs the session does not already hold is refused before it is "
-            "queued rather than failing on the Remote GPU."
-        )
 
 
 def _model_info(raw: Any, loaded: set[str], family_of) -> ModelInfo:

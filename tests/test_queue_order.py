@@ -9,14 +9,18 @@ def _mk(kind="image_local", **kw):
     return db.create_job(kind, {"prompt": "q"}, **kw)
 
 
-def test_queued_ids_in_order_priority_then_id(client, no_queue):
+def _order(ids):
+    return [j.id for j in db.queued_in_order(ids)]
+
+
+def test_queued_in_order_priority_then_id(client, no_queue):
     a, b, c = _mk(), _mk(), _mk()
     db.update_job(b.id, priority=5)
-    order = db.queued_ids_in_order([a.id, b.id, c.id])
+    order = _order([a.id, b.id, c.id])
     assert order == [b.id, a.id, c.id]
     # canceled jobs drop out
     db.set_job_status(a.id, JobStatus.canceled)
-    assert db.queued_ids_in_order([a.id, b.id, c.id]) == [b.id, c.id]
+    assert _order([a.id, b.id, c.id]) == [b.id, c.id]
 
 
 def test_cancel_route_reports_effect_and_404(client, no_queue):
@@ -51,14 +55,14 @@ def test_front_route_bumps_priority(client, no_queue):
     b = _mk()
     r = client.post(f"/api/jobs/{b.id}/front")
     assert r.status_code == 200
-    assert db.queued_ids_in_order([a.id, b.id])[0] == b.id
+    assert _order([a.id, b.id])[0] == b.id
 
 
 def test_move_route_swaps_neighbors(client, no_queue):
     a, b, c = _mk(), _mk(), _mk()
     r = client.post(f"/api/jobs/{c.id}/move", json={"dir": "up"})
     assert r.status_code == 200
-    order = db.queued_ids_in_order([a.id, b.id, c.id])
+    order = _order([a.id, b.id, c.id])
     assert order.index(c.id) < order.index(b.id)
     assert order.index(a.id) == 0
 

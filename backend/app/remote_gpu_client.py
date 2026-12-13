@@ -319,8 +319,7 @@ def last_health() -> dict:
 
     A copy, not the live dict. `_LAST_HEALTH` is mutated in place by the polling
     coroutine, so handing out the object itself would let a caller read a
-    half-updated payload — or write to it. Three call sites in backends/remote_gpu.py
-    reached across for the private name before this existed.
+    half-updated payload — or write to it.
     """
     return _snapshot(_LAST_HEALTH)
 

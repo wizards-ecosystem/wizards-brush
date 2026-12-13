@@ -9,8 +9,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from PIL import Image, ImageOps
-
 REGION_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("mouth", ("smile", "mouth", "lips", "grin", "expression", "closed-mouth",
                "open mouth", "frown")),
@@ -41,14 +39,6 @@ def infer_region(prompt: str) -> str | None:
 
 def is_restyle(prompt: str) -> bool:
     return infer_region(prompt) is None
-
-
-def build_mask(image: Image.Image, prompt: str, *, region: str | None = None,
-               grow: int = 4) -> Image.Image:
-    from .generators import parsing
-
-    wanted = (region or infer_region(prompt) or "subject_minus_face").strip().lower()
-    return parsing.mask_for(ImageOps.exif_transpose(image), wanted, grow=grow)
 
 
 def refine_defaults(prompt: str, raw: dict[str, Any] | None = None) -> dict[str, Any]:

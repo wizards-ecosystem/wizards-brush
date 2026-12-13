@@ -155,6 +155,7 @@ def test_local_handler_sends_an_empty_list_when_none_selected(client, no_queue, 
 
     job = db.create_job("image_local", {})
     _local_handler("txt2img")(job.id, {"prompt": "x", "seed": 1, "batch": 1}, lambda *a, **k: None)
+    assert seen["loras"] == []
 
 
 def test_local_handler_coerces_none_steps_and_guidance(client, no_queue, monkeypatch):

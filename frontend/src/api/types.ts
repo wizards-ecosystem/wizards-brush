@@ -150,47 +150,6 @@ export interface ModelLoadEvent {
   hint?: string;
 }
 
-export interface Estimate {
-  seconds: number | null;
-  human: string;
-  confidence: "measured" | "estimated" | "estimating" | "unknown";
-  includes_swap?: boolean;
-}
-
-export interface LaneEta {
-  seconds: number | null;
-  human: string;
-  confidence: Estimate["confidence"];
-  jobs: Record<string, Estimate>;
-}
-
-/** Which job a lane will actually run next, and why it is not the head. */
-export interface NextPick {
-  job_id: number;
-  reason: string | null;
-}
-
-export interface LoraItem {
-  name: string;
-  label: string;
-  filename: string;
-  path: string;
-  size_bytes: number;
-  /** Architecture read from the file's own header. "unknown" is a real answer
-   *  and must not be treated as a mismatch. */
-  family: string;
-  arch: string;
-  rank: number | null;
-  compatible: boolean;
-  is_adapter?: boolean;
-  adapter_type?: string;
-  selectable?: boolean;
-  unavailable_reason?: string;
-  /** .pt and .bin execute code from whoever built them. Accepted deliberately;
-   *  surfaced so the choice is visible. */
-  pickled: boolean;
-}
-
 export interface BackendHealth {
   connected: boolean;
   reason: string;

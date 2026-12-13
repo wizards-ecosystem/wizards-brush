@@ -56,15 +56,6 @@ Origin = Literal[
     "imported",           # read from a historical job or legacy record
     "runtime",            # resolved for execution only (seed, target, sizes)
 ]
-DEFAULT_ORIGINS = frozenset({"registry_default", "dependent_default", "preset"})
-
-# Resource lifecycle. Separate facts: a curated recommendation, structural
-# compatibility, a test on this target and current readiness are not one flag.
-ResourceState = Literal[
-    "known", "access_required", "downloading", "installed", "verified", "runnable",
-    "unavailable", "failed",
-]
-Verification = Literal["legacy_unverified", "unverified", "verified", "mismatch"]
 
 # Placeholders a preset prompt template may use, in the Variant Set grammar
 # ({{name}}); nothing else is substituted and nothing is evaluated.

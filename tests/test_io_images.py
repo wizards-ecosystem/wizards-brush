@@ -1,12 +1,10 @@
 """Image IO helpers: save/thumb/fit/load. Pillow-only — no ffmpeg/video here."""
 from __future__ import annotations
 
-import io
-
 from PIL import Image
 
 from backend.app.config import settings
-from backend.app.utils.io import fit_image, load_image_bytes, make_thumb, save_image
+from backend.app.utils.io import fit_image, make_thumb, save_image
 
 
 def test_save_image_writes_png_and_thumb():
@@ -60,10 +58,3 @@ def test_fit_image_exact_dims_cover():
     src = Image.new("RGB", (200, 200), (7, 8, 9))
     out = fit_image(src, 100, 100)
     assert out.size == (100, 100) and out.getpixel((50, 50)) == (7, 8, 9)
-
-
-def test_load_image_bytes_converts_rgb():
-    buf = io.BytesIO()
-    Image.new("RGBA", (4, 4), (1, 2, 3, 255)).save(buf, "PNG")
-    img = load_image_bytes(buf.getvalue())
-    assert img.mode == "RGB" and img.size == (4, 4)

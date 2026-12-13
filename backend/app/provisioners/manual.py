@@ -6,7 +6,7 @@ app that cannot create a billable resource even if something else is misconfigur
 """
 from __future__ import annotations
 
-from .base import Provisioner, ProvisionerError, Session
+from .base import ProvisionerError, Session
 
 
 class ManualProvisioner:
@@ -34,6 +34,3 @@ class ManualProvisioner:
 
     def forget(self, session_id: str) -> bool:
         return False
-
-
-_ = Provisioner

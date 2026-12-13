@@ -1,13 +1,7 @@
-"""Backend registry: the places jobs can run.
-
-One module-level registry rather than dependency injection. There are two
-backends, they are decided by configuration at import time, and threading a
-container through the routers to swap them in tests would be more machinery than
-the problem has.
-"""
+"""Backend registry: the places jobs can run."""
 from __future__ import annotations
 
-from .base import Backend, BackendKind, Health, ModelInfo, RemoteBackend
+from .base import Backend, BackendKind, Health, ModelInfo
 from .local import LocalBackend
 from .remote_gpu import RemoteGPUBackend
 
@@ -23,11 +17,6 @@ def get(backend_id: str) -> Backend | None:
 
 def all_backends() -> list[Backend]:
     return list(_REGISTRY.values())
-
-
-def register(backend: Backend) -> None:
-    """Add a backend. The extension point for another worker or a LAN box."""
-    _REGISTRY[backend.id] = backend
 
 
 def health_report() -> dict[str, Health]:
@@ -65,5 +54,4 @@ def has_feature(feature: str, *, backend_id: str = "remote_gpu",
 
 
 __all__ = ["LOCAL", "REMOTE_GPU", "Backend", "BackendKind", "Health", "ModelInfo",
-           "RemoteBackend", "all_backends", "get", "has_feature",
-           "health_report", "register"]
+           "all_backends", "get", "has_feature", "health_report"]

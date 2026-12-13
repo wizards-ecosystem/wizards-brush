@@ -14,8 +14,6 @@ from ..config import settings
 from ..model_sources import revision_for
 from .postprocess import ToolUnavailable
 
-MODES = ["canny", "depth", "pose", "none"]
-
 # Standard deviation below which a control map carries no usable signal. A truly
 # empty map is exactly 0; the small margin covers a handful of stray pixels.
 _BLANK_STD = 1.0

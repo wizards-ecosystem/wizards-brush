@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import type { Asset, Job } from "../api/types";
+import type { Job } from "../api/types";
 import { laneOf } from "../lib/generators";
 import { useStore } from "./useStore";
 
@@ -78,9 +78,4 @@ export function useRunningJobId(lane: "local GPU" | "Remote GPU"): number | unde
     }
     return undefined;
   });
-}
-
-/** Recent assets a caller filters to; the array changes only when a matching asset does. */
-export function useRecentAssets(match: (asset: Asset) => boolean): Asset[] {
-  return useStore(useShallow((s) => s.assets.filter(match)));
 }
