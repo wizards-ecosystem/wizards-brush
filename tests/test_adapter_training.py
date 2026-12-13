@@ -217,6 +217,8 @@ def test_a_run_fetches_the_base_and_the_target_files_its_cache_phase_loads(monke
         + [("maker/target", "abc123", name) for name in family.target_files])
     assert any(name.startswith("vae/") for name in family.target_files)
     assert any(name.startswith("text_encoder/") for name in family.target_files)
+    assert "tokenizer/chat_template.jinja" in family.target_files, (
+        "the prompt encoder applies the chat template, which lives in its own file")
 
 
 def test_the_best_held_out_likeness_wins_and_collapse_is_never_chosen():
