@@ -12,7 +12,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import client_tag, references
+from .. import client_tag, profiles, references
 from .common import error_responses
 
 router = APIRouter(tags=["references"])
@@ -22,9 +22,21 @@ class ReferenceSetCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=80)
+    kind: references.Kind = Field(
+        default="generic", description="Fixed at creation. A profile kind takes the roles "
+                                       "identity, outfit, pose, scene and style.")
     definition: dict[str, Any] = Field(
         description="{description, notes, roles: [{role, label, entries: [{asset_id, mask_id, "
-                    "note}]}], representatives}")
+                    "note}]}], representatives, profile: {prompt, adapters: [{resource, "
+                    "family, scale, trigger}], identity_min, character}}")
+
+
+class IdentityScoreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    asset_ids: list[Annotated[int, Field(ge=1)]] = Field(
+        min_length=1, max_length=profiles.MAX_SCORE_ASSETS)
+    revision: int | None = Field(default=None, ge=1)
 
 
 class ReferenceSetUpdate(BaseModel):
@@ -36,15 +48,31 @@ class ReferenceSetUpdate(BaseModel):
 
 
 @router.get("/reference-sets")
-async def list_sets(include_archived: bool = False) -> list[dict[str, Any]]:
-    return await asyncio.to_thread(references.listing, include_archived=include_archived)
+async def list_sets(include_archived: bool = False,
+                    kind: references.Kind | None = None) -> list[dict[str, Any]]:
+    return await asyncio.to_thread(references.listing, include_archived=include_archived,
+                                   kind=kind)
 
 
 @router.post("/reference-sets", responses=error_responses(400, 404, 409))
 async def create_set(body: ReferenceSetCreate) -> dict[str, Any]:
     """Create a set from gallery assets, as revision 1."""
     return await asyncio.to_thread(references.create, body.name, body.definition,
-                                   client=client_tag.current())
+                                   kind=body.kind, client=client_tag.current())
+
+
+@router.get("/reference-sets/{set_id}/identity", responses=error_responses(400, 404, 503))
+async def identity_summary(set_id: int,
+                           revision: Annotated[int | None, Query(ge=1)] = None) -> dict[str, Any]:
+    """How a character set's identity references agree with each other. The
+    first read of an image detects and embeds its face on the CPU."""
+    return await asyncio.to_thread(profiles.identity_summary, set_id, revision)
+
+
+@router.post("/reference-sets/{set_id}/identity/score", responses=error_responses(400, 404, 503))
+async def identity_score(set_id: int, body: IdentityScoreRequest) -> dict[str, Any]:
+    """Each asset's strongest face against a character set's identity references."""
+    return await asyncio.to_thread(profiles.score, set_id, body.asset_ids, body.revision)
 
 
 @router.get("/reference-sets/{set_id}", responses=error_responses(404))

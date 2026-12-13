@@ -1,4 +1,5 @@
-"""Identity lock checks: unmasked pixels and optional SFace cosine.
+"""Identity lock checks: unmasked pixels and optional SFace cosine, against the
+source image's face or a character set's identity references.
 
 Unmasked equality is pure Pillow. Face identity downloads OpenCV zoo weights
 on first use (Apache-2.0); a missing runtime is a warning, not a fail, so a
@@ -8,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from fastapi import HTTPException
 from PIL import Image, ImageChops, ImageOps
 
 from . import Result, ValidationContext, register
@@ -85,9 +87,46 @@ def check_unmasked(ctx: ValidationContext) -> Result | None:
                   "unmasked pixels match the source exactly", details)
 
 
+def _against_character(ctx: ValidationContext, image: Image.Image) -> Result:
+    ref = ctx.spec.face_identity_character
+    assert ref is not None
+    try:
+        from .. import profiles
+
+        found = profiles.score_image(ref.id, ref.revision, image)
+    except HTTPException as error:
+        return Result("face_identity", "warn", f"face identity could not run: {error.detail}",
+                      {"reference_set": ref.id}, available=False)
+    except Exception as error:  # noqa: BLE001
+        return Result("face_identity", "warn", f"face identity could not run: {error}",
+                      {"reference_set": ref.id}, available=False)
+    where = {"reference_set": found["id"], "revision": found["revision"]}
+    score = found.get("similarity")
+    if score is None:
+        return Result("face_identity", "warn",
+                      f"no scoreable face on the output ({found['status']})",
+                      {**where, "status": found["status"]}, available=False)
+    explicit = ctx.spec.face_identity_min
+    want = float(explicit) if explicit is not None else float(found["threshold"]["value"])
+    details = {**where, "score": score, "minimum": want,
+               "minimum_source": "spec" if explicit is not None else found["threshold"]["source"],
+               "nearest_reference": found["nearest_reference"],
+               "near_copy": found.get("near_copy")}
+    if score + 1e-9 < want:
+        return Result("face_identity", "fail",
+                      f"face similarity to {found['name']} {score:.2f} is below {want:.2f}",
+                      details)
+    return Result("face_identity", "pass", f"face similarity to {found['name']} {score:.2f}",
+                  details)
+
+
 def check_face_identity(ctx: ValidationContext) -> Result | None:
+    if ctx.image is None:
+        return None
+    if ctx.spec.face_identity_character is not None:
+        return _against_character(ctx, ImageOps.exif_transpose(ctx.image).convert("RGB"))
     want = ctx.spec.face_identity_min
-    if want is None or ctx.image is None:
+    if want is None:
         return None
     source = _open_rgb(_source_path(ctx))
     if source is None:

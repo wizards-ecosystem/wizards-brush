@@ -135,6 +135,7 @@ def _referenced_axes(recipe: CompiledRecipe) -> set[str]:
 def preview(spec: RecipeSpec, *, limit: int = 100, context: Any = None) -> dict[str, Any]:
     """Everything a set would do, without creating anything. `context` is the
     resolver's, for preset stages; the live one by default."""
+    spec = pin_characters(spec)
     recipe, preset_reports = compile_with_presets(spec, context)
     base = spec.seed.value if spec.seed.value >= 0 else None
     try:
@@ -219,6 +220,28 @@ def check_assets(spec: RecipeSpec) -> None:
     _live_images(ids)
 
 
+def pin_characters(spec: RecipeSpec) -> RecipeSpec:
+    """Check every character a stage validates against, and pin its revision,
+    so the set's snapshot judges every output against the same references."""
+    from .. import profiles
+    from ..problems import RequestError
+
+    stages = []
+    for index, stage in enumerate(spec.stages):
+        ref = stage.validation.face_identity_character
+        if ref is not None:
+            try:
+                found = profiles.character(ref.id, ref.revision)
+            except RequestError as error:
+                raise VariantSetError(error.status_code, f"stages.{index}.validation."
+                                      f"face_identity_character: {error.detail}") from None
+            pinned = ref.model_copy(update={"revision": found["revision"]})
+            stage = stage.model_copy(update={"validation": stage.validation.model_copy(
+                update={"face_identity_character": pinned})})
+        stages.append(stage)
+    return spec.model_copy(update={"stages": stages})
+
+
 # ---- creation -------------------------------------------------------------------------------
 @dataclass
 class Created:
@@ -234,6 +257,7 @@ async def create_set(
     """Persist a set and queue its first stage. Idempotent on `request_id`."""
     if request_id and (existing := store.set_for_request(request_id)) is not None:
         return Created(existing, False)
+    spec = pin_characters(spec)
     recipe = compile_spec(spec)
     check_assets(spec)
     base_seed = spec.seed.value if spec.seed.value >= 0 else resolve_seed(None)

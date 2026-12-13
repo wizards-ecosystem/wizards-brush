@@ -44,6 +44,15 @@ POLICY_ONLY = "finishing"
 Verdict = Literal["passed", "warned", "failed", "skipped"]
 
 
+class CharacterRef(BaseModel):
+    """A character reference set, by id and optionally a pinned revision."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: int = Field(ge=1)
+    revision: int | None = Field(default=None, ge=1)
+
+
 class ValidationSpec(BaseModel):
     """What a finished output must satisfy. Every field is optional; an empty
     spec still checks that the file exists and decodes."""
@@ -68,7 +77,12 @@ class ValidationSpec(BaseModel):
     # excluded). Needs the source image and the original hard mask in `meta`.
     unmasked_match: bool = False
     # Minimum OpenCV SFace cosine vs the first source face, or None to skip.
+    # With `face_identity_character` it is the bound against that character
+    # instead, and None means the character profile's own bound.
     face_identity_min: float | None = Field(default=None, ge=0.0, le=1.0)
+    # Compare the output's strongest face with this character set's identity
+    # references rather than with the source image.
+    face_identity_character: CharacterRef | None = None
     # Check names (see `registered()`, plus "finishing") whose condition must
     # hold, and ones whose failure only warns. Stored with the spec, so a set's
     # snapshot keeps the policy it was created with.
