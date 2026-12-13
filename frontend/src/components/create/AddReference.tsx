@@ -114,7 +114,7 @@ export function AddReference({
                       onClick={() => onBind(role, { reference_set: set.id })}
                     >
                       <AssetThumb
-                        id={set.representatives[0] ?? null}
+                        id={set.portrait_asset_id ?? set.representatives[0] ?? null}
                         className="size-10 shrink-0 rounded-[4px]"
                       />
                       <span className="min-w-0 truncate">{set.name}</span>

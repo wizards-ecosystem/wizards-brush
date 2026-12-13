@@ -225,6 +225,16 @@ describe("starting a conversation", () => {
     expect(screen.getByTestId("where")).toHaveTextContent("/?session=5");
   });
 
+  it("shows a character's portrait on its start card when no representative is chosen", async () => {
+    mocks.sessions.mockResolvedValue({ sessions: [], next_offset: null });
+    mocks.referenceSets.mockResolvedValue([{ ...wren, representatives: [], portrait_asset_id: 7 }]);
+    useStore.setState({ assets: [photo(7)] });
+    renderAt("/");
+
+    const card = await screen.findByRole("button", { name: "Wren" });
+    expect(card.querySelector("img")).toHaveAttribute("src", "/thumbs/7.png");
+  });
+
   it("takes the Characters hand-off once: a new conversation with the character and outfit bound", async () => {
     serve([], null);
     renderAt({

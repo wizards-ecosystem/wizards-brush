@@ -631,7 +631,7 @@ export function Create() {
                   }
                 >
                   <AssetThumb
-                    id={character.representatives[0] ?? null}
+                    id={character.portrait_asset_id ?? character.representatives[0] ?? null}
                     className="aspect-square w-full rounded-control"
                   />
                   <span className="mt-2 block truncate text-sm text-fg">{character.name}</span>
