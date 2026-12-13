@@ -5,8 +5,8 @@ import type {
   ProfileRole,
   ReferenceEntry,
   ReferenceSetDefinition,
+  ReferenceSetHealth,
   ReferenceSetKind,
-  ReferenceSetRead,
 } from "../api/types";
 
 /** Server limits, from backend/app/references.py. */
@@ -60,11 +60,6 @@ export function moveItem<T>(list: readonly T[], from: number, to: number): T[] {
   const [item] = next.splice(from, 1);
   next.splice(target, 0, item);
   return next;
-}
-
-/** The image that stands for a set: its first reference in its own role. */
-export function portraitOf(read: ReferenceSetRead): number | null {
-  return roleEntries(read.definition, primaryRole(read.kind))[0]?.asset_id ?? null;
 }
 
 export function newProfileDefinition(
@@ -159,6 +154,24 @@ export function referenceList(positions: number[]): string {
   return `References ${head} and ${positions[positions.length - 1]}`;
 }
 
+function cardWords(total: number, usable: number, outliers: number): Pick<HealthSummary, "tone" | "short"> {
+  if (total === 0) return { tone: "none", short: "No references" };
+  if (usable === 0) return { tone: "attention", short: "No usable face" };
+  if (usable === 1) return { tone: "attention", short: "One usable face" };
+  const agreeing = Math.max(0, usable - outliers);
+  return agreeing === total
+    ? { tone: "good", short: "References agree" }
+    : { tone: "attention", short: `${plural(total - agreeing, "reference")} to review` };
+}
+
+/** A card's few words for a character from the list's cached health; null until it has been checked. */
+export function cardHealth(
+  health: ReferenceSetHealth | undefined,
+): Pick<HealthSummary, "tone" | "short"> | null {
+  if (!health || health.state === "unknown") return null;
+  return cardWords(health.total, health.usable, health.outliers);
+}
+
 export function summarizeIdentity(report: IdentityReport): HealthSummary {
   const total = report.entries.length;
   const position = new Map(report.entries.map((e, index) => [e.asset_id, index + 1]));
@@ -172,33 +185,33 @@ export function summarizeIdentity(report: IdentityReport): HealthSummary {
   const usable = report.usable;
   const agreeing = Math.max(0, usable - report.outliers.length);
   const unchecked = total - usable;
-  const base = { issues, groups: groupIssues(issues), total, usable, agreeing };
-  if (total === 0) return { ...base, tone: "none", headline: "No references yet.", short: "No references" };
+  const base = {
+    issues,
+    groups: groupIssues(issues),
+    total,
+    usable,
+    agreeing,
+    ...cardWords(total, usable, report.outliers.length),
+  };
+  if (total === 0) return { ...base, headline: "No references yet." };
   if (usable === 0)
     return {
       ...base,
-      tone: "attention",
       headline:
         total === 1
           ? "The reference has no clear face the check can use."
           : `None of the ${total} references has one clear face the check can use.`,
-      short: "No usable face",
     };
   if (usable === 1)
     return {
       ...base,
-      tone: "attention",
       headline: "Only one reference has a usable face, so there is nothing to compare it with yet.",
-      short: "One usable face",
     };
-  const tone: HealthTone = agreeing === total ? "good" : "attention";
   return {
     ...base,
-    tone,
     headline:
       `${agreeing} of ${plural(total, "reference")} agree with each other.` +
       (unchecked ? ` ${unchecked} could not be checked.` : ""),
-    short: tone === "good" ? "References agree" : `${plural(total - agreeing, "reference")} to review`,
   };
 }
 

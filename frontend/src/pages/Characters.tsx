@@ -15,12 +15,9 @@ import { roleEntries, type ProfileKind } from "../lib/characters";
 import { paths } from "../routes/paths";
 import { useStore } from "../store/useStore";
 
-type Details = Map<number, ReferenceSetRead>;
-
-/** Every profile set, plus the full read of each character and outfit (portraits and owners). */
+/** Every profile set, from one list that already carries portraits, owners, counts and cached health. */
 function useLibrary(showArchived: boolean) {
   const [sets, setSets] = useState<ReferenceSetSummary[] | null>(null);
-  const [details, setDetails] = useState<Details>(new Map());
   const [error, setError] = useState("");
   useEffect(() => {
     let alive = true;
@@ -30,24 +27,13 @@ function useLibrary(showArchived: boolean) {
         if (!alive) return;
         setSets(list);
         setError("");
-        const profiles = list.filter((s) => s.kind !== "generic");
-        return Promise.allSettled(profiles.map((s) => api.referenceSet(s.id))).then((reads) => {
-          if (!alive) return;
-          setDetails(
-            new Map(
-              reads.flatMap((r) =>
-                r.status === "fulfilled" ? [[r.value.id, r.value] as [number, ReferenceSetRead]] : [],
-              ),
-            ),
-          );
-        });
       })
       .catch((e) => alive && setError(`${e instanceof Error ? e.message : e}`));
     return () => {
       alive = false;
     };
   }, [showArchived]);
-  return { sets, details, error };
+  return { sets, error };
 }
 
 function ownerOf(read: ReferenceSetRead | undefined): number | null {
@@ -73,7 +59,7 @@ function Overview() {
   const navigate = useNavigate();
   const [showArchived, setShowArchived] = useState(false);
   const [creating, setCreating] = useState<ProfileKind | null>(null);
-  const { sets, details, error } = useLibrary(showArchived);
+  const { sets, error } = useLibrary(showArchived);
 
   const byKind = useMemo(() => {
     const groups: Record<string, ReferenceSetSummary[]> = {};
@@ -84,9 +70,6 @@ function Overview() {
   const outfits = byKind.outfit ?? [];
   const looks = [...(byKind.style ?? []), ...(byKind.scene ?? [])];
   const generic = byKind.generic ?? [];
-  const names = new Map((sets ?? []).map((s) => [s.id, s.name]));
-  const outfitCount = (characterId: number) =>
-    outfits.filter((o) => ownerOf(details.get(o.id)) === characterId).length;
 
   return (
     <div className="page-shell page-pad mx-auto max-w-6xl">
@@ -139,12 +122,7 @@ function Overview() {
                 data-testid="character-cards"
               >
                 {characters.map((set) => (
-                  <CharacterCard
-                    key={set.id}
-                    set={set}
-                    detail={details.get(set.id)}
-                    outfits={outfitCount(set.id)}
-                  />
+                  <CharacterCard key={set.id} set={set} />
                 ))}
               </ul>
             )}
@@ -157,14 +135,15 @@ function Overview() {
               </h2>
               <ul className="grid grid-cols-3 gap-3 sm:grid-cols-4 lg:grid-cols-6" data-testid="outfit-cards">
                 {outfits.map((set) => {
-                  const owner = ownerOf(details.get(set.id));
+                  const owner = set.character;
                   return (
                     <SetCard
                       key={set.id}
                       set={set}
-                      detail={details.get(set.id)}
-                      subtitle={owner ? (names.get(owner) ?? "") : "No character"}
-                      to={owner ? `?id=${owner}&outfit=${set.id}` : `?id=${set.id}`}
+                      subtitle={
+                        owner ? `${owner.name}${owner.archived ? " (archived)" : ""}` : "No character"
+                      }
+                      to={owner ? `?id=${owner.id}&outfit=${set.id}` : `?id=${set.id}`}
                     />
                   );
                 })}
@@ -198,7 +177,6 @@ function Overview() {
                       key={set.id}
                       compact
                       set={set}
-                      detail={details.get(set.id)}
                       subtitle={set.kind === "style" ? "Style" : "Scene"}
                       to={`?id=${set.id}`}
                     />
@@ -395,17 +373,12 @@ function PlainDetail({ read, setRead, reload }: DetailProps) {
 }
 
 function useOutfitsOf(characterId: number, revision: number) {
-  const [outfits, setOutfits] = useState<{ summary: ReferenceSetSummary; read: ReferenceSetRead }[] | null>(
-    null,
-  );
+  const [outfits, setOutfits] = useState<ReferenceSetSummary[] | null>(null);
   useEffect(() => {
     let alive = true;
     api
       .referenceSets(false, "outfit")
-      .then((list) =>
-        Promise.all(list.map((summary) => api.referenceSet(summary.id).then((read) => ({ summary, read })))),
-      )
-      .then((all) => alive && setOutfits(all.filter((o) => ownerOf(o.read) === characterId)))
+      .then((list) => alive && setOutfits(list.filter((o) => o.character?.id === characterId)))
       .catch(() => alive && setOutfits([]));
     return () => {
       alive = false;
@@ -507,12 +480,7 @@ function CharacterDetail({ read, setRead, reload }: DetailProps) {
             data-testid="character-outfits"
           >
             {outfits.map((o) => (
-              <SetCard
-                key={o.read.id}
-                set={o.summary}
-                detail={o.read}
-                to={`?id=${read.id}&outfit=${o.read.id}`}
-              />
+              <SetCard key={o.id} set={o} to={`?id=${read.id}&outfit=${o.id}`} />
             ))}
           </ul>
         )}

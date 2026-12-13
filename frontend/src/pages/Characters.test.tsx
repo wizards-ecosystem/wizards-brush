@@ -104,6 +104,19 @@ const character = (entries: number[], extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
+const summary = (extra: Record<string, unknown>) => ({
+  head_revision: 2,
+  archived: false,
+  description: "",
+  roles: [],
+  representatives: [],
+  updated_at: "",
+  portrait_asset_id: null,
+  character: null,
+  counts: { references: 0 },
+  ...extra,
+});
+
 const okReport = (ids: number[]) => ({
   id: 7,
   name: "Wren",
@@ -191,50 +204,70 @@ describe("Characters overview", () => {
     expect(await screen.findByRole("heading", { name: "Wren" })).toBeInTheDocument();
   });
 
-  it("shows character cards with counts and the health of their references", async () => {
+  it("draws every card from the list alone: portraits, counts, owners and cached health", async () => {
     mocks.referenceSets.mockResolvedValue([
-      {
+      summary({
         id: 7,
         name: "Wren",
         kind: "character",
-        head_revision: 2,
-        archived: false,
-        description: "",
-        roles: [{ role: "identity", label: "", count: 4 }],
-        representatives: [],
-        updated_at: "",
-      },
-      {
+        portrait_asset_id: 3,
+        counts: { references: 4, outfits: 1 },
+        health: { state: "ok", usable: 4, total: 4, outliers: 0 },
+      }),
+      summary({
+        id: 8,
+        name: "Moss",
+        kind: "character",
+        counts: { references: 5, outfits: 0 },
+        health: { state: "review", usable: 5, total: 5, outliers: 1 },
+      }),
+      summary({
         id: 9,
         name: "Rain coat",
         kind: "outfit",
-        head_revision: 1,
-        archived: false,
-        description: "",
-        roles: [{ role: "outfit", label: "", count: 2 }],
-        representatives: [],
-        updated_at: "",
-      },
+        portrait_asset_id: 5,
+        counts: { references: 2 },
+        character: { id: 7, name: "Wren", archived: false },
+      }),
     ]);
-    mocks.referenceSet.mockImplementation(async (id: number) =>
-      id === 7
-        ? character([1, 2, 3, 4])
-        : {
-            ...character([5, 6]),
-            id: 9,
-            name: "Rain coat",
-            kind: "outfit",
-            definition: {
-              roles: [{ role: "outfit", entries: [{ asset_id: 5 }] }],
-              profile: { character: 7 },
-            },
-          },
-    );
     renderAt("/characters");
-    const card = await screen.findByTestId("character-card");
-    await waitFor(() => expect(card).toHaveTextContent("4 references, 1 outfit"));
-    expect(await within(card).findByTestId("card-health")).toHaveTextContent("References agree");
-    expect(await screen.findByTestId("outfit-cards")).toHaveTextContent("Wren");
+    const cards = await screen.findAllByTestId("character-card");
+    expect(cards[0]).toHaveTextContent("Wren");
+    expect(cards[0]).toHaveTextContent("4 references, 1 outfit");
+    expect(within(cards[0]).getByTestId("card-health")).toHaveTextContent("References agree");
+    expect(within(cards[0]).getByRole("presentation")).toHaveAttribute("src", "/t3");
+    expect(cards[1]).toHaveTextContent("Moss");
+    expect(within(cards[1]).getByTestId("card-health")).toHaveTextContent("1 reference to review");
+    const outfit = within(await screen.findByTestId("outfit-cards")).getByTestId("outfit-card");
+    expect(outfit).toHaveTextContent("Wren, 2 images");
+    expect(outfit.closest("a")).toHaveAttribute("href", "/characters?id=7&outfit=9");
+    expect(mocks.referenceSet).not.toHaveBeenCalled();
+    expect(mocks.referenceSetIdentity).not.toHaveBeenCalled();
+  });
+
+  it("says a character was not checked yet and still names an archived owner", async () => {
+    mocks.referenceSets.mockResolvedValue([
+      summary({
+        id: 7,
+        name: "Wren",
+        kind: "character",
+        counts: { references: 4, outfits: 0 },
+        health: { state: "unknown", usable: 0, total: 4, outliers: 0 },
+      }),
+      summary({
+        id: 9,
+        name: "Rain coat",
+        kind: "outfit",
+        counts: { references: 2 },
+        character: { id: 3, name: "Fern", archived: true },
+      }),
+    ]);
+    renderAt("/characters");
+    expect(await screen.findByTestId("card-health")).toHaveTextContent("Not checked yet");
+    const outfit = screen.getByTestId("outfit-card");
+    expect(outfit).toHaveTextContent("Fern (archived), 2 images");
+    expect(outfit.closest("a")).toHaveAttribute("href", "/characters?id=3&outfit=9");
+    expect(mocks.referenceSetIdentity).not.toHaveBeenCalled();
   });
 });
 

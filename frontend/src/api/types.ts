@@ -1279,6 +1279,14 @@ export interface IdentityScoreResult {
   scores: IdentityScore[];
 }
 
+/** A character's references read from cached face scans only; "unknown" until a report has been read. */
+export interface ReferenceSetHealth {
+  state: "ok" | "review" | "no_face" | "unknown";
+  usable: number;
+  total: number;
+  outliers: number;
+}
+
 export interface ReferenceSetSummary {
   id: number;
   name: string;
@@ -1289,6 +1297,14 @@ export interface ReferenceSetSummary {
   roles: { role: string; label: string; count: number }[];
   representatives: number[];
   updated_at: string;
+  /** The first reference in the set's own role; null when the set has none or it is in the trash. */
+  portrait_asset_id: number | null;
+  /** An outfit's character, even when that character is archived. */
+  character: { id: number; name: string; archived: boolean } | null;
+  /** `outfits` is present for characters only. */
+  counts: { references: number; outfits?: number };
+  /** Characters only. */
+  health?: ReferenceSetHealth;
 }
 
 // ---- canvas ----------------------------------------------------------------------------------
