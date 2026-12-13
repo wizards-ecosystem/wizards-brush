@@ -20,7 +20,10 @@ A role listed in ``intent.keep`` may not also be replaced or cleared, and a
 reference list may not be empty, so no request means two things. A reference
 set bound without a revision is pinned to its current head in the state.
 
-Nothing here interprets ``intent``: it is recorded and returned as sent.
+A turn sent with ``compile`` has no client jobs: ``intents.compile`` derives
+them from the intent and the resulting state, and its account is stored on
+the turn as ``compiled`` so the turn reads the same forever. Otherwise
+``intent`` is recorded and returned as sent.
 """
 from __future__ import annotations
 
@@ -71,11 +74,15 @@ Binding = AssetIds | SetBinding
 
 
 class Intent(BaseModel):
-    """What was asked, described independently of any model. Recorded, not interpreted."""
+    """What was asked, described independently of any model. A compiled turn's
+    jobs are derived from it (`intents`); otherwise it is recorded as sent."""
     model_config = ConfigDict(extra="forbid")
 
     operation: Operation
     target: int | None = Field(default=None, ge=1, description="The asset the turn acts on.")
+    mask: int | None = Field(default=None, ge=1,
+                             description="inpaint: a mask asset the size of the target, white "
+                                         "where it should change.")
     count: int = Field(default=1, ge=1, le=8)
     keep: list[KeepRole] = Field(default_factory=list,
                                  description="Roles carried unchanged from the parent turn.")
@@ -387,7 +394,7 @@ def turn_view(turn: Turn, *, duplicate: bool | None = None) -> dict[str, Any]:
         children = [int(t) for t in s.exec(select(Turn.id).where(Turn.parent_id == turn.id)
                                            .order_by(col(Turn.id))) if t is not None]
     intent = turn.intent
-    mentioned = [*([intent["target"]] if intent.get("target") else []), *turn.selected,
+    mentioned = [*[intent[k] for k in ("target", "mask") if intent.get(k)], *turn.selected,
                  *_reference_ids(intent), *_reference_ids(turn.state),
                  *[int(a.id) for a in outputs if a.id is not None]]
     missing: list[int] = []
@@ -403,6 +410,8 @@ def turn_view(turn: Turn, *, duplicate: bool | None = None) -> dict[str, Any]:
         "selected": turn.selected, "missing": missing, "children": children,
         "client": turn.client, "created_at": turn.created_at,
     }
+    if (compiled := turn.compiled) is not None:
+        view["compiled"] = compiled
     if duplicate is not None:
         view["duplicate"] = duplicate
     return view
@@ -542,22 +551,119 @@ async def _replayed(session_id: int, turn: Turn) -> dict[str, Any]:
     return turn_view(turn, duplicate=True)
 
 
+def _prompt_of(turn: Turn) -> str | None:
+    """The prompt a turn sent: its compiled one, else its first job's, else its intent's."""
+    compiled = turn.compiled or {}
+    found = str((compiled.get("prompt") or {}).get("text") or "").strip()
+    if found:
+        return found
+    for planned in turn.planned_jobs:
+        for child in planned.get("children") or []:
+            found = str(child.get("prompt") or "").strip()
+            if found:
+                return found
+    return str(turn.intent.get("prompt") or "").strip() or None
+
+
+def _nearest_prompt(turn: Turn | None) -> str | None:
+    """The prompt of `turn` or of its nearest ancestor that had one."""
+    seen: set[int] = set()
+    with db.session() as s:
+        while turn is not None and turn.id is not None and turn.id not in seen:
+            seen.add(turn.id)
+            if (found := _prompt_of(turn)) is not None:
+                return found
+            turn = s.get(Turn, turn.parent_id) if turn.parent_id else None
+    return None
+
+
+def _asset_prompt(asset_id: int) -> str | None:
+    """The prompt that made an asset: its job's, else that of the turn the job ran under."""
+    asset = db.get_asset(asset_id)
+    job = db.get_job(int(asset.job_id)) if asset is not None and asset.job_id else None
+    if job is None:
+        return None
+    found = str(job.params.get("prompt") or "").strip()
+    if found:
+        return found
+    if not str(job.group_id or "").startswith(GROUP_PREFIX):
+        return None
+    with db.session() as s:
+        turn = s.exec(select(Turn).where(Turn.group_id == job.group_id)).first()
+    return _nearest_prompt(turn)
+
+
+async def _compile(intent: Intent, change: StateChange, carried: State, parent: Turn | None,
+                   text: str) -> tuple[Any, list[TurnJob]]:
+    from . import intents
+    from .routers import job_api
+
+    catalogue = await job_api.live_catalogue()
+
+    def unavailable(kind: str) -> str | None:
+        info = catalogue.get(kind)
+        if info is None:
+            return f"{kind} is not offered here; its model is not configured"
+        return None if info.available else (info.unavailable_reason or "unavailable")
+
+    def controls(kind: str) -> list[str]:
+        return list(job_api.kind_contract(kind)[0])
+
+    context = intents.Context(unavailable=unavailable, controls=controls,
+                              target_prompt=_asset_prompt,
+                              ancestor_prompt=_nearest_prompt(parent))
+    compiled = intents.compile(intent, carried, context, text=text, change=change)
+    return compiled, [TurnJob.model_validate(job) for job in compiled.jobs]
+
+
+def _blamed(error: RequestError, compiled: Any) -> RequestError:
+    """A refusal of a compiled job, renamed to the intent or state field behind it."""
+    inner = str(error.field or "")
+    path = inner.split(".", 1)[1] if inner.startswith("jobs[") and "." in inner else ""
+    named = (compiled.field_for(path) or compiled.field_for(f"params.{path}")) if path else None
+    if named is None:
+        return error
+    detail = str(error.detail)
+    if detail.startswith("jobs[") and ": " in detail:
+        detail = detail.split(": ", 1)[1]
+    return RequestError(error.status_code, f"{named}: {detail}", code=error.code, field=named,
+                        valid_options=error.valid_options, suggestions=error.suggestions,
+                        retryable=error.retryable, state=error.state)
+
+
+def _compiled_view(compiled: Any, planned: list[dict[str, Any]]) -> dict[str, Any]:
+    view: dict[str, Any] = compiled.view()
+    first = (planned[0].get("children") or [{}])[0] if planned else {}
+    if "reference_plan" in first:
+        view["reference_plan"] = first["reference_plan"]
+        view["model_prompt"] = first.get("model_prompt", "")
+    return view
+
+
 async def create_turn(session_id: int, *, parent_id: int | None, text: str, intent: Intent,
                       state: StateChange | None, jobs: Sequence[TurnJob],
-                      request_id: str | None, client: str = "") -> dict[str, Any]:
+                      request_id: str | None, client: str = "", compile: bool = False,
+                      dry_run: bool = False) -> dict[str, Any]:
     """Record a turn, make it the session's head, and queue its jobs.
 
     Everything is judged before anything is written: the parent, the intent's
     assets and sets, the state, and every job. The same `request_id` returns
-    the turn it made and creates nothing new.
+    the turn it made and creates nothing new. With `compile` the jobs are
+    derived from the intent and the resulting state; with `dry_run` as well,
+    nothing is stored or queued and the answer is what would happen.
     """
     from .routers.common import normalize_request_id
 
+    if compile and jobs:
+        raise _bad("send compile or jobs, not both: a compiled turn derives its own jobs",
+                   "compile", code="ambiguous_request")
+    if dry_run and not compile:
+        raise _bad("dry_run previews a compiled turn; send compile: true with it", "dry_run")
     try:
         rid = normalize_request_id(request_id)
     except HTTPException as error:
         raise as_request_error(error) from None
-    if rid and (prior := _by_request(rid)) is not None:
+    if rid and not dry_run and (prior := _by_request(rid)) is not None:
         return await _replayed(session_id, prior)
     if len(jobs) > MAX_JOBS:
         raise _bad(f"a turn may run at most {MAX_JOBS} jobs", "jobs")
@@ -568,11 +674,25 @@ async def create_turn(session_id: int, *, parent_id: int | None, text: str, inte
                                field="session_id",
                                suggestions=["Unarchive it with PATCH {\"archived\": false}."])
         parent = _turn_in(s, session_id, parent_id, "parent_id") if parent_id else None
-    if intent.target is not None and db.get_asset(intent.target) is None:
-        raise RequestError(404, f"intent.target: asset {intent.target} does not exist or is in "
-                                "the trash", code="not_found", field="intent.target")
-    carried = derive_state(_parent_state(parent), intent, state or StateChange())
-    planned, handlers = await prepare_jobs(jobs)
+    for name, asset_id in (("target", intent.target), ("mask", intent.mask)):
+        if asset_id is not None and db.get_asset(asset_id) is None:
+            raise RequestError(404, f"intent.{name}: asset {asset_id} does not exist or is in "
+                                    "the trash", code="not_found", field=f"intent.{name}")
+    change = state or StateChange()
+    carried = derive_state(_parent_state(parent), intent, change)
+    compiled_view: dict[str, Any] | None = None
+    if compile:
+        compiled, jobs = await _compile(intent, change, carried, parent, text)
+        try:
+            planned, handlers = await prepare_jobs(jobs)
+        except RequestError as error:
+            raise _blamed(error, compiled) from None
+        compiled_view = _compiled_view(compiled, planned)
+        if dry_run:
+            return {"dry_run": True, "state": carried.model_dump(mode="json"),
+                    "compiled": compiled_view}
+    else:
+        planned, handlers = await prepare_jobs(jobs)
     group_id = f"{GROUP_PREFIX}{uuid.uuid4().hex}"
     now = _now()
     with db.session() as s:
@@ -580,7 +700,8 @@ async def create_turn(session_id: int, *, parent_id: int | None, text: str, inte
                     intent_json=json.dumps(intent.model_dump(mode="json")),
                     state_json=json.dumps(carried.model_dump(mode="json")),
                     group_id=group_id, jobs_json=json.dumps(planned), request_id=rid,
-                    client=client, created_at=now)
+                    client=client, created_at=now,
+                    compiled_json=json.dumps(compiled_view) if compiled_view else None)
         s.add(turn)
         try:
             s.flush()

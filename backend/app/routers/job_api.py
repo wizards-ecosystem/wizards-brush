@@ -362,6 +362,11 @@ def _inputs_view(inputs: Inputs, references: bool = False) -> KindInputs:
         references=list(ROLES) if references else [])
 
 
+async def live_catalogue() -> dict[str, JobKindInfo]:
+    """Every kind with its availability right now, the Remote GPU's included."""
+    return _catalogue(await remote_state())
+
+
 @router.get("/jobs/kinds")
 async def job_kinds() -> list[JobKindInfo]:
     """Every kind `POST /api/jobs` accepts here, with its inputs and settings schema.
@@ -371,7 +376,7 @@ async def job_kinds() -> list[JobKindInfo]:
     failed its probe, or the Remote GPU is not connected - is listed with
     `available: false` and the reason.
     """
-    return list(_catalogue(await remote_state()).values())
+    return list((await live_catalogue()).values())
 
 
 # ---- submission -----------------------------------------------------------------------------

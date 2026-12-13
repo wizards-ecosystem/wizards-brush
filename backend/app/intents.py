@@ -1,0 +1,480 @@
+"""The intent compiler: a turn's intent and resulting state, made into job bodies.
+
+Deterministic and model-free. `compile` reads the structured intent, the state
+the turn leaves behind and the few facts it must ask the app (`Context`), and
+returns the `POST /api/jobs` kind-form bodies to run, with every choice it made
+written out for a person to read. It never reads the turn's free text except
+to use it verbatim as the prompt.
+
+The rules, in the order they apply:
+
+* the operation picks an executor operation; `generate` becomes an edit when
+  an image role is bound, and `variations` becomes an edit of the kept roles
+  (a text-to-image when nothing is kept) with the target never sent as the
+  image to edit, so the new pictures are not near copies of it;
+* the backend is `state.settings.backend`, or the local executor when it is
+  available, else the remote one;
+* the prompt is `intent.prompt`, else the text; `variations` uses the prompt
+  that made its target instead of the text, which asks for the variations;
+* settings that are controls of the chosen kind become params, and the rest,
+  like any role or input no executor can take, are listed in `unused`.
+
+Whatever cannot be honoured as asked is refused with the intent or state
+field to change, never approximated.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from . import operations
+from .problems import RequestError
+from .references import ROLES
+from .sessions import Intent, SetBinding, State, StateChange
+
+Backend = Literal["local", "remote"]
+BACKEND_KEY = "backend"
+RESERVED = {
+    "prompt": "The prompt comes from intent.prompt or the turn's text.",
+    "batch": "The number of images comes from intent.count.",
+}
+OPERATIONS = {
+    "generate": "Make new images from the prompt, using any identity, outfit, pose, scene "
+                "or style bound in the state.",
+    "edit": "Change intent.target as the prompt says, using the references bound in the "
+            "state.",
+    "variations": "Make intent.count new images that keep the roles in intent.keep from the "
+                  "state or, when a kept role is unbound, from intent.target.",
+    "inpaint": "Repaint the white area of intent.mask in intent.target.",
+    "outpaint": "Extend intent.target beyond its edges.",
+    "upscale": "Enlarge intent.target.",
+    "remove_background": "Cut the subject of intent.target out onto transparency.",
+    "other": "Not compiled; send the turn's jobs explicitly.",
+}
+REFUSALS = {
+    "ambiguous_request": "compile was sent with jobs (field compile).",
+    "not_compilable": "operation other is never compiled (field intent.operation).",
+    "missing_input": "the operation needs intent.target, intent.mask or a prompt, and the "
+                     "field names which.",
+    "invalid_request": "intent.count above 1 for a tool, or a job the request produced was "
+                       "refused; the field names the intent or state value to change.",
+    "invalid_option": "state.settings.backend is not local or remote, or a setting is not "
+                      "one of its control's options.",
+    "out_of_range": "a setting is outside its control's range (field state.settings.<key>).",
+    "invalid_type": "a setting has the wrong type (field state.settings.<key>).",
+    "no_executor": "the backend asked for has no executor for the operation.",
+    "over_capacity": "the bound and kept roles need more images than the edit model takes.",
+    "unavailable": "503: nothing can run the operation now (field intent.operation or "
+                   "state.settings.backend).",
+    "remote_offline": "503: state.settings.backend asks for the Remote GPU and it is not "
+                      "connected.",
+}
+TOOLS = {"upscale": "upscale", "remove_background": "matte"}
+NEEDS_TARGET = frozenset({"edit", "variations", "inpaint", "outpaint", *TOOLS})
+_NAMES = {"local": "the local GPU", "remote": "the Remote GPU"}
+
+
+@dataclass(frozen=True)
+class Context:
+    """What the compiler asks the app.
+
+    `unavailable(kind)` says why a kind cannot run here now, or None when it
+    can. `controls(kind)` names its settings. `target_prompt(asset)` is the
+    prompt that made an asset, if one is known, and `ancestor_prompt` the
+    prompt of the nearest earlier turn that had one.
+    """
+    unavailable: Callable[[str], str | None]
+    controls: Callable[[str], Collection[str]]
+    target_prompt: Callable[[int], str | None] = lambda _asset: None
+    ancestor_prompt: str | None = None
+
+
+@dataclass
+class Compiled:
+    """The jobs to run and the account of how they were chosen.
+
+    `blame` maps a path in the job bodies (`params.aspect`, `inputs.images`)
+    to the intent or state field it came from, so a refusal from the job API
+    names what the person can change.
+    """
+    jobs: list[dict[str, Any]]
+    backend: Backend
+    backend_reason: str
+    prompt: str
+    prompt_source: str
+    decisions: list[dict[str, str]] = field(default_factory=list)
+    unused: list[dict[str, str]] = field(default_factory=list)
+    blame: dict[str, str] = field(default_factory=dict)
+
+    def view(self) -> dict[str, Any]:
+        return {"jobs": self.jobs, "backend": self.backend,
+                "backend_reason": self.backend_reason,
+                "prompt": {"text": self.prompt, "source": self.prompt_source},
+                "decisions": self.decisions, "unused": self.unused}
+
+    def field_for(self, path: str) -> str | None:
+        """The request field behind a job-body path, by its longest known prefix."""
+        for known in sorted(self.blame, key=len, reverse=True):
+            if path == known or path.startswith(f"{known}.") or path.startswith(f"{known}["):
+                return self.blame[known]
+        return None
+
+
+def _bad(message: str, field_name: str, code: str = "invalid_request",
+         suggestions: list[str] | None = None, status: int = 400) -> RequestError:
+    return RequestError(status, message, code=code, field=field_name, suggestions=suggestions)
+
+
+def _plain(binding: Any) -> Any:
+    return binding.model_dump() if isinstance(binding, SetBinding) else list(binding)
+
+
+def _series(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def _be(items: Collection[str]) -> str:
+    return "is" if len(items) == 1 else "are"
+
+
+def executor(operation: str, backend: str) -> operations.Executor | None:
+    """The executor that runs an executor operation on a backend, tools included."""
+    found = operations.executor_for(operation, backend)
+    if found is not None:
+        return found
+    return next(iter(operations.executors(
+        lambda e: e.operation == operation and e.backend == backend)), None)
+
+
+class _Build:
+    def __init__(self, intent: Intent, state: State, change: StateChange,
+                 context: Context, text: str) -> None:
+        self.intent, self.state, self.change = intent, state, change
+        self.context, self.text = context, text
+        self.decisions: list[dict[str, str]] = []
+        self.unused: list[dict[str, str]] = []
+        self.blame: dict[str, str] = {}
+
+    def decide(self, code: str, message: str) -> None:
+        self.decisions.append({"code": code, "message": message})
+
+    def leave(self, field_name: str, reason: str) -> None:
+        self.unused.append({"field": field_name, "reason": reason})
+
+    def origin(self, role: str) -> str:
+        if role in self.intent.references:
+            return f"intent.references.{role}"
+        return f"state.references.{role}"
+
+    # ---- what runs ---------------------------------------------------------------------
+    def bound_images(self) -> dict[str, Any]:
+        return {role: value for role, value in self.state.references.items() if role in ROLES}
+
+    def leave_unsendable_roles(self) -> None:
+        for role in self.state.references:
+            if role in ROLES:
+                continue
+            if role == "base":
+                self.leave("state.references.base", "The image to edit is intent.target; a "
+                                                    "base bound in the state is not sent.")
+            else:
+                self.leave(self.origin(role),
+                           f"No edit model takes a {role} image. Describe the {role} in the "
+                           "prompt instead.")
+
+    def leave_every_role(self) -> None:
+        op = self.intent.operation
+        for role in self.state.references:
+            self.leave(self.origin(role), f"{op} takes no references; the {role} binding "
+                                          "stays in the state for later turns.")
+        for role in self.intent.keep:
+            self.leave("intent.keep", f"{op} takes no references, so {role} is not sent.")
+
+    def variation_roles(self) -> dict[str, Any]:
+        target = self.intent.target
+        assert target is not None
+        bound = self.bound_images()
+        here = set(self.intent.references) | {
+            role for role, value in self.change.references.items() if value is not None}
+        sent: dict[str, Any] = {}
+        from_target: list[str] = []
+        for role in self.intent.keep:
+            if role not in ROLES:
+                self.leave("intent.keep", f"{role} cannot be kept as an image: no edit model "
+                                          f"takes a {role} reference.")
+            elif role in bound:
+                sent[role] = bound[role]
+                self.blame[f"inputs.references.{role}"] = self.origin(role)
+            else:
+                sent[role] = [target]
+                from_target.append(role)
+                self.blame[f"inputs.references.{role}"] = "intent.target"
+        for unbound in from_target:
+            self.decide(f"{unbound}_from_target",
+                        f"No {unbound} is bound, so the target image is used as the {unbound} "
+                        "reference.")
+        for name in ROLES:
+            if name in bound and name in here and name not in sent:
+                sent[name] = bound[name]
+                self.blame[f"inputs.references.{name}"] = self.origin(name)
+        dropped = [role for role in ROLES if role in bound and role not in sent]
+        if dropped:
+            them = "it" if len(dropped) == 1 else "them"
+            self.decide("roles_not_kept",
+                        f"{_series(dropped).capitalize()} {_be(dropped)} bound but not kept, "
+                        f"so this turn does not send {them}; the state still holds {them}.")
+        return sent
+
+    def plan(self) -> tuple[str, dict[str, Any], int | None]:
+        """(executor operation, references by role, base image) for the intent."""
+        op = self.intent.operation
+        target = self.intent.target
+        if op in TOOLS or op in ("inpaint", "outpaint"):
+            self.leave_every_role()
+            return TOOLS.get(op, op), {}, target
+        self.leave_unsendable_roles()
+        if op == "variations":
+            sent = self.variation_roles()
+            if not sent:
+                self.decide("nothing_kept",
+                            "No role is kept, so the variations are made from the prompt "
+                            "alone, with new seeds.")
+                return "text_to_image", {}, None
+            self.decide("target_not_base",
+                        "The target is not sent as the image to edit, so the new images are "
+                        "not near copies of it; what is kept reaches the model as references.")
+            return "edit", sent, None
+        bound = self.bound_images()
+        for role in bound:
+            self.blame[f"inputs.references.{role}"] = self.origin(role)
+        self.account_for_keeps(bound, target if op == "edit" else None)
+        if op == "edit":
+            if bound:
+                self.decide("references_from_state",
+                            f"{_series(list(bound)).capitalize()} from the state "
+                            f"{_be(bound)} sent with the image to edit.")
+            return "edit", bound, target
+        if bound:
+            self.decide("generate_with_references",
+                        f"{_series(list(bound)).capitalize()} {_be(bound)} bound, so the "
+                        "reference edit model makes the image instead of text alone.")
+            return "edit", bound, None
+        return "text_to_image", {}, None
+
+    def account_for_keeps(self, bound: Mapping[str, Any], target: int | None) -> None:
+        for role in self.intent.keep:
+            if role in bound:
+                continue
+            if role not in ROLES:
+                self.leave("intent.keep", f"{role} cannot be kept as an image: no edit model "
+                                          f"takes a {role} reference.")
+            elif target is not None:
+                self.decide(f"{role}_in_target", f"Nothing is bound to {role}; the image to "
+                                                 "edit carries it.")
+            else:
+                self.leave("intent.keep", f"Nothing is bound to {role}, so there is nothing "
+                                          "to keep. Bind a reference set or image to it.")
+
+    # ---- where it runs -----------------------------------------------------------------
+    def backend(self, op: str) -> tuple[operations.Executor, Backend, str]:
+        asked = self.state.settings.get(BACKEND_KEY)
+        if asked is not None and asked not in ("local", "remote"):
+            raise RequestError(400, f"state.settings.backend is {asked!r}; it may be local, "
+                                    "remote, or absent for automatic", code="invalid_option",
+                               field="state.settings.backend", valid_options=["local", "remote"])
+        if asked is not None:
+            row = executor(op, asked)
+            if row is None:
+                other = "remote" if asked == "local" else "local"
+                raise _bad(f"{_NAMES[asked].capitalize()} has no executor for "
+                           f"{self.intent.operation}", "state.settings.backend", "no_executor",
+                           [f"Set state.settings.backend to {other}, or clear it with null."])
+            why = self.context.unavailable(row.kind)
+            if why:
+                raise RequestError(
+                    503, f"state.settings.backend asks for {_NAMES[asked]}, which cannot run "
+                         f"{row.kind} now: {why}",
+                    code="remote_offline" if asked == "remote" else "unavailable",
+                    field="state.settings.backend",
+                    suggestions=["Clear state.settings.backend to let the server choose."])
+            return row, asked, f"state.settings.backend asks for {_NAMES[asked]}."
+        local, remote = executor(op, "local"), executor(op, "remote")
+        local_why = (self.context.unavailable(local.kind) if local is not None
+                     else "it has no executor for this operation")
+        if local is not None and not local_why:
+            return local, "local", (f"No backend was asked for, and {_NAMES['local']} can run "
+                                    f"{local.kind}.")
+        remote_why = (self.context.unavailable(remote.kind) if remote is not None
+                      else "it has no executor for this operation")
+        if remote is not None and not remote_why:
+            return remote, "remote", (f"No backend was asked for, and {_NAMES['local']} "
+                                      f"cannot run this ({local_why}), so {_NAMES['remote']} "
+                                      f"runs {remote.kind}.")
+        raise RequestError(
+            503, f"Nothing can run {self.intent.operation} now. {_NAMES['local'].capitalize()}:"
+                 f" {local_why} {_NAMES['remote'].capitalize()}: {remote_why}",
+            code="unavailable", field="intent.operation",
+            suggestions=["Start the Remote GPU worker or configure the local model, then "
+                         "retry."])
+
+    # ---- what it says ------------------------------------------------------------------
+    def prompt(self, takes_prompt: bool) -> tuple[str, str]:
+        intent = self.intent
+        if not takes_prompt:
+            if intent.prompt.strip():
+                self.leave("intent.prompt", f"{intent.operation} takes no prompt.")
+            return "", "none"
+        if intent.prompt.strip():
+            self.blame["params.prompt"] = "intent.prompt"
+            return intent.prompt.strip(), "intent.prompt"
+        if intent.operation != "variations" and self.text.strip():
+            self.blame["params.prompt"] = "text"
+            self.decide("prompt_from_text", "There is no intent.prompt, so the turn's text is "
+                                            "the prompt.")
+            return self.text.strip(), "text"
+        if intent.operation == "variations":
+            found = (self.context.target_prompt(intent.target)
+                     if intent.target is not None else None)
+            if found:
+                self.blame["params.prompt"] = "intent.prompt"
+                self.decide("prompt_from_target",
+                            "There is no intent.prompt, so the prompt that made the target is "
+                            "used again; the turn's text asks for the variations and is not "
+                            "sent to the model.")
+                return found, "target"
+        if self.context.ancestor_prompt:
+            self.blame["params.prompt"] = "intent.prompt"
+            self.decide("prompt_from_ancestor", "There is no intent.prompt, so the prompt of "
+                                                "the nearest earlier turn is used.")
+            return self.context.ancestor_prompt, "ancestor"
+        if intent.operation in ("generate", "edit", "variations"):
+            raise _bad(f"{intent.operation} needs a prompt and none was given or found",
+                       "intent.prompt", "missing_input",
+                       ["Send intent.prompt or the turn's text."])
+        return "", "none"
+
+    def settings(self, kind: str, known: Collection[str]) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        for key, value in self.state.settings.items():
+            where = f"state.settings.{key}"
+            if key == BACKEND_KEY:
+                continue
+            if key in RESERVED:
+                self.leave(where, RESERVED[key])
+            elif key in known:
+                params[key] = value
+                self.blame[f"params.{key}"] = where
+            else:
+                self.leave(where, f"{kind} has no {key} setting.")
+        return params
+
+
+def compile(intent: Intent, state: State, context: Context, *, text: str = "",
+            change: StateChange | None = None) -> Compiled:
+    """The jobs a turn runs, from its intent and the state it leaves behind.
+
+    `state` is the turn's resulting state (`sessions.derive_state`) and
+    `change` the turn's own state change, which says which roles this turn
+    bound. Raises `RequestError` naming the intent or state field to change.
+    """
+    op = intent.operation
+    if op == "other":
+        raise _bad("an 'other' turn is not compiled; send its jobs explicitly",
+                   "intent.operation", "not_compilable",
+                   ["Send compile: false with jobs, or choose an operation the compiler "
+                    "knows."])
+    if op in NEEDS_TARGET and intent.target is None:
+        raise _bad(f"{op} needs intent.target, the asset it acts on", "intent.target",
+                   "missing_input")
+    if op == "inpaint" and intent.mask is None:
+        raise _bad("inpaint needs intent.mask: an image asset the size of the target, white "
+                   "where it should change", "intent.mask", "missing_input",
+                   ["Make one with the region_mask tool or the matte tool's mask mode, or "
+                    "import one, and pass its asset id as intent.mask."])
+    if op in TOOLS and intent.count > 1:
+        raise _bad(f"{op} makes one image from its target; intent.count must be 1",
+                   "intent.count", "invalid_request")
+    build = _Build(intent, state, change or StateChange(), context, text)
+    if intent.target is not None and op not in NEEDS_TARGET:
+        build.leave("intent.target", f"{op} makes new images; it does not act on a target.")
+    if intent.mask is not None and op != "inpaint":
+        build.leave("intent.mask", f"Only inpaint takes a mask; {op} does not.")
+    exec_op, references, base = build.plan()
+    row, backend, reason = build.backend(exec_op)
+    known = set(context.controls(row.kind))
+    prompt, source = build.prompt("prompt" in known)
+    params = build.settings(row.kind, known)
+    if prompt:
+        params["prompt"] = prompt
+    inputs: dict[str, Any] = {}
+    if base is not None:
+        inputs["images"] = [base]
+        build.blame["inputs.images"] = "intent.target"
+    if references:
+        inputs["references"] = {role: _plain(value) for role, value in references.items()}
+        build.blame["inputs.references"] = ("intent.keep" if op == "variations"
+                                            else "state.references")
+    if op == "inpaint":
+        inputs["mask"] = intent.mask
+        build.blame["inputs.mask"] = "intent.mask"
+    jobs = _spread(build, row.kind, params, inputs, intent.count, known)
+    return Compiled(jobs=jobs, backend=backend, backend_reason=reason, prompt=prompt,
+                    prompt_source=source, decisions=build.decisions, unused=build.unused,
+                    blame=build.blame)
+
+
+def _spread(build: _Build, kind: str, params: dict[str, Any], inputs: dict[str, Any],
+            count: int, known: Collection[str]) -> list[dict[str, Any]]:
+    """`count` images: one job with a batch when the kind has one, else one job each."""
+    if count == 1 or "batch" in known:
+        if "batch" in known and count > 1:
+            params = {**params, "batch": count}
+            build.blame["params.batch"] = "intent.count"
+        return [{"kind": kind, "params": params, "inputs": inputs}]
+    seed = params.get("seed")
+    start = seed if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0 else None
+    build.decide("one_job_per_image",
+                 f"{kind} has no batch setting, so {count} jobs are made, one image each"
+                 + (f", with seeds {start} to {start + count - 1}." if start is not None
+                    else ", each with its own random seed."))
+    return [{"kind": kind, "inputs": inputs,
+             "params": {**params, "seed": start + n} if start is not None else dict(params)}
+            for n in range(count)]
+
+
+def schema() -> dict[str, Any]:
+    """One document for a client or planner: the intent's schema, the roles, the
+    operations and the settings the compiler reads."""
+    roles = {
+        "identity": "Who the person is: a character set or face images.",
+        "outfit": "What they wear: an outfit set or clothing images.",
+        "pose": "How they stand or move: a pose image.",
+        "scene": "Where they are: a scene set or background images.",
+        "style": "How the picture looks: a style set or example images.",
+        "lighting": "Recorded in the state only; no edit model takes a lighting image.",
+        "composition": "Recorded in the state only; no edit model takes a composition image.",
+        "base": "Recorded in the state only; the image to edit is intent.target.",
+    }
+    return {
+        "intent": Intent.model_json_schema(),
+        "state": StateChange.model_json_schema(),
+        "roles": [{"role": role, "meaning": meaning, "sent_to_models": role in ROLES}
+                  for role, meaning in roles.items()],
+        "operations": [{"operation": op, "meaning": meaning}
+                       for op, meaning in OPERATIONS.items()],
+        "settings": {
+            "backend": "local, remote, or absent for automatic: local when it can run the "
+                       "operation, else the Remote GPU.",
+            "reserved": RESERVED,
+            "controls": "Any other key that is a setting of the chosen kind (GET "
+                        "/api/jobs/kinds) is passed to it and validated strictly; the rest "
+                        "are listed in compiled.unused.",
+        },
+        "request": {
+            "compile": "true: the server derives the turn's jobs; jobs must then be empty.",
+            "dry_run": "true with compile: nothing is stored or queued; the answer is "
+                       "{dry_run, state, compiled}.",
+        },
+        "refusals": REFUSALS,
+    }

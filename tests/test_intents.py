@@ -1,0 +1,458 @@
+"""The intent compiler: a turn's intent and state made into jobs, with every choice said.
+
+The rules are driven through `intents.compile` with a fake context and no
+database; the owner's scenario (a character and an outfit, a picture, then
+"six more of the same person in the same clothes") runs end to end through
+the sessions API with the queue stubbed.
+"""
+from __future__ import annotations
+
+import typing
+import uuid
+
+import pytest
+from PIL import Image
+from sqlmodel import select
+
+from backend.app import db, intents, references, sessions
+from backend.app.config import settings
+from backend.app.intents import Context
+from backend.app.models import Turn
+from backend.app.problems import RequestError
+from backend.app.sessions import Intent, State, StateChange
+
+CONTROLS = {
+    "image_local": {"prompt", "batch", "aspect", "seed", "steps"},
+    "image_colab": {"prompt", "batch", "aspect", "seed", "steps"},
+    "image_edit_local": {"prompt", "batch", "aspect", "seed"},
+    "image_edit": {"prompt", "seed", "input_fidelity"},
+    "inpaint": {"prompt", "batch", "strength", "seed"},
+    "inpaint_remote": {"prompt", "strength", "seed"},
+    "outpaint": {"prompt", "batch", "direction", "seed"},
+    "upscale": {"scale"},
+    "matte": {"mode"},
+}
+CHARACTER = {"reference_set": 7, "revision": 2}
+OUTFIT = {"reference_set": 9, "revision": 1}
+
+
+def _context(down: dict[str, str] | None = None, *, target_prompt: str | None = None,
+             ancestor: str | None = None) -> Context:
+    return Context(unavailable=lambda kind: (down or {}).get(kind),
+                   controls=lambda kind: CONTROLS[kind],
+                   target_prompt=lambda asset: target_prompt, ancestor_prompt=ancestor)
+
+
+def _compile(intent: dict, state: dict | None = None, *, change: dict | None = None,
+             text: str = "", context: Context | None = None) -> intents.Compiled:
+    return intents.compile(Intent.model_validate(intent), State.model_validate(state or {}),
+                           context or _context(), text=text,
+                           change=StateChange.model_validate(change or {}))
+
+
+def _refused(intent: dict, state: dict | None = None, **kwargs) -> RequestError:
+    with pytest.raises(RequestError) as excinfo:
+        _compile(intent, state, **kwargs)
+    return excinfo.value
+
+
+def _codes(compiled: intents.Compiled) -> list[str]:
+    return [d["code"] for d in compiled.decisions]
+
+
+def _unused(compiled: intents.Compiled) -> dict[str, str]:
+    return {u["field"]: u["reason"] for u in compiled.unused}
+
+
+# ---- operations -------------------------------------------------------------------------------
+def test_generate_without_references_is_text_to_image_with_count_as_batch():
+    compiled = _compile({"operation": "generate", "count": 4}, text="a lighthouse at dusk")
+    assert compiled.jobs == [{"kind": "image_local", "inputs": {},
+                              "params": {"prompt": "a lighthouse at dusk", "batch": 4}}]
+    assert compiled.backend == "local"
+    assert compiled.backend_reason == ("No backend was asked for, and the local GPU can run "
+                                       "image_local.")
+    assert (compiled.prompt, compiled.prompt_source) == ("a lighthouse at dusk", "text")
+    assert _codes(compiled) == ["prompt_from_text"]
+    assert compiled.unused == []
+
+
+def test_intent_prompt_beats_text_and_is_not_a_decision():
+    compiled = _compile({"operation": "generate", "prompt": "a red door"}, text="hmm, a door")
+    assert compiled.jobs[0]["params"] == {"prompt": "a red door"}
+    assert compiled.prompt_source == "intent.prompt" and compiled.decisions == []
+
+
+def test_generate_with_bound_roles_is_a_reference_edit_without_a_base():
+    compiled = _compile({"operation": "generate", "count": 2},
+                        {"references": {"identity": CHARACTER, "outfit": [51, 52]}},
+                        text="she reads in a cafe")
+    [job] = compiled.jobs
+    assert job["kind"] == "image_edit_local"
+    assert job["inputs"] == {"references": {"identity": CHARACTER, "outfit": [51, 52]}}
+    assert job["params"] == {"prompt": "she reads in a cafe", "batch": 2}
+    assert "generate_with_references" in _codes(compiled)
+
+
+def test_edit_sends_the_target_as_base_with_the_bound_references():
+    compiled = _compile({"operation": "edit", "target": 40},
+                        {"references": {"identity": CHARACTER}}, text="make the jacket red")
+    [job] = compiled.jobs
+    assert job["kind"] == "image_edit_local"
+    assert job["inputs"] == {"images": [40], "references": {"identity": CHARACTER}}
+    assert "references_from_state" in _codes(compiled)
+    plain = _compile({"operation": "edit", "target": 40}, text="make the jacket red")
+    assert plain.jobs[0]["inputs"] == {"images": [40]}
+
+
+def test_variations_keep_bound_roles_and_never_send_the_target_as_base():
+    compiled = _compile(
+        {"operation": "variations", "target": 88, "count": 6, "keep": ["identity", "outfit"]},
+        {"references": {"identity": CHARACTER, "outfit": OUTFIT}},
+        text="Keep the same character and outfit. Give me six more photographs",
+        context=_context(target_prompt="she reads in a cafe"))
+    [job] = compiled.jobs
+    assert job == {"kind": "image_edit_local",
+                   "inputs": {"references": {"identity": CHARACTER, "outfit": OUTFIT}},
+                   "params": {"prompt": "she reads in a cafe", "batch": 6}}
+    assert compiled.prompt_source == "target"
+    assert _codes(compiled) == ["target_not_base", "prompt_from_target"]
+
+
+def test_a_kept_role_with_no_binding_comes_from_the_target_and_unkept_roles_are_dropped():
+    compiled = _compile(
+        {"operation": "variations", "target": 88, "count": 3, "keep": ["identity"],
+         "references": {"scene": [70]}},
+        {"references": {"pose": [60], "scene": [70]}},
+        context=_context(target_prompt="a knight"))
+    assert compiled.jobs[0]["inputs"] == {"references": {"identity": [88], "scene": [70]}}
+    assert _codes(compiled) == ["identity_from_target", "roles_not_kept", "target_not_base",
+                                "prompt_from_target"]
+    assert compiled.decisions[0]["message"] == (
+        "No identity is bound, so the target image is used as the identity reference.")
+    assert "Pose is bound but not kept" in compiled.decisions[1]["message"]
+    assert compiled.field_for("inputs.references.identity") == "intent.target"
+    assert compiled.field_for("inputs.references.scene") == "intent.references.scene"
+
+
+def test_variations_that_keep_nothing_are_text_to_image_from_the_targets_prompt():
+    compiled = _compile({"operation": "variations", "target": 88, "count": 2},
+                        context=_context(target_prompt="a knight"))
+    assert compiled.jobs == [{"kind": "image_local", "inputs": {},
+                              "params": {"prompt": "a knight", "batch": 2}}]
+    assert "nothing_kept" in _codes(compiled)
+
+
+def test_a_variation_prompt_comes_from_the_intent_then_the_target_then_an_ancestor():
+    base = {"operation": "variations", "target": 88, "keep": ["identity"]}
+    given = _compile({**base, "prompt": "at night"}, text="more",
+                     context=_context(target_prompt="a knight"))
+    assert (given.prompt, given.prompt_source) == ("at night", "intent.prompt")
+    earlier = _compile(base, text="more", context=_context(ancestor="a knight, earlier"))
+    assert (earlier.prompt, earlier.prompt_source) == ("a knight, earlier", "ancestor")
+    assert "prompt_from_ancestor" in _codes(earlier)
+    error = _refused(base, text="more")
+    assert (error.code, error.field) == ("missing_input", "intent.prompt")
+
+
+@pytest.mark.parametrize("operation,kind", [("upscale", "upscale"),
+                                            ("remove_background", "matte"),
+                                            ("outpaint", "outpaint")])
+def test_tools_and_outpaint_take_the_target_and_list_what_they_cannot_use(operation, kind):
+    compiled = _compile({"operation": operation, "target": 40, "keep": ["identity"]},
+                        {"references": {"identity": CHARACTER}, "settings": {"aspect": "3:4"}})
+    [job] = compiled.jobs
+    assert job["kind"] == kind and job["inputs"] == {"images": [40]}
+    unused = _unused(compiled)
+    assert "takes no references" in unused["state.references.identity"]
+    assert "intent.keep" in unused
+    if kind != "outpaint":
+        assert unused["state.settings.aspect"] == f"{kind} has no aspect setting."
+
+
+def test_a_tool_lists_a_prompt_it_cannot_take_and_refuses_a_count():
+    compiled = _compile({"operation": "upscale", "target": 40, "prompt": "sharper"})
+    assert _unused(compiled) == {"intent.prompt": "upscale takes no prompt."}
+    assert "prompt" not in compiled.jobs[0]["params"]
+    error = _refused({"operation": "upscale", "target": 40, "count": 2})
+    assert (error.code, error.field) == ("invalid_request", "intent.count")
+
+
+def test_inpaint_needs_a_mask_and_sends_it():
+    error = _refused({"operation": "inpaint", "target": 40}, text="remove the cup")
+    assert (error.code, error.field) == ("missing_input", "intent.mask")
+    assert "region_mask" in error.suggestions[0]
+    compiled = _compile({"operation": "inpaint", "target": 40, "mask": 41},
+                        text="remove the cup")
+    assert compiled.jobs[0] == {"kind": "inpaint", "inputs": {"images": [40], "mask": 41},
+                                "params": {"prompt": "remove the cup"}}
+    assert compiled.field_for("inputs.mask") == "intent.mask"
+    elsewhere = _compile({"operation": "generate", "mask": 41}, text="x")
+    assert "intent.mask" in _unused(elsewhere)
+
+
+@pytest.mark.parametrize("intent,code,field", [
+    ({"operation": "other"}, "not_compilable", "intent.operation"),
+    ({"operation": "edit"}, "missing_input", "intent.target"),
+    ({"operation": "variations"}, "missing_input", "intent.target"),
+    ({"operation": "upscale"}, "missing_input", "intent.target"),
+    ({"operation": "generate"}, "missing_input", "intent.prompt"),
+])
+def test_refusals_name_the_intent_field(intent, code, field):
+    error = _refused(intent)
+    assert (error.status_code, error.code, error.field) == (400, code, field)
+
+
+def test_roles_no_edit_model_takes_are_unused_not_invented():
+    compiled = _compile({"operation": "generate", "keep": ["lighting"]},
+                        {"references": {"lighting": [3], "composition": [4], "base": [5]}},
+                        text="a portrait")
+    assert compiled.jobs[0]["kind"] == "image_local"
+    unused = _unused(compiled)
+    assert set(unused) == {"state.references.lighting", "state.references.composition",
+                           "state.references.base", "intent.keep"}
+    assert "No edit model takes a lighting image" in unused["state.references.lighting"]
+
+
+def test_an_unbound_kept_role_is_unused_for_generate_and_carried_by_an_edits_base():
+    generated = _compile({"operation": "generate", "keep": ["outfit"]}, text="x")
+    assert "Nothing is bound to outfit" in _unused(generated)["intent.keep"]
+    edited = _compile({"operation": "edit", "target": 40, "keep": ["outfit"]}, text="x")
+    assert "outfit_in_target" in _codes(edited) and edited.unused == []
+
+
+# ---- settings and backend ---------------------------------------------------------------------
+def test_settings_pass_when_they_are_controls_and_are_listed_otherwise():
+    compiled = _compile({"operation": "generate"},
+                        {"settings": {"aspect": "3:4", "steps": 12, "backend": "local",
+                                      "strength": 0.4, "prompt": "x", "batch": 3}},
+                        text="a fox")
+    assert compiled.jobs[0]["params"] == {"aspect": "3:4", "steps": 12, "prompt": "a fox"}
+    assert _unused(compiled) == {
+        "state.settings.strength": "image_local has no strength setting.",
+        "state.settings.prompt": intents.RESERVED["prompt"],
+        "state.settings.batch": intents.RESERVED["batch"],
+    }
+    assert compiled.field_for("params.steps") == "state.settings.steps"
+
+
+def test_auto_backend_falls_back_to_the_remote_gpu_and_says_why():
+    compiled = _compile({"operation": "generate"}, text="a fox",
+                        context=_context({"image_local": "no CUDA device"}))
+    assert compiled.backend == "remote" and compiled.jobs[0]["kind"] == "image_colab"
+    assert compiled.backend_reason == (
+        "No backend was asked for, and the local GPU cannot run this (no CUDA device), so the "
+        "Remote GPU runs image_colab.")
+    error = _refused({"operation": "generate"}, text="a fox", context=_context(
+        {"image_local": "no CUDA device", "image_colab": "The Remote GPU is not connected"}))
+    assert (error.status_code, error.code, error.field) == (503, "unavailable",
+                                                            "intent.operation")
+    assert "no CUDA device" in error.detail and "not connected" in error.detail
+
+
+def test_an_asked_backend_is_used_or_refused_never_swapped():
+    compiled = _compile({"operation": "edit", "target": 40},
+                        {"settings": {"backend": "remote"}}, text="red jacket")
+    assert compiled.jobs[0]["kind"] == "image_edit"
+    assert compiled.backend_reason == "state.settings.backend asks for the Remote GPU."
+    offline = _refused({"operation": "edit", "target": 40}, {"settings": {"backend": "remote"}},
+                       text="x", context=_context({"image_edit": "not connected"}))
+    assert (offline.status_code, offline.code, offline.field) == (
+        503, "remote_offline", "state.settings.backend")
+    nowhere = _refused({"operation": "upscale", "target": 40},
+                       {"settings": {"backend": "remote"}})
+    assert (nowhere.code, nowhere.field) == ("no_executor", "state.settings.backend")
+    wrong = _refused({"operation": "generate"}, {"settings": {"backend": "cloud"}}, text="x")
+    assert (wrong.code, wrong.field) == ("invalid_option", "state.settings.backend")
+
+
+def test_a_kind_without_batch_makes_one_job_per_image():
+    state = {"references": {"identity": CHARACTER}, "settings": {"backend": "remote"}}
+    random_seeds = _compile({"operation": "generate", "count": 3}, state, text="x")
+    assert [j["kind"] for j in random_seeds.jobs] == ["image_edit"] * 3
+    assert all("seed" not in j["params"] for j in random_seeds.jobs)
+    fixed = _compile({"operation": "generate", "count": 3},
+                     {**state, "settings": {"backend": "remote", "seed": 5}}, text="x")
+    assert [j["params"]["seed"] for j in fixed.jobs] == [5, 6, 7]
+    assert fixed.decisions[-1] == {
+        "code": "one_job_per_image",
+        "message": "image_edit has no batch setting, so 3 jobs are made, one image each, with "
+                   "seeds 5 to 7."}
+
+
+def test_the_schema_covers_every_role_and_operation():
+    document = intents.schema()
+    assert {r["role"] for r in document["roles"]} == set(typing.get_args(sessions.ReferenceRole))
+    assert {o["operation"] for o in document["operations"]} == set(
+        typing.get_args(sessions.Operation))
+    assert "mask" in document["intent"]["properties"]
+
+
+# ---- through the API --------------------------------------------------------------------------
+def _image(colour=(120, 130, 140), size=(64, 48), job_id: int | None = None) -> int:
+    settings.ensure_dirs()
+    path = settings.images_dir / f"intent-{uuid.uuid4().hex}.png"
+    Image.new("RGB", size, colour).save(path)
+    return int(db.add_asset("image", path, width=size[0], height=size[1], job_id=job_id,
+                            generator="import").id or 0)
+
+
+def _set(kind: str, role: str, ids: list[int], prompt: str) -> dict:
+    return references.create(f"{kind} {uuid.uuid4().hex[:6]}", {
+        "roles": [{"role": role, "entries": [{"asset_id": i} for i in ids]}],
+        "profile": {"prompt": prompt}}, kind=kind)
+
+
+@pytest.fixture()
+def cast(client):
+    faces = [_image((30 + n, 7, 9)) for n in range(3)]
+    coat = [_image((200, 40, 40)), _image((40, 200, 40))]
+    return (_set("character", "identity", faces, "tall, short dark hair, round glasses"),
+            _set("outfit", "outfit", coat, "a long green wool coat"), faces, coat)
+
+
+def _session(client) -> int:
+    return int(client.post("/api/sessions", json={"title": "Courier"}).json()["id"])
+
+
+def _post(client, sid: int, **body):
+    return client.post(f"/api/sessions/{sid}/turns", json=body)
+
+
+def _ok(response) -> dict:
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _turns() -> int:
+    with db.session() as s:
+        return len(list(s.exec(select(Turn))))
+
+
+def test_the_owners_scenario_end_to_end(client, no_queue, cast):
+    character, outfit, faces, coat = cast
+    sid = _session(client)
+    first = _ok(_post(client, sid, compile=True,
+                      text="A woman reading in a sunlit cafe, film photograph",
+                      intent={"operation": "generate", "references": {
+                          "identity": {"reference_set": character["id"]},
+                          "outfit": {"reference_set": outfit["id"]}}}))
+    pinned = {"identity": {"reference_set": character["id"], "revision": 1},
+              "outfit": {"reference_set": outfit["id"], "revision": 1}}
+    assert first["state"]["references"] == pinned
+    assert first["compiled"]["jobs"] == [{
+        "kind": "image_edit_local", "inputs": {"references": pinned},
+        "params": {"prompt": "A woman reading in a sunlit cafe, film photograph"}}]
+    assert [(e["role"], e["asset_id"]) for e in first["compiled"]["reference_plan"]] == [
+        ("identity", faces[0]), ("identity", faces[1]), ("identity", faces[2]),
+        ("outfit", coat[0])]
+    assert first["compiled"]["model_prompt"].startswith(
+        "A woman reading in a sunlit cafe, film photograph. Use the person from images 1, 2 "
+        "and 3 and the clothing from image 4.")
+    [job] = first["jobs"]
+    assert job["kind"] == "image_edit_local"
+    stored = db.get_job(job["id"])
+    assert stored.group_id == first["group_id"]
+    assert stored.params["identity_ref"] == {"reference_set": character["id"], "revision": 1}
+
+    photo = _image((5, 5, 5), job_id=job["id"])
+    rid = f"intent-test-{uuid.uuid4().hex}"
+    body = {"parent_id": first["id"], "compile": True, "request_id": rid,
+            "text": "Keep the same character and outfit. Give me six more photographs",
+            "intent": {"operation": "variations", "target": photo, "count": 6,
+                       "keep": ["identity", "outfit"]},
+            "state": {"settings": {"aspect": "3:4"}}}
+    second = _ok(_post(client, sid, **body))
+    compiled = second["compiled"]
+    assert compiled["jobs"] == [{
+        "kind": "image_edit_local", "inputs": {"references": pinned},
+        "params": {"aspect": "3:4", "prompt": "A woman reading in a sunlit cafe, film "
+                                              "photograph", "batch": 6}}]
+    assert compiled["prompt"] == {"text": "A woman reading in a sunlit cafe, film photograph",
+                                  "source": "target"}
+    assert [d["code"] for d in compiled["decisions"]] == ["target_not_base",
+                                                         "prompt_from_target"]
+    assert compiled["unused"] == [] and compiled["backend"] == "local"
+    assert "base" not in {e["role"] for e in compiled["reference_plan"]}
+    [six] = second["jobs"]
+    assert db.get_job(six["id"]).params["batch"] == 6
+
+    assert _ok(client.get(f"/api/sessions/{sid}/turns/{second['id']}"))["compiled"] == compiled
+    again = _ok(_post(client, sid, **body))
+    assert again["duplicate"] is True and again["id"] == second["id"]
+    assert again["compiled"] == compiled and [j["id"] for j in again["jobs"]] == [six["id"]]
+
+    branch = _ok(_post(client, sid, parent_id=first["id"], compile=True, dry_run=True,
+                       text="now on a rainy street", intent={"operation": "generate"}))
+    assert branch["state"] == {"references": pinned, "settings": {}}
+    assert branch["compiled"]["jobs"][0]["params"] == {"prompt": "now on a rainy street"}
+
+
+def test_a_dry_run_stores_and_queues_nothing(client, no_queue, cast):
+    character = cast[0]
+    sid = _session(client)
+    turns, jobs = _turns(), len(db.list_jobs(limit=10_000))
+    preview = _ok(_post(client, sid, compile=True, dry_run=True, text="a portrait",
+                        intent={"operation": "generate", "count": 2, "references": {
+                            "identity": {"reference_set": character["id"]}}}))
+    assert preview["dry_run"] is True and set(preview) == {"dry_run", "state", "compiled"}
+    assert preview["compiled"]["jobs"][0]["params"]["batch"] == 2
+    assert len(preview["compiled"]["reference_plan"]) == 3
+    assert (_turns(), len(db.list_jobs(limit=10_000))) == (turns, jobs)
+    assert _ok(client.get(f"/api/sessions/{sid}"))["head_turn_id"] is None
+
+
+def test_a_retried_request_returns_the_stored_compilation(client, no_queue, monkeypatch):
+    sid = _session(client)
+    rid = f"intent-test-{uuid.uuid4().hex}"
+    body = {"compile": True, "request_id": rid, "text": "a lighthouse",
+            "intent": {"operation": "generate"}}
+    made = _ok(_post(client, sid, **body))
+
+    def never(*args, **kwargs):
+        raise AssertionError("a retried request must not compile again")
+
+    monkeypatch.setattr(intents, "compile", never)
+    again = _ok(_post(client, sid, **body))
+    assert again["duplicate"] is True and again["compiled"] == made["compiled"]
+
+
+def test_api_refusals_name_the_intent_or_state_field(client, no_queue, cast):
+    character, outfit, faces, _coat = cast
+    sid = _session(client)
+    target = _image()
+    both = _post(client, sid, compile=True, intent={"operation": "generate", "prompt": "x"},
+                 jobs=[{"kind": "upscale", "inputs": {"images": [target]}}])
+    assert both.status_code == 400 and both.json()["code"] == "ambiguous_request"
+    assert both.json()["field"] == "compile"
+    loose = _post(client, sid, dry_run=True, intent={"operation": "generate"})
+    assert loose.status_code == 400 and loose.json()["field"] == "dry_run"
+    steps = _post(client, sid, compile=True, text="x", intent={"operation": "generate"},
+                  state={"settings": {"steps": 999}})
+    assert steps.status_code == 400 and steps.json()["field"] == "state.settings.steps"
+    assert steps.json()["detail"].startswith("state.settings.steps: ")
+    crowded = _post(client, sid, compile=True, text="x",
+                    intent={"operation": "edit", "target": target, "references": {
+                        "identity": {"reference_set": character["id"]},
+                        "outfit": {"reference_set": outfit["id"]},
+                        "pose": [faces[0]], "scene": [faces[1]]}})
+    assert crowded.status_code == 400 and crowded.json()["code"] == "over_capacity"
+    assert crowded.json()["field"] == "state.references"
+    mask = _post(client, sid, compile=True, text="x",
+                 intent={"operation": "inpaint", "target": target, "mask": _image(size=(8, 8))})
+    assert mask.status_code == 400 and mask.json()["field"] == "intent.mask"
+    gone = _post(client, sid, compile=True, intent={"operation": "inpaint", "target": target,
+                                                    "mask": 987654})
+    assert gone.status_code == 404 and gone.json()["field"] == "intent.mask"
+    other = _post(client, sid, compile=True, intent={"operation": "other"})
+    assert other.status_code == 400 and other.json()["code"] == "not_compilable"
+    assert _ok(client.get(f"/api/sessions/{sid}"))["turns"] == []
+
+
+def test_the_intent_schema_route(client):
+    document = _ok(client.get("/api/sessions/intent-schema"))
+    assert document["intent"]["properties"]["operation"]["enum"][0] == "generate"
+    assert {r["role"] for r in document["roles"] if r["sent_to_models"]} == set(
+        references.ROLES)
+    assert document["settings"]["reserved"] == intents.RESERVED
+    assert "not_compilable" in document["refusals"]

@@ -54,6 +54,12 @@ class TurnCreate(BaseModel):
     state: sessions.StateChange | None = Field(
         default=None, description="Changes to the parent's state; null clears a role or key.")
     jobs: list[sessions.TurnJob] = Field(default_factory=list, max_length=sessions.MAX_JOBS)
+    compile: bool = Field(
+        default=False, description="Derive the jobs from intent and the resulting state "
+                                   "instead of sending them; the answer carries `compiled`.")
+    dry_run: bool = Field(
+        default=False, description="With compile: store and queue nothing, and return the "
+                                   "state and `compiled` that a real turn would have.")
     request_id: str | None = Field(
         default=None, description="Idempotency key (16-128 of A-Z a-z 0-9 _ -). Resending it "
                                   "returns the turn it made.")
@@ -83,6 +89,15 @@ async def list_sessions(
                                    include_archived=include_archived)
 
 
+@router.get("/sessions/intent-schema")
+async def intent_schema() -> dict[str, Any]:
+    """What a compiled turn reads: the intent's JSON Schema, the reference roles,
+    the operations and the settings keys the compiler understands."""
+    from .. import intents
+
+    return intents.schema()
+
+
 @router.get("/sessions/{session_id}", responses=error_responses(404))
 async def read_session(session_id: int) -> dict[str, Any]:
     """The session and a summary of every turn, oldest first."""
@@ -106,12 +121,14 @@ async def create_turn(session_id: int, body: TurnCreate) -> dict[str, Any]:
     """Record a turn, make it the head, and queue its jobs under the turn's group id.
 
     Every job is validated strictly before any is created; a refusal names
-    `jobs[i]`. An empty `jobs` list records a note or a decision point.
+    `jobs[i]`. An empty `jobs` list records a note or a decision point. With
+    `compile` the server derives the jobs from the intent and the turn's
+    state, and a refusal names the intent or state field to change.
     """
     return await sessions.create_turn(
         session_id, parent_id=body.parent_id, text=body.text, intent=body.intent,
         state=body.state, jobs=body.jobs, request_id=body.request_id,
-        client=client_tag.current())
+        client=client_tag.current(), compile=body.compile, dry_run=body.dry_run)
 
 
 @router.get("/sessions/{session_id}/turns/{turn_id}", responses=error_responses(404))
