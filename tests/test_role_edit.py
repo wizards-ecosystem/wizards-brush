@@ -14,6 +14,7 @@ import io
 import itertools
 import sys
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -566,6 +567,36 @@ def test_the_remote_handler_sends_images_in_plan_order_with_the_composed_prompt(
     assert meta["prompt"] == "put her in the coat"
     assert meta["identity"]["status"] == "no_face"
     assert any(w.startswith("Identity was not checked") for w in meta["warnings"])
+
+
+def test_a_composed_prompt_longer_than_the_remote_worker_takes_is_refused(
+        client, enqueued, cast):
+    limit = op_registry.executor("image_edit").prompt_chars
+    assert limit == 2000
+    base = _image((1, 2, 3))
+
+    def submit(prompt: str):
+        return _job(client, kind="image_edit", params={"prompt": prompt},
+                    inputs={"images": [base], "references": _character_and_outfit(cast)},
+                    dry_run=True)
+
+    r = submit("x" * limit)
+    assert r.status_code == 400, r.text
+    answer = r.json()
+    assert answer["field"] == "prompt" and answer["code"] == "invalid_request"
+    allowed = int(answer["detail"].split("at most ")[1].split(" ")[0])
+    assert 0 < allowed < limit
+    fits = submit("x" * allowed)
+    assert fits.status_code == 200, fits.text
+    assert len(fits.json()["params"]["model_prompt"]) == limit
+    assert submit("x" * (allowed + 1)).status_code == 400
+    assert not enqueued
+
+
+def test_the_remote_prompt_limit_is_the_workers():
+    source = (Path(__file__).parents[1] / "worker" / "api.py").read_text()
+    assert (f"Prompt = Annotated[str, Field(max_length="
+            f"{op_registry.executor('image_edit').prompt_chars})]") in source
 
 
 # ---- registry -----------------------------------------------------------------------------------

@@ -41,6 +41,8 @@ class Profile:
     steps: int
 
 
+REMOTE_PROMPT_CHARS = 2000
+
 _LOCAL_PROFILE = Profile("local", "local", 1.0, 9)
 _A100_PROFILE = Profile("a100", "a100", 4.0, 30)
 
@@ -81,6 +83,12 @@ class Executor:
         """A local diffusion generator: checks the card before queuing, and a
         gated-download error from it is about a local model."""
         return self.backend == "local" and self.category == "image"
+
+    @property
+    def prompt_chars(self) -> int | None:
+        """The longest prompt the executor accepts: the Remote GPU worker refuses
+        a longer one (`worker/api.py` `Prompt`); a local pipeline takes any."""
+        return REMOTE_PROMPT_CHARS if self.backend == "remote" else None
 
     @property
     def single_input(self) -> bool:

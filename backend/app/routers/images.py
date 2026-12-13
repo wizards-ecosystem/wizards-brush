@@ -356,6 +356,16 @@ def attach_references(kind: str, params: dict, edit: EditRequest,
         params["identity_ref"] = ref
     params["model_prompt"] = edit_prompt.compose(params["prompt"], plan, prompts,
                                                  family_key(model))
+    limit = operations.executor(kind).prompt_chars
+    if limit is not None:
+        sent = _prompt_for_remote(params["model_prompt"], params)
+        if len(sent) > limit:
+            written = len(params["prompt"])
+            allowed = max(0, limit - (len(sent) - written))
+            raise RequestError(
+                400, f"with these references the prompt may be at most {allowed} characters; "
+                     f"it is {written}",
+                code="invalid_request", field="prompt")
     return params
 
 
