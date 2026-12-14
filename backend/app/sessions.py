@@ -275,6 +275,7 @@ async def prepare_jobs(entries: Sequence[TurnJob]) -> tuple[list[dict[str, Any]]
 
     for index, entry in enumerate(entries):
         try:
+            await job_api.refresh_image_profile(entry.kind, entry.params)
             job_api.prepare_job(_job_body(entry, dry_run=True))
         except HTTPException as error:
             raise _at(index, error) from None

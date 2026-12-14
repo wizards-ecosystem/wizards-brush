@@ -94,7 +94,7 @@ def local_model_for(kind: str, p: dict) -> dict | None:
                         for v in choices]}
 
 
-def common_params(p: dict, kind: str) -> dict:
+def common_params(p: dict, kind: str, *, run_on: str | None = None) -> dict:
     """The sanitized params every image job persists for a raw payload.
 
     Public because it is the one builder for image jobs: the job API, X/Y grid
@@ -102,6 +102,8 @@ def common_params(p: dict, kind: str) -> dict:
     clamps, because stored jobs replay through it; the job API refuses a value
     it would change first (`controls.check_params`, `refuse_adjusted`).
     """
+    from .job_api import with_device
+
     row = operations.executor(kind)
     profile = row.profile
     assert profile is not None, f"{kind} is not an image kind"
@@ -115,6 +117,7 @@ def common_params(p: dict, kind: str) -> dict:
             and (default := _local_edit_default())):
         p = {**p, "model_variant": default}
     device, group = profile.device, profile.step_group
+    sizing_device = "remote" if device == "local" and run_on == "remote" else device
     def_guidance, def_steps = profile.guidance, profile.steps
     # Each local model has its own step tier and CFG regime — a distilled 8-step
     # model and a real-CFG one cannot share either. The catalogue in
@@ -191,9 +194,9 @@ def common_params(p: dict, kind: str) -> dict:
         if not cw and not ch:
             cw = ch = 1024
         cw, ch = cw or ch, ch or cw  # if only one given, square off the provided side
-        width, height = dims_for(device=device, width=cw, height=ch, family=family)
+        width, height = dims_for(device=sizing_device, width=cw, height=ch, family=family)
     else:
-        width, height = dims_for(aspect=aspect, tier=tier, device=device, family=family)
+        width, height = dims_for(aspect=aspect, tier=tier, device=sizing_device, family=family)
     result = {
         "request_id": normalize_request_id(p.get("request_id")),
         "prompt": (p.get("prompt", "") or "")[:MAX_PROMPT],
@@ -215,11 +218,7 @@ def common_params(p: dict, kind: str) -> dict:
         "guidance": as_float(p.get("guidance"), def_guidance, 0.0, 30.0),
         "seed": resolve_seed(p.get("seed")),
         "seed_mode": p.get("seed_mode", "increment"),
-        # Capped by a pixel budget, not a flat count: a High-tier 16:9 batch of
-        # 8 is roughly four times the VRAM of a Draft 1:1 batch of 8, and
-        # treating them as equal is how a batch that worked yesterday OOMs today
-        # because the aspect changed.
-        "batch": batch_for(width, height, device=device,
+        "batch": batch_for(width, height, device=sizing_device,
                            requested=as_int(p.get("batch"), 1, 1, 8)),
         "width": width, "height": height, "aspect": aspect,
         "strength": as_float(p.get("strength"), 0.6, 0.05, 1.0),
@@ -286,7 +285,7 @@ def common_params(p: dict, kind: str) -> dict:
             result["parent_asset_id"] = as_int(pid, 0, 1, 2**31 - 1)
         if p.get("face_identity_min") is not None:
             result["face_identity_min"] = as_float(p.get("face_identity_min"), SAME_PERSON_MIN, 0.0, 1.0)
-    return result
+    return with_device(kind, result, run_on)
 
 
 _common_params = common_params  # the historical name, still imported by callers
@@ -378,6 +377,7 @@ def outpaint_extras(params: dict, raw: dict) -> dict:
 
 def build_params(kind: str, raw: dict, image_paths: Sequence[str] = (),
                  mask_path: str | None = None, *, edit: EditRequest | None = None,
+                 run_on: str | None = None,
                  path_of: Callable[[int], str] | None = None) -> dict:
     """The complete params an image job of `kind` persists.
 
@@ -385,7 +385,7 @@ def build_params(kind: str, raw: dict, image_paths: Sequence[str] = (),
     passes them as `edit`, with `path_of` to find each asset's file, instead
     of `image_paths`.
     """
-    params = common_params(raw, kind)
+    params = common_params(raw, kind, run_on=run_on)
     if kind == JobKind.control_local.value:
         control_extras(params, raw)
     elif kind == JobKind.outpaint.value:
@@ -487,7 +487,8 @@ def _match_input_dimensions(params: dict, image: Image.Image, model: str) -> tup
     quality = str(params.get("quality", "Standard"))
     tier = quality if quality in {"Draft", "Standard", "High", "Ultra"} else "Standard"
     width, height = dims_for_ratio(
-        image.width, image.height, tier=tier, device="local", family=family_key(model),
+        image.width, image.height, tier=tier, device=params.get("device", "local"),
+        family=family_key(model),
     )
     params["width"], params["height"] = width, height
     return width, height

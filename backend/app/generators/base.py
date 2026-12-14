@@ -101,20 +101,25 @@ _MAX_SIDE_TIER: dict[tuple[str, str], int] = {
 }
 
 
-def _local_limits() -> tuple[dict[str, float], int]:
-    """(tier megapixels, max side) for this machine.
+def _limits(device: str, family: str, tier: str) -> tuple[dict[str, float], int]:
+    """Component models share family limits and use the rendering machine's budget."""
+    lane = "local" if device == "remote" else device
+    key = f"{lane}_{family}"
+    if key in _TIER_MP:
+        return _TIER_MP[key], _cap_for(key, tier, 1280)
+    if lane == "local":
+        try:
+            from ..hardware import active, session_profile
 
-    Falls back to the table above if the hardware layer is unavailable for any
-    reason — sizing must always produce numbers, because refusing to pick a
-    resolution means refusing to generate.
-    """
-    try:
-        from ..hardware import active
-
-        p = active()
-        return p.tier_mp or _TIER_MP["local"], p.max_side
-    except Exception:  # noqa: BLE001 — sizing must never fail
-        return _TIER_MP["local"], _MAX_SIDE["local"]
+            profile = session_profile() if device == "remote" else active()
+            tiers = profile.tier_mp or _TIER_MP["local"]
+            if "Ultra" not in tiers and "High" in tiers:
+                tiers = {**tiers, "Ultra": tiers["High"]}
+            return tiers, profile.max_side
+        except Exception:  # noqa: BLE001 — sizing must never fail
+            pass
+    lookup = lane if lane in _TIER_MP else "local"
+    return _TIER_MP[lookup], _cap_for(lookup, tier, 1280)
 
 
 def _cap_for(key: str, tier: str, default: int) -> int:
@@ -170,19 +175,7 @@ def dims_for(
     and where both exist the family wins because VRAM headroom does not make
     SDXL stop duplicating the subject.
     """
-    key = f"{device}_{family}" if family else ""
-    if key in _TIER_MP:
-        # An architecture's own limits beat both the device row and the probed
-        # hardware budget: more VRAM does not make SDXL stop duplicating the
-        # subject, and less VRAM is not why it should render below its bucket.
-        tier_mp, cap = _TIER_MP[key], _cap_for(key, tier, 1280)
-    elif device == "local":
-        tier_mp, cap = _local_limits()
-        if "Ultra" not in tier_mp and "High" in tier_mp:
-            tier_mp = {**tier_mp, "Ultra": tier_mp["High"]}
-    else:
-        lookup = device if device in _TIER_MP else "local"
-        tier_mp, cap = _TIER_MP[lookup], _cap_for(lookup, tier, 1280)
+    tier_mp, cap = _limits(device, family, tier)
     if width and height:
         return _cap_preserve(width, height, cap)
     rw, rh = ASPECTS.get(aspect, (1, 1))
@@ -211,16 +204,7 @@ def dims_for_ratio(
     input is an aspect request and should still honor the selected quality
     tier's pixel budget.
     """
-    key = f"{device}_{family}" if family else ""
-    if key in _TIER_MP:
-        tier_mp, cap = _TIER_MP[key], _cap_for(key, tier, 1280)
-    elif device == "local":
-        tier_mp, cap = _local_limits()
-        if "Ultra" not in tier_mp and "High" in tier_mp:
-            tier_mp = {**tier_mp, "Ultra": tier_mp["High"]}
-    else:
-        lookup = device if device in _TIER_MP else "local"
-        tier_mp, cap = _TIER_MP[lookup], _cap_for(lookup, tier, 1280)
+    tier_mp, cap = _limits(device, family, tier)
     return _dims_for_ratio(source_width, source_height, tier_mp, tier, cap)
 
 
@@ -328,11 +312,11 @@ def batch_for(width: int, height: int, *, device: str = "local",
     """
     del width, height
     hard_cap = 8
-    if device == "local":
+    if device in {"local", "remote"}:
         try:
-            from ..hardware import active
+            from ..hardware import active, session_profile
 
-            hard_cap = active().max_batch
+            hard_cap = (session_profile() if device == "remote" else active()).max_batch
         except Exception:  # noqa: BLE001 — count clamping must remain total
             pass
     return max(1, min(int(requested), hard_cap))

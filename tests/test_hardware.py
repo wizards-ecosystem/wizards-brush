@@ -21,6 +21,7 @@ def test_profiles_are_ordered_by_the_card_they_need():
     (8.0, "8gb"),
     (12.0, "12gb"),
     (16.0, "16gb"),
+    (22.0, "24gb"),
     (24.0, "24gb"),
     (80.0, "24gb"),   # bigger than anything we model
 ])

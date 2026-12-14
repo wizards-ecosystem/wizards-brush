@@ -18,6 +18,9 @@ contributors know which user-facing changes need release notes.
 
 ### Fixed
 
+- Local image kinds sent to a session host use the host's sizing and batch
+  limits. A smaller desktop can now request a larger host render. Devices
+  reporting 22 GiB of usable VRAM qualify for the 24 GB profile.
 - A remote character turn requesting `model_variant: "klein"` now uses klein
   when the host offers it, even without a character adapter.
 - New klein edits with a base image use the same dimensions in the MCP

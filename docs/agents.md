@@ -91,6 +91,32 @@ On a later klein edit with a target, Brush fits the target's proportions
 to the quality tier. The scene's custom dimensions remain in session state
 for future turns and appear in `unused` on the edit.
 
+If a first pass gets the pose right but needs another rendering, use its
+asset id as a `pose` reference. Keep the original character views bound to
+`identity`. This preview uses asset 907 from the musician turn and a host
+with the 24 GB profile. For smaller devices, use the size suggested by the
+preview.
+
+```json
+{"tool": "run", "arguments": {"full": true, "request": {
+  "dry_run": true, "kind": "image_edit_local",
+  "inputs": {"references": {
+    "identity": {"reference_set": 12, "revision": 1, "asset_ids": [31, 18]},
+    "pose": [907]}},
+  "params": {
+    "prompt": "Full length photograph of the same musician on a park bench in a tan coat. Both hands rest on the walking stick between his knees. Show his boots on the gravel. Soft side light, natural skin and wool texture.",
+    "device": "remote", "model_variant": "klein", "finish": "none",
+    "aspect": "Custom", "width": 1024, "height": 1536,
+    "quality": "Custom", "steps": 4, "guidance": 1, "seed": 98126
+  }}}}
+```
+
+Check `params.reference_plan` for two identity views followed by the pose.
+The model can change the framing, gaze and hand contact. To edit the first
+image more directly, move `[907]` to `inputs.images`, remove `pose`, `aspect`,
+`width`, `height` and `steps`, and set `quality` to `"High"`. Preview again. The base
+image now comes first and sets the proportions.
+
 ## Character quality
 
 Reference images anchor identity; they are not a ceiling on image quality.

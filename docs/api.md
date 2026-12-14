@@ -333,6 +333,10 @@ ordinary assets with `meta.ran_on.device = "remote"`, and the job sits on the
   RAM offloaded; this device has 15.0 GiB of GPU memory and 18.0 GiB of host RAM
   available.`
 - Variant Set stages and grid cells take `device` the same way.
+- For a local image kind sent to a host, sizing and batch limits follow the
+  host's hardware profile. Model-specific limits still apply. Older hosts
+  report VRAM instead of a profile. When neither is available, an offline
+  preview assumes the 16 GB profile. Preview again after connecting.
 - The host refuses with 409 `model_mismatch` when its `model_variant` resolves
   to a different repo than this install's, rather than running another model.
 - A conversation turn's `state.settings.backend` is the device: see

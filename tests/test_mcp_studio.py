@@ -180,6 +180,44 @@ def test_hosted_base_edit_previews_the_target_framing_and_leaves_scene_size_unus
     assert enqueued == [made["jobs"][0]["id"]]
 
 
+def test_hosted_image_limits_follow_the_session_for_turns_and_jobs(client, enqueued, monkeypatch):
+    from backend.app.remote import client as remote
+
+    monkeypatch.setattr(settings, "hardware_profile", "cpu")
+    device: dict[str, Any] = {"vram_total_gb": 22.0}
+    cached: dict[str, Any] = {}
+
+    async def refresh():
+        cached.update(role="session_host", kinds=["image_edit_local"], device=dict(device))
+        return cached
+
+    monkeypatch.setattr(remote, "last_host", lambda: cached or None)
+    monkeypatch.setattr(remote, "status", refresh)
+    faces = [_image(size=(640, 640)), _image(size=(640, 1280))]
+    character = _set("character", "identity", faces, "silver hair")
+    target = _image(size=(896, 1344))
+    request = {"kind": "image_edit_local", "dry_run": True,
+               "params": {"device": "remote", "prompt": "on a bench", "model_variant": "klein",
+                          "aspect": "Custom", "width": 1024, "height": 1536, "batch": 2},
+               "inputs": {"references": {"identity": {"reference_set": character["id"]},
+                                         "pose": [target]}}}
+    params = _ok("run", {"request": request, "full": True})["params"]
+    assert (params["width"], params["height"], params["batch"]) == (1024, 1536, 2)
+
+    body = {"text": "change the coat", "dry_run": True,
+            "intent": {"operation": "edit", "target": target},
+            "state": {"settings": {"backend": "remote", "model_variant": "klein",
+                                    "quality": "High"}}}
+    [child] = _ok("turn", {"body": body, "full": True})["compiled"]["execution"]
+    assert (child["params"]["width"], child["params"]["height"]) == (928, 1392)
+
+    monkeypatch.setattr(settings, "hardware_profile", "24gb")
+    device["profile"] = "8gb"
+    error = _problem(_call("run", {"request": request}))
+    assert error["code"] == "out_of_range"
+    assert enqueued == []
+
+
 def test_remote_character_turn_runs_the_requested_edit_variant_on_the_host(client, enqueued):
     faces = [_image((30 + n, 7, 9)) for n in range(4)]
     character = _set("character", "identity", faces, "dark curly hair")
