@@ -65,6 +65,32 @@ Preview with `dry_run: true` and check `compiled.execution` for the model and
 device. If the host only offers Qwen, the preview lists the variant in
 `compiled.unused`. Set `model_variant` to `null` to clear it on a later turn.
 
+For a new scene with two views on a connected host, start with a preview.
+Replace the set, revision and asset ids with the ones from `references`.
+This example requests the host's default edit model with character adapters
+disabled so the two images supply the identity.
+
+```json
+{"tool": "turn", "arguments": {"full": true, "body": {
+  "dry_run": true,
+  "text": "Full length photograph of the same musician seated on a park bench in a tan coat, both hands resting on a walking stick between his knees. Include his boots and the ground beneath them.",
+  "intent": {"operation": "generate", "references": {
+    "identity": {"reference_set": 12, "revision": 1, "asset_ids": [31, 18]}}},
+  "state": {"settings": {
+    "backend": "remote", "character_adapters": false, "finish": "none",
+    "aspect": "Custom", "width": 896, "height": 1344,
+    "quality": "Custom", "steps": 24, "guidance": 4,
+    "auto_negative": false, "seed": 27441
+  }}}}}
+```
+
+These sampling settings are for Qwen Edit. Check `compiled.execution` for
+the model and size, `compiled.reference_plan` for the order of the two views,
+and `compiled.unused` for skipped settings. Remove `dry_run` to submit.
+On a later klein edit with a target, Brush fits the target's proportions
+to the quality tier. The scene's custom dimensions remain in session state
+for future turns and appear in `unused` on the edit.
+
 ## Character quality
 
 Reference images anchor identity; they are not a ceiling on image quality.

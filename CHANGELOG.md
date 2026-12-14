@@ -20,6 +20,10 @@ contributors know which user-facing changes need release notes.
 
 - A remote character turn requesting `model_variant: "klein"` now uses klein
   when the host offers it, even without a character adapter.
+- New klein edits with a base image use the same dimensions in the MCP
+  preview, on the rendering device and in the saved metadata. Compiled
+  turns report size settings left unused to preserve the target's framing.
+  Direct jobs reject conflicting custom dimensions.
 - Local GPU loads check host RAM against the cached quantized shards. A
   missing or unreadable cache triggers a fresh check for the larger source.
 - Qwen edit memory checks account for resized reference images and larger
