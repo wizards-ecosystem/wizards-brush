@@ -50,6 +50,15 @@ The model is sent `intent.prompt` when there is one. Without it, the whole
 asks for more rather than describing the image. `compiled.prompt.source`
 names what was used.
 
+To choose which views reach the model, pass a binding such as
+`{"reference_set": 12, "revision": 1, "asset_ids": [31, 18]}` in
+`inputs.references.identity` for `run` or `intent.references.identity` for `turn`.
+List candidates in priority order. Each id must appear exactly once in the
+role at the pinned revision. Omit `asset_ids` to use the whole role.
+[Model slot limits](api.md#editing-with-references-by-role) still apply.
+Check `reference_plan` to see which images were used. The profile, adapter
+lookup and character scoring still use the pinned set.
+
 ## Character quality
 
 Reference images anchor identity; they are not a ceiling on image quality.
@@ -73,6 +82,11 @@ the candidate before replacing the existing references or training an
 adapter: matching a flawed draft more closely is not an improvement.
 Use fresh scenes, expressions, hairstyles and outfits to check a chosen
 foundation, keeping some prompts and references out of training and tuning.
+
+For a new scene, start with a clear face view and a full-body view. Specify
+framing, the action of each visible hand and where objects touch. Inspect the
+first result before adding more views. To isolate the effect of face detail,
+repeat the same inputs and seed with only `post_detail` changed.
 
 For character images, face detail uses the source model, adapters and supported
 identity references, refusing an unavailable source model. It preserves pixels

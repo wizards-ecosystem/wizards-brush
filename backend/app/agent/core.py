@@ -247,8 +247,10 @@ async def capabilities(kind: str | None = None, *, intent_schema: bool = False) 
                       "target from its top-left, with feather and invert; it is stored as a "
                       "mask asset.",
         "turn": "{parent_id, text, intent: {operation, target, mask, count, keep, references: "
-                "{role: [asset ids] | {reference_set, revision}}, prompt}, state: {references, "
-                "settings}, compile, dry_run, request_id}",
+                "{role: [asset ids] | {reference_set, revision?, asset_ids?}}, prompt}, "
+                "state: {references, settings}, compile, dry_run, request_id}. "
+                "asset_ids selects ordered candidates within the role. The full character "
+                "set still determines identity scoring and adapter lookup.",
     }
     if intent_schema:
         intent["schema"] = {"intent": schema["intent"], "state": schema["state"],

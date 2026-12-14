@@ -255,6 +255,11 @@ _ASPECT = {"name": "aspect", "label": "Aspect ratio", "type": "aspect", "default
 _EDIT_ASPECT = {**_ASPECT, "hint_key": "aspect_edit"}
 _INPUT_ASPECT = {**_ASPECT, "default": "Match input",
                  "options": ["Match input", *ASPECT_OPTIONS], "hint_key": "aspect_input"}
+_QWEN_EDIT_ASPECT = {
+    **_INPUT_ASPECT, "hint_key": "aspect_qwen_edit",
+    "constrained_by": {"field": "input_fidelity", "equals": "high", "value": "Match input",
+                       "reason": "High fidelity preserves the first image's canvas."},
+}
 _WIDTH = {"name": "width", "label": "Width", "type": "number", "default": 1024, "section": "Advanced",
           "show_if": {"field": "aspect", "equals": "Custom"}}
 _HEIGHT = {"name": "height", "label": "Height", "type": "number", "default": 1024, "section": "Advanced",
@@ -850,12 +855,11 @@ def _entries() -> list[dict]:
                 {"name": "image_2", "label": "Image 2", "required": False},
                 {"name": "image_3", "label": "Image 3", "required": False},
             ],
-            # No aspect/size controls — the edit output follows the input image.
             "controls": [
                 _PROMPT_PHOTO, _NEGATIVE, _AUTO_NEG_IMAGE, _quality(), _GUID_A100, _SEED,
-                _FIDELITY, _BACKGROUND, _REGION,
+                _QWEN_EDIT_ASPECT, _FIDELITY, _BACKGROUND, _REGION,
                 *_image_speed("edit"),
-                *_POST, _PROMPT_SYNTAX, _STEPS_A100, _SEED_MODE,
+                *_POST, _PROMPT_SYNTAX, _STEPS_A100, _WIDTH, _HEIGHT, _SEED_MODE,
             ],
         },
         _local_edit_entry(),

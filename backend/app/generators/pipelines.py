@@ -21,6 +21,7 @@ import gc
 import inspect
 import io
 import json
+import math
 import re
 import subprocess
 import sys
@@ -346,6 +347,10 @@ def weights(repo: str) -> Weights | None:
     return found
 
 
+_EDIT_BF16 = ("img_in", "txt_in", "time_text_embed", "transformer_blocks.0.img_mod",
+              "norm_out", "proj_out")
+
+
 def _quantized_edit_weights(repo: str) -> Weights:
     from ..engine.weights import Tensor, device_bytes, read_header
 
@@ -380,7 +385,9 @@ def _quantized_edit_weights(repo: str) -> Weights:
                 raise ValueError("a component's safetensors header is empty")
             part = name.split("/", 1)[0]
             quantized = part in {"transformer", "text_encoder"}
+            keep = tuple(f"{key}." for key in _EDIT_BF16) if part == "transformer" else ()
             size = sum(device_bytes([tensor], "4bit" if quantized and
+                                    not tensor.name.startswith(keep) and
                                     tensor.dtype in _FLOAT_DTYPES and
                                     not tensor.name.endswith("lm_head.weight") else "none")
                        for tensor in tensors)
@@ -436,15 +443,17 @@ class Plan:
     placement: Placement
     warnings: list[str] = field(default_factory=list)
     quantization: Literal["none", "4bit"] = "none"
+    resident_bytes: int = 0
 
 
-def plan(repo: str, *, working: int, offloadable: bool = True,
+def plan(repo: str, *, working: int, offloadable: bool = True, preencode: bool = False,
          sizes: Weights | None = None, device: Device | None = None) -> Plan:
     """Where `repo` loads on this device, or DoesNotFit.
 
     On the GPU when its weights plus `working` plus 1 GiB fit the free memory;
     with Diffusers model offload when its largest component plus `working` fits
-    there. Its host loading peak must fit RAM; by default that is the full bf16
+    there. For edits the VAE encodes references before denoising and stays on
+    the device alongside the transformer. The host peak defaults to the full bf16
     pipeline. A streamed quantized load checks its transient device peak before
     offload too. A cached model whose size cannot be read loads with a warning that
     it was not sized; an uncached one is sized from the Hub or refused.
@@ -464,7 +473,11 @@ def plan(repo: str, *, working: int, offloadable: bool = True,
         raise DoesNotFit(f"{repo} needs {_gb(sizes.download)} of disk to download and this "
                          f"device has {_gb(device.disk)} free.")
     on_gpu = sizes.total + working + HEADROOM
-    offloaded = sizes.largest + working + HEADROOM
+    resident = sizes.largest
+    if preencode:
+        resident = sizes.components.get("vae", 0) + max(
+            (size for key, size in sizes.components.items() if key != "vae"), default=0)
+    offloaded = resident + working + HEADROOM
     from .vram import HOST_SAFETY
 
     host_need = int((sizes.host_peak if sizes.host_peak is not None else sizes.total)
@@ -475,10 +488,11 @@ def plan(repo: str, *, working: int, offloadable: bool = True,
         raise DoesNotFit(f"{repo} needs {_gb(sizes.load_peak + HEADROOM)} of GPU memory "
                          f"while loading before model offload; this device has {_gb(vram)}.")
     if mode != "on" and vram is not None and on_gpu <= vram and host_fits:
-        return Plan("gpu")
+        return Plan("gpu", resident_bytes=sizes.total)
     if offloadable and mode != "off" and vram is not None and offloaded <= vram and host_fits:
         return Plan("offload", [f"{repo} needs {_gb(on_gpu)} of GPU memory and "
-                                f"{_gb(vram)} is free, so it ran with model offload (slower)."])
+                                f"{_gb(vram)} is free, so it ran with model offload (slower)."],
+                    resident_bytes=resident)
     if mode == "on" and vram is None:
         return Plan("offload")
     if not host_fits and vram is not None and (on_gpu <= vram or offloaded <= vram):
@@ -495,15 +509,15 @@ def plan(repo: str, *, working: int, offloadable: bool = True,
 def _edit_plan(repo: str, *, working: int) -> Plan:
     device = device_memory()
     try:
-        return plan(repo, working=working, device=device)
+        return plan(repo, working=working, device=device, preencode=True)
     except DoesNotFit:
         if not device.cuda or settings.local_quant not in {"4bit", "nunchaku"}:
             raise
     sizes = _quantized_edit_weights(repo)
-    decided = plan(repo, working=working, sizes=sizes, device=device)
+    decided = plan(repo, working=working, sizes=sizes, device=device, preencode=True)
     decided.quantization = "4bit"
     decided.warnings.append(
-        f"{repo} ran with bitsandbytes NF4 on transformer and text_encoder, bf16 on "
+        f"{repo} ran with bitsandbytes NF4 on transformer blocks and text_encoder, bf16 on "
         f"other weights, placement={decided.placement}; bf16 did not fit this device.")
     return decided
 
@@ -512,7 +526,8 @@ def _edit_plan(repo: str, *, working: int) -> Plan:
 _PIPES: dict[str, Any] = {"image": None, "image_variant": None, "edit": None,
                           "edit_inpaint": None, "video": None, "video_mode": None,
                           "video_engine": None, "image_speed": False, "edit_speed": False,
-                          "video_speed": False, "edit_warnings": [], "edit_quantization": "none"}
+                          "video_speed": False, "edit_warnings": [], "edit_quantization": "none",
+                          "edit_resident_bytes": 0}
 _RESIDENT_KEYS = ("image", "edit", "video")
 _NF4_SPEED_REFUSAL = ("Speed mode is unavailable with the NF4 edit fallback: Lightning's "
                       "additional memory is not included in its fit check. Turn speed mode off.")
@@ -559,7 +574,7 @@ def evict() -> None:
         return
     _PIPES.update(image=None, image_variant=None, edit=None, edit_inpaint=None,
                   video=None, video_mode=None, video_engine=None, edit_warnings=[],
-                  edit_quantization="none")
+                  edit_quantization="none", edit_resident_bytes=0)
     free_memory()
     _vram_line("evict")
     import torch
@@ -876,9 +891,19 @@ def _forward_multimodal_types(pipe: Any) -> None:
         forward_types, with_kwargs=True)
 
 
+def _resident_edit_fits(working: int) -> bool:
+    from .vram import allocated_bytes, free_vram_bytes
+
+    resident = _PIPES["edit_resident_bytes"]
+    if not resident:
+        return True
+    free = free_vram_bytes()
+    return free is None or max(0, resident - allocated_bytes()) + working + HEADROOM <= free
+
+
 def get_edit_pipe(*, working: int, warnings: list[str] | None = None,
                   report: LoadReporter | None = None, speed: bool = False) -> Any:
-    if _PIPES["edit"] is not None:
+    if _PIPES["edit"] is not None and _resident_edit_fits(working):
         if speed:
             _require_speed("edit")
         if warnings is not None:
@@ -903,6 +928,7 @@ def get_edit_pipe(*, working: int, warnings: list[str] | None = None,
         from .local_image import _bnb_config
 
         transformer = _bnb_config("diffusers", "4bit")
+        transformer.llm_int8_skip_modules = list(_EDIT_BF16)
         text_encoder = _bnb_config("transformers", "4bit")
         text_encoder.llm_int8_skip_modules = ["lm_head"]
         extra = {"quantization_config": diffusers.PipelineQuantizationConfig(
@@ -922,6 +948,10 @@ def get_edit_pipe(*, working: int, warnings: list[str] | None = None,
     _PIPES["edit"] = pipe
     _PIPES["edit_warnings"] = decided.warnings
     _PIPES["edit_quantization"] = decided.quantization
+    _PIPES["edit_resident_bytes"] = decided.resident_bytes
+    if not _resident_edit_fits(working):
+        raise DoesNotFit(f"{model} loaded but has insufficient GPU memory for this edit. "
+                         "Reduce the output size or number of references.")
     return pipe
 
 
@@ -1170,16 +1200,30 @@ def generate_image(variant: str, *, prompt: str, negative: str, seed: int, steps
         return image
 
 
+def edit_dimensions(width: int, height: int, *, side: int = 1024) -> tuple[int, int]:
+    ratio = width / height
+    target_width = math.sqrt(side * side * ratio)
+    return round(target_width / 32) * 32, round(target_width / ratio / 32) * 32
+
+
 def edit_image(images: list[Image.Image], *, prompt: str, negative: str, seed: int, steps: int,
                guidance: float, speed: bool, cb: ProgressCb, warnings: list[str] | None = None,
-               report: LoadReporter | None = None) -> Image.Image:
+               report: LoadReporter | None = None, width: int | None = None,
+               height: int | None = None) -> Image.Image:
     """An instruction edit of 1-3 images with the edit model."""
     from .vram import working_bytes
 
     first = images[0]
+    explicit_size = width is not None or height is not None
+    if explicit_size and (width is None or height is None):
+        raise ValueError("Edit output dimensions require both width and height.")
+    output_width, output_height = (
+        (width, height) if width is not None and height is not None
+        else edit_dimensions(*images[-1].size))
+    reference_pixels = sum(math.prod(edit_dimensions(*image.size)) for image in images)
     with GPU_LOCK:
-        pipe = get_edit_pipe(working=working_bytes(first.width, first.height,
-                                                   sum(i.width * i.height for i in images)),
+        pipe = get_edit_pipe(working=working_bytes(output_width, output_height,
+                                                   reference_pixels),
                              warnings=warnings, report=report, speed=speed)
         if report is not None:
             report.stage("ready")
@@ -1190,7 +1234,9 @@ def edit_image(images: list[Image.Image], *, prompt: str, negative: str, seed: i
         call: dict[str, Any] = {
             "image": images if len(images) > 1 else first, "prompt": prompt,
             "num_inference_steps": steps, "generator": _generator(seed),
-            "callback_on_step_end": _step_callback(cb, steps, first.width, first.height)}
+            "callback_on_step_end": _step_callback(cb, steps, output_width, output_height)}
+        if explicit_size:
+            call.update(width=output_width, height=output_height)
         _cfg_call(sig, call, guidance, negative)
         out = _finished(pipe, pipe(**call))
         image = out.images[0]

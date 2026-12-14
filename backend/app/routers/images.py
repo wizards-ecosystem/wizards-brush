@@ -132,10 +132,10 @@ def common_params(p: dict, kind: str) -> dict:
     if device == "a100":
         from ..generators import variants
 
-        # image_edit has no picker — it is a separate model — so it resolves to
-        # the lane default and behaves exactly as before.
         remote_variant = variants.get(p.get("model_variant"), lane="colab")
-        family = family_key(variants.repo_of(remote_variant))
+        model = (settings.qwen_edit_model if row.operation in {"edit", "inpaint"}
+                 else variants.repo_of(remote_variant))
+        family = family_key(model)
         if kind == "image_colab":
             group, def_guidance, def_steps = (remote_variant.steps_group,
                                               remote_variant.guidance,
@@ -175,8 +175,17 @@ def common_params(p: dict, kind: str) -> dict:
     # Inpaint always returns the source canvas: an aspect picker would imply it
     # can change framing while simultaneously promising to preserve unmasked
     # pixels, which is impossible. Img2img may still deliberately crop.
-    aspect = ("Match input" if kind in {JobKind.inpaint.value, JobKind.inpaint_remote.value}
-              else p.get("aspect", "1:1"))
+    if kind in {JobKind.inpaint.value, JobKind.inpaint_remote.value}:
+        aspect = "Match input"
+    else:
+        aspect = p.get("aspect", "Match input" if kind == JobKind.image_edit.value else "1:1")
+    if (kind == JobKind.image_edit.value and p.get("input_fidelity") == "high"
+            and aspect != "Match input"):
+        from ..problems import RequestError
+
+        raise RequestError(400, "input_fidelity 'high' preserves the source canvas. "
+                                "Use aspect 'Match input' or input_fidelity 'standard'.",
+                           code="invalid_request", field="aspect")
     if aspect == "Custom":
         cw, ch = as_int(p.get("width"), 0, 0, 8192), as_int(p.get("height"), 0, 0, 8192)
         if not cw and not ch:
@@ -377,8 +386,12 @@ def build_params(kind: str, raw: dict, image_paths: Sequence[str] = (),
         outpaint_extras(params, raw)
     if edit is not None:
         assert path_of is not None, "an edit with references needs path_of"
-        return attach_references(kind, params, edit, path_of)
-    return attach_inputs(kind, params, image_paths, mask_path)
+        params = attach_references(kind, params, edit, path_of)
+    else:
+        params = attach_inputs(kind, params, image_paths, mask_path)
+    if kind == JobKind.image_edit.value:
+        _size_remote_edit(params)
+    return params
 
 
 def edit_model(kind: str, params: dict) -> str:
@@ -431,6 +444,31 @@ def attach_references(kind: str, params: dict, edit: EditRequest,
                      f"it is {written}",
                 code="invalid_request", field="prompt")
     return params
+
+
+def _size_remote_edit(params: dict) -> None:
+    from PIL.ExifTags import Base
+
+    from ..generators.pipelines import edit_dimensions
+    from ..problems import RequestError
+
+    paths = params["image_paths"]
+    if params.get("input_fidelity") == "high":
+        with Image.open(paths[0]) as source:
+            params["width"], params["height"] = source.size
+        return
+    for index, path in enumerate(paths, 1):
+        with Image.open(path) as source:
+            width, height = source.size
+            if source.getexif().get(Base.Orientation) in {5, 6, 7, 8}:
+                width, height = height, width
+        if 0 in edit_dimensions(width, height, side=384):
+            raise RequestError(400, f"Image {index} is too narrow or tall for Qwen edit. "
+                                    "Crop or pad the image before submitting.",
+                               code="invalid_request", field="inputs")
+        if index == len(paths) and params["aspect"] == "Match input":
+            params["width"], params["height"] = edit_dimensions(width, height)
+    params["output_size"] = [params["width"], params["height"]]
 
 
 def _match_input_dimensions(params: dict, image: Image.Image, model: str) -> tuple[int, int]:
@@ -922,11 +960,13 @@ def _remote_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
         _model_prompt(params, written, plan, family_key(settings.qwen_edit_model)), params)
     cb(0.05, "editing …")
     warnings = _reference_warnings(params)
+    output_size = ({"width": int(params["width"]), "height": int(params["height"])}
+                   if params.get("output_size") else {})
     raw = pipelines.edit_image(
         sources, prompt=model_prompt, negative=negative, seed=seed,
         steps=int(params.get("steps", 30)), guidance=float(params.get("guidance", 4.0)),
         speed=bool(params.get("speed_mode", False)), warnings=warnings,
-        report=load_reporter(job_id, "image_edit"),
+        report=load_reporter(job_id, "image_edit"), **output_size,
         cb=lambda f, m, preview=None: cb(0.05 + 0.85 * f, m, preview=preview))
     gen_w, gen_h = raw.size
     img, post = apply_image_post(raw, params, cb, start=0.9, end=1.0, warnings=warnings,
@@ -936,6 +976,7 @@ def _remote_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
                       negative_prompt=negative,
                       width=gen_w, height=gen_h, post=post, warnings=warnings,
                       model=settings.qwen_edit_model, remote=True,
+                      aspect=params.get("aspect") if output_size else "Match input",
                       input_fidelity=params.get("input_fidelity", "standard"),
                       background=params.get("background", "opaque"),
                       **_reference_meta(plan, model_prompt, identity))

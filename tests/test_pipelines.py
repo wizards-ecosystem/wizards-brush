@@ -30,7 +30,7 @@ def _auto_offload(monkeypatch):
     yield
     pipelines._PIPES.update(image=None, image_variant=None, edit=None, edit_inpaint=None,
                             video=None, video_mode=None, video_engine=None, edit_warnings=[],
-                            edit_quantization="none")
+                            edit_quantization="none", edit_resident_bytes=0)
 
 
 @pytest.mark.parametrize("supports_types, has_processor", [(True, True), (False, True), (True, False)])
@@ -105,6 +105,7 @@ def test_qwen_image_is_refused_on_a_16_gb_card_with_20_gb_of_ram_naming_both():
 def test_a_model_that_fits_loads_on_the_gpu():
     decided = pipelines.plan("Qwen/Qwen-Image-2512", working=2 * GIB, sizes=QWEN, device=A100)
     assert decided.placement == "gpu" and decided.warnings == []
+    assert decided.resident_bytes == QWEN.total
 
 
 def test_quantized_edit_sizes_keep_embeddings_heads_and_download_bytes(monkeypatch, tmp_path):
@@ -128,15 +129,20 @@ def test_quantized_edit_sizes_keep_embeddings_heads_and_download_bytes(monkeypat
             "lm_head.weight": {"dtype": "BF16", "shape": [64, 64],
                                "data_offsets": [16384, 24576]},
         }
+        if part == "transformer":
+            for slot, name in enumerate(("proj_out", "transformer_blocks.0.img_mod.1",
+                                         "transformer_blocks.1.img_mod.1"), 3):
+                tensors[f"{name}.weight"] = {"dtype": "BF16", "shape": [64, 64],
+                                             "data_offsets": [slot * 8192, (slot + 1) * 8192]}
         header = json.dumps(tensors).encode()
         (folder / "model.safetensors").write_bytes(struct.pack("<Q", len(header)) + header)
     monkeypatch.setattr(pipelines, "_local_snapshot", lambda repo: snap)
     found = pipelines._quantized_edit_weights("Qwen/edit")
     expected = int(4096 * (0.5 + 4 / 64) + 2 * 8192)
-    assert found.components == {"transformer": expected, "text_encoder": expected,
+    assert found.components == {"transformer": expected * 2, "text_encoder": expected,
                                 "vae": 24576}
     assert found.download == 0
-    assert found.host_peak == found.total + 24576
+    assert found.host_peak == found.total + 6 * 8192
     assert found.load_peak == found.total + 8192
     all_tensors = read_header(snap / "text_encoder/model.safetensors")
     assert found.components["text_encoder"] > device_bytes(all_tensors, "4bit")
@@ -161,12 +167,15 @@ def test_edit_falls_back_to_sized_nf4_only_when_bf16_cannot_fit(monkeypatch):
     monkeypatch.setattr(pipelines, "device_memory", lambda: L4)
     decided = pipelines._edit_plan("Qwen/edit", working=9 * GIB)
     assert decided.placement == "offload" and decided.quantization == "4bit"
+    assert decided.resident_bytes == 11 * GIB + GIB // 4
     assert any("NF4" in warning and "transformer" in warning for warning in decided.warnings)
     assert calls == ["Qwen/edit"]
+    with pytest.raises(DoesNotFit, match="offloaded"):
+        pipelines._edit_plan("Qwen/edit", working=10 * GIB)
     monkeypatch.setattr(settings, "local_quant", "none")
     with pytest.raises(DoesNotFit):
         pipelines._edit_plan("Qwen/edit", working=9 * GIB)
-    assert calls == ["Qwen/edit"]
+    assert calls == ["Qwen/edit"] * 2
 
 
 def test_quantized_pipeline_loading_peak_must_fit_before_offload():
@@ -223,11 +232,14 @@ def test_edit_loader_forwards_component_quantization_and_repeats_provenance(
     import sys
     from types import SimpleNamespace
 
-    from backend.app.generators import local_image
+    from backend.app.generators import local_image, vram
 
     calls = []
     notes = [f"precision={quantization}; placement={placement}"]
-    decided = pipelines.Plan(placement, notes, quantization)
+    decided = pipelines.Plan(placement, notes, quantization, (16 if placement == "gpu" else 8) * GIB)
+    allocated = 16 * GIB if placement == "gpu" else 0
+    monkeypatch.setattr(vram, "allocated_bytes", lambda: allocated)
+    monkeypatch.setattr(vram, "free_vram_bytes", lambda: 22 * GIB - allocated)
     monkeypatch.setattr(settings, "edit_lightning_lora", "lightx2v/Qwen-Image-Edit-2511-Lightning")
     monkeypatch.setattr(pipelines, "_edit_plan", lambda *args, **kwargs: decided)
     monkeypatch.setattr(base, "claim_device", lambda owner: calls.append(("claim", owner)))
@@ -265,6 +277,22 @@ def test_edit_loader_forwards_component_quantization_and_repeats_provenance(
         pipe = pipelines.get_edit_pipe(working=2 * GIB, warnings=warnings)
         later: list[str] = []
         assert pipelines.get_edit_pipe(working=2 * GIB, warnings=later) is pipe
+        if placement == "gpu":
+            assert pipelines._resident_edit_fits(5 * GIB)
+            allocated += GIB
+            assert not pipelines._resident_edit_fits(5 * GIB)
+
+            def refuse(repo, *, working):
+                assert working == 12 * GIB
+                raise DoesNotFit("larger request")
+
+            fake.setattr(pipelines, "_edit_plan", refuse)
+            with pytest.raises(DoesNotFit, match="larger request"):
+                pipelines.get_edit_pipe(working=12 * GIB)
+            assert pipelines.get_edit_pipe(working=2 * GIB) is pipe
+        else:
+            assert pipelines.get_edit_pipe(working=12 * GIB) is pipe
+            assert calls.count(("offload",)) == 1
     assert warnings == later == notes
     assert [item[0] for item in calls].count("load") == 1
     stages = [item[0] for item in calls]
@@ -276,6 +304,9 @@ def test_edit_loader_forwards_component_quantization_and_repeats_provenance(
     if quantization == "4bit":
         mapping = kwargs["quantization_config"].quant_mapping
         assert mapping["transformer"].library == "diffusers"
+        assert set(mapping["transformer"].llm_int8_skip_modules) == {
+            "img_in", "txt_in", "time_text_embed", "transformer_blocks.0.img_mod",
+            "norm_out", "proj_out"}
         assert mapping["text_encoder"].library == "transformers"
         assert mapping["text_encoder"].llm_int8_skip_modules == ["lm_head"]
         assert kwargs["low_cpu_mem_usage"] is True and ("offload",) in calls
@@ -723,3 +754,52 @@ def test_a_model_that_fits_the_gpu_but_not_host_ram_is_refused_naming_ram(monkey
     with pytest.raises(DoesNotFit, match=r"loads through host RAM and needs .* of it; "
                                          r"this device has 12\.0 GiB of host RAM"):
         pipelines.plan("Qwen/Qwen-Image-2512", working=2 * GIB, sizes=QWEN, device=card)
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("source_sizes, resized_pixels, native_output", [
+    ([(1254, 1254), (836, 1881)], 2080768, (672, 1536)),
+    ([(600, 600), (400, 900)], 2080768, (672, 1536)),
+    ([(1254, 1254), (836, 1881), (1254, 1254)], 3129344, (1024, 1024)),
+])
+def test_edit_geometry_sizes_memory_and_previews_without_changing_legacy_calls(
+        monkeypatch, explicit, source_sizes, resized_pixels, native_output):
+    from types import SimpleNamespace
+
+    from backend.app.generators.vram import working_bytes
+
+    sources = [Image.new("RGB", size) for size in source_sizes]
+    expected: tuple[int, int] = (768, 1152) if explicit else native_output
+    calls: list[dict] = []
+    claims: list[dict] = []
+    previews: list[tuple[int, int]] = []
+
+    class Edit:
+        def __call__(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(images=[Image.new("RGB", expected)])
+
+    def get_pipe(**kwargs):
+        claims.append(kwargs)
+        return Edit()
+
+    def callback(cb, steps, width, height):
+        previews.append((width, height))
+        return
+
+    monkeypatch.setattr(pipelines, "get_edit_pipe", get_pipe)
+    monkeypatch.setattr(pipelines, "_step_callback", callback)
+    monkeypatch.setattr(pipelines, "_generator", lambda seed: None)
+    monkeypatch.setattr(pipelines, "free_memory", lambda: None)
+    result = pipelines.edit_image(sources, prompt="a coat", negative="", seed=1, steps=20,
+                                 guidance=4, speed=False, cb=lambda *a, **kw: None,
+                                 width=expected[0] if explicit else None,
+                                 height=expected[1] if explicit else None)
+    assert result.size == expected
+    assert previews == [expected]
+    assert claims[0]["working"] == working_bytes(expected[0], expected[1], resized_pixels)
+    if explicit:
+        assert (calls[0]["width"], calls[0]["height"]) == expected
+    else:
+        assert "width" not in calls[0] and "height" not in calls[0]
+    assert pipelines.edit_dimensions(836, 1881) == (672, 1536)

@@ -81,7 +81,8 @@ class JobInputs(BaseModel):
     references: dict[str, Binding] = Field(
         default_factory=dict,
         description="Edit kinds: role (identity, outfit, pose, scene, style) -> asset ids in "
-                    "order, or {reference_set, revision?}. A preset request may also fill "
+                    "order, or {reference_set, revision?, asset_ids?} for an ordered subset "
+                    "of that role without losing the profile. A preset request may also fill "
                     "the roles its preset declares.")
     reference_sets: dict[str, ReferenceSetBinding] = Field(
         default_factory=dict,

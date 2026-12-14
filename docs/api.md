@@ -357,10 +357,9 @@ POST /api/jobs {"kind": "image_edit", "params": {"prompt": "x"}}
 
 The two edit kinds, `image_edit` (Remote GPU) and `image_edit_local`, take
 references by role in `inputs.references`, beside at most one image to edit in
-`inputs.images`. A request with references and no image to edit is valid: the
-model makes a new image from them, sized by `aspect` (locally) or by the first
-reference (Remote GPU). The roles are `identity`, `outfit`, `pose`, `scene`
-and `style`. Each takes a list of asset ids or a reference set,
+`inputs.images`. With references alone, the model makes a new image from them.
+Both kinds accept `aspect` for this. The roles are `identity`, `outfit`, `pose`,
+`scene` and `style`. Each takes a list of asset ids or a reference set,
 `{"reference_set": id, "revision": n}`; without `revision` the set's current
 revision is used and recorded. A set must be bound to its own role: a
 character to `identity`, an outfit to `outfit`, a style to `style`, a scene to
@@ -374,10 +373,25 @@ POST /api/jobs
                            "outfit": {"reference_set": 9}}}}
 ```
 
+For `image_edit`, the default `"Match input"` follows the **last** image sent
+to Qwen, at about one megapixel with each side rounded to a multiple of 32.
+Choose an aspect ratio or pass `{"aspect":"Custom","width":768,"height":1152}`
+in `params` (or `settings` for a preset) to set the framing independently.
+The job records `output_size` before finishing. High fidelity requires
+`"Match input"` and keeps the first image's original canvas.
+
+For an ordered subset, use a binding such as
+`{"reference_set": 7, "revision": 2, "asset_ids": [31, 18]}`. Each id must
+occur exactly once in that role at that revision. Omit `asset_ids` for the
+entire role. An empty selection, duplicate id, missing member or ambiguous
+entry is refused before submission. Selection changes the candidates used
+for generation. The profile and the set used to score character identity
+stay the same.
+
 How many images a model takes is fixed: FLUX.2 klein takes 4, the Remote GPU
 edit model 3. The image to edit takes the first slot, every role present
 takes one (its first entry), and any slots left go to further `identity`
-references in the set's order (the first entries are the canonical ones). When the roles do not
+references in the selected order, defaulting to set order. When the roles do not
 fit, the request is `400 over_capacity` with `state: {capacity, needed}`;
 nothing is dropped to make it fit. `input_fidelity: "high"` cannot be combined
 with references. A set entry that is trashed, deleted or missing from disk is
@@ -773,7 +787,7 @@ POST /api/jobs
 | `styles`, `enhance`, `notes` | The preset's style ids to use; its declared enhancement text on or off; text for a `{{notes}}` placeholder. Without a preset, `style_fragments` (`[{id, text}]`) follow the prompt. |
 | `settings` | Explicit overrides, named like the kind's controls. Validated strictly and never clamped. |
 | `finish` | Ordered finishing steps; replaces the preset's. |
-| `inputs` | `images`, `mask`, `last_frame` and `references`. Only the `edit` operation takes references: asset ids or `{reference_set, revision}` per role the preset declares or per semantic role, allocated as in [Editing with references by role](#editing-with-references-by-role). Other operations refuse them. |
+| `inputs` | `images`, `mask`, `last_frame` and `references`. Only the `edit` operation takes references: asset ids or `{reference_set, revision?, asset_ids?}` per role the preset declares or per semantic role, allocated as in [Editing with references by role](#editing-with-references-by-role). Other operations refuse them. |
 | `target`, `allow_remote` | `local`, `remote` or `auto` (default). Auto prefers a ready local target and uses a connected session host only when `allow_remote` is true. Nothing here ever starts or rents hardware. |
 | `seed` | Omit for a random seed. |
 | `expected_plan_hash` | On submit: the `execution_plan_hash` you previewed. |
@@ -1226,8 +1240,9 @@ it. `references` and `settings` are handled per role and per key:
 
 Reference roles are `identity`, `outfit`, `pose`, `scene`, `style`, `lighting`,
 `composition` and `base`. A role is a list of live image asset ids or
-`{"reference_set": id, "revision": n}`; a set without a revision is pinned to its
-current head in the state. A role listed in `intent.keep` cannot also be
+a [set binding](#editing-with-references-by-role). The state pins the set's
+current revision when omitted and inherits any ordered `asset_ids` selection.
+A role listed in `intent.keep` cannot also be
 replaced or cleared by the same turn, and an empty list is refused, so every
 request has one meaning. "Keep the character" is answerable from the parent's
 stored state.

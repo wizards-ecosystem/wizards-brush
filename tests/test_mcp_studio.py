@@ -457,6 +457,26 @@ def test_a_character_saves_from_the_short_form_and_reports_unusable_faces(client
         assert "'identity' role" in problem["suggestions"][1]
 
 
+@pytest.mark.parametrize("requested, expected", [
+    ({}, [672, 1536]),
+    ({"width": 768, "height": 1152}, [768, 1152]),
+])
+def test_qwen_geometry_mcp_and_http_preview_agree_without_queueing(client, enqueued,
+                                                                  requested, expected):
+    portrait, body = _image(size=(1254, 1254)), _image(size=(836, 1881))
+    request = {"kind": "image_edit", "params": {"prompt": "a new outfit", "seed": 17, **requested},
+               "inputs": {"references": {"identity": [portrait, body]}}, "dry_run": True}
+    response = client.post("/api/jobs", json=request)
+    assert response.status_code == 200, response.text
+    mcp = _ok("run", {"request": request, "full": True})
+    assert mcp["params"] == response.json()["params"]
+    assert mcp["params"]["output_size"] == expected
+    assert [mcp["params"]["width"], mcp["params"]["height"]] == expected
+    assert [entry["asset_id"] for entry in mcp["params"]["reference_plan"]] == [portrait, body]
+    assert str(settings.images_dir) not in json.dumps(mcp)
+    assert enqueued == []
+
+
 def test_reference_sets_match_http_and_conflicts_lose_nothing(client):
     ids = [_image((n * 90, 40, 40)) for n in range(2)]
     definition = {"roles": [{"role": "product", "entries": [{"asset_id": i} for i in ids]}]}
@@ -476,6 +496,136 @@ def test_reference_sets_match_http_and_conflicts_lose_nothing(client):
     _ok("references", {"action": "archive", "reference_set": saved["id"]})
     listed = _ok("references", {})["reference_sets"]
     assert saved["id"] not in [s["id"] for s in listed]
+
+
+@pytest.mark.parametrize("form", ["kind", "preset"])
+def test_mcp_character_subset_direct_preview_retains_canonical_profile(client, enqueued, form):
+    faces = [_image((20 + n, 30, 40)) for n in range(4)]
+    character = _set("character", "identity", faces, "dark curly hair")
+    selected = [faces[2], faces[0]]
+    inputs = {"references": {"identity": {"reference_set": character["id"],
+                                          "revision": 1, "asset_ids": selected}}}
+    request = ({"kind": "image_edit_local", "params": {"prompt": "a new coat", "seed": 7}}
+               if form == "kind" else {"operation": "edit", "prompt": "a new coat", "seed": 7,
+                    "model": model_resource_id(settings.local_image_model_klein)})
+    before = len(db.list_jobs(limit=100_000))
+    response = client.post("/api/jobs", json={**request, "inputs": inputs, "dry_run": True})
+    assert response.status_code == 200, response.text
+    preview = _ok("run", {"request": {**request, "inputs": inputs, "dry_run": True}, "full": True})
+    params = (preview["params"] if form == "kind" else preview["plan"]["effective_params"])
+    assert [entry["asset_id"] for entry in params["reference_plan"]] == selected
+    assert params["identity_ref"] == {"reference_set": character["id"], "revision": 1}
+    assert params["reference_prompts"] == {"identity": "dark curly hair"}
+    assert "dark curly hair" in params["model_prompt"]
+    assert len(db.list_jobs(limit=100_000)) == before and enqueued == []
+
+
+def test_mcp_character_subset_turn_pins_inherits_and_replays(client, enqueued, monkeypatch):
+    from backend.app import sessions
+
+    faces = [_image((30 + n, 7, 9)) for n in range(4)]
+    character = _set("character", "identity", faces, "dark curly hair")
+    selected = [faces[2], faces[0]]
+    looked_up = []
+
+    def character_lookup(set_id, revision):
+        looked_up.append((set_id, revision))
+
+    monkeypatch.setattr(sessions, "_character_adapters", character_lookup)
+    sid = _ok("session", {"action": "start", "body": {"title": "Subset"}})["id"]
+    body = {"text": "a new coat", "compile": True, "dry_run": True,
+            "intent": {"operation": "generate", "references": {"identity": {
+                "reference_set": character["id"], "asset_ids": selected}}},
+            "state": {"settings": {"backend": "local", "seed": 7, "finish": "none"}}}
+    before = len(db.list_jobs(limit=100_000))
+    preview = _ok("turn", {"session_id": sid, "body": body, "full": True})
+    binding = {"reference_set": character["id"], "revision": 1, "asset_ids": selected}
+    assert preview["state"]["references"]["identity"] == binding
+    assert preview["compiled"]["jobs"][0]["inputs"]["references"]["identity"] == binding
+    params = preview["compiled"]["execution"][0]["params"]
+    assert [e["asset_id"] for e in params["reference_plan"]] == selected
+    assert looked_up and set(looked_up) == {(character["id"], 1)}
+    assert len(db.list_jobs(limit=100_000)) == before and enqueued == []
+    http = client.post(f"/api/sessions/{sid}/turns", json=body)
+    assert http.status_code == 200 and http.json()["compiled"] == preview["compiled"]
+    request = {**body, "dry_run": False, "request_id": f"subset-{uuid.uuid4().hex}"}
+    made = _ok("turn", {"session_id": sid, "body": request, "wait": False, "full": True})
+    newer = {"roles": [{"role": "identity", "entries": [{"asset_id": faces[1]}]}],
+             "profile": {"prompt": "new description"}}
+    references.update(character["id"], newer, base_revision=1)
+    replay = _ok("turn", {"session_id": sid, "body": request, "wait": False, "full": True})
+    assert replay["duplicate"] and replay["compiled"] == made["compiled"]
+    inherited = _ok("turn", {"session_id": sid, "body": {
+        "parent_id": made["id"], "text": "another coat", "dry_run": True,
+        "intent": {"operation": "generate", "keep": ["identity"]}}, "full": True})
+    assert inherited["state"]["references"]["identity"] == binding
+    assert inherited["compiled"]["execution"][0]["params"]["identity_ref"] == {
+        "reference_set": character["id"], "revision": 1}
+    assert len(enqueued) == 1
+
+
+@pytest.mark.parametrize("case", [
+    "empty", "duplicate", "nonmember", "wrong_role", "later_revision", "ambiguous"])
+@pytest.mark.parametrize("tool", ["run", "preset", "turn"])
+def test_mcp_character_subset_refuses_invalid_selection_before_writes(client, enqueued, case, tool):
+    first, other, newer = _image(), _image(), _image()
+    entries: list[dict[str, Any]] = [{"asset_id": first}]
+    if case == "ambiguous":
+        entries.append({"asset_id": first, "note": "second use", "mask_id": other})
+    character = references.create(f"Subset {uuid.uuid4().hex}", {"roles": [
+        {"role": "identity", "entries": entries},
+        {"role": "outfit", "entries": [{"asset_id": other}]}]})
+    references.update(character["id"], {"roles": [
+        {"role": "identity", "entries": [{"asset_id": first}, {"asset_id": newer}]},
+        {"role": "outfit", "entries": [{"asset_id": other}]}]}, base_revision=1)
+    selected = {"empty": [], "duplicate": [first, first], "nonmember": [99999999],
+                "wrong_role": [other], "later_revision": [newer], "ambiguous": [first]}[case]
+    binding = {"reference_set": character["id"], "revision": 1, "asset_ids": selected}
+    before_jobs = len(db.list_jobs(limit=100_000))
+    before_sessions = [s["id"] for s in _ok("session", {"action": "list"})["sessions"]]
+    args = ({"request": {"kind": "image_edit_local", "params": {"prompt": "a coat"},
+                         "inputs": {"references": {"identity": binding}}}, "wait": False}
+            if tool == "run" else {"body": {"text": "a coat", "intent": {
+                "operation": "generate", "references": {"identity": binding}}}, "wait": False})
+    if tool == "preset":
+        args = {"request": {"operation": "edit", "prompt": "a coat",
+            "model": model_resource_id(settings.local_image_model_klein),
+            "inputs": {"references": {"identity": binding}}}, "wait": False}
+    problem = _problem(_call("run" if tool == "preset" else tool, args))
+    origin = "intent" if tool == "turn" else "inputs"
+    assert f"{origin}.references.identity" in problem["field"]
+    if case != "empty":
+        assert problem["field"].startswith(f"{origin}.references.identity.asset_ids")
+    if case == "ambiguous":
+        assert problem["field"].endswith("asset_ids[0]")
+        assert "more than once" in problem["detail"]
+    assert len(db.list_jobs(limit=100_000)) == before_jobs and enqueued == []
+    assert [s["id"] for s in _ok("session", {"action": "list"})["sessions"]] == before_sessions
+
+
+@pytest.mark.parametrize("source", ["intent", "state"])
+def test_character_subset_role_errors_name_the_binding(client, source):
+    face = _image()
+    character = _set("character", "identity", [face], "")
+    body = {"text": "a coat", "intent": {"operation": "generate"}, "state": {}, "dry_run": True}
+    body[source]["references"] = {"outfit": {"reference_set": character["id"], "asset_ids": [face]}}
+    problem = _problem(_call("turn", {"body": body}))
+    assert problem["code"] == "role_mismatch"
+    assert problem["field"] == f"{source}.references.outfit"
+
+
+def test_character_subset_discovery_and_legacy_repeated_entries(client):
+    assert "asset_ids" in _ok("capabilities", {})["intent"]["turn"]
+    face, other = _image(), _image()
+    character = _set("character", "identity", [face, face, other], "")
+    binding = {"reference_set": character["id"]}
+    request = {"kind": "image_edit_local", "params": {"prompt": "a new coat"},
+               "inputs": {"references": {"identity": binding}}, "dry_run": True}
+    legacy = _ok("run", {"request": request, "full": True})
+    assert [e["asset_id"] for e in legacy["params"]["reference_plan"]] == [face, face, other]
+    binding["asset_ids"] = [other]
+    selected = _ok("run", {"request": request, "full": True})
+    assert [e["asset_id"] for e in selected["params"]["reference_plan"]] == [other]
 
 
 # ---- presets and plans ---------------------------------------------------------------------

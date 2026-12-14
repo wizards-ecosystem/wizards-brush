@@ -210,6 +210,13 @@ def test_colab_is_a_registered_provisioner(fake):
     assert "colab" in provisioners.available()
 
 
+def test_colab_precision_is_independent_of_client(monkeypatch):
+    monkeypatch.setattr(settings, "local_quant", "4bit")
+    monkeypatch.setattr(settings, "colab_quant", "none")
+    assert colab_mod._host_env("test")["LOCAL_QUANT"] == "none"
+    assert settings.local_quant == "4bit"
+
+
 def test_start_ships_this_tree_and_connects_through_the_forward(fake):
     first = provisioners.get_provisioner().start()
     assert first.id == "brush" and first.gpu == "L4"

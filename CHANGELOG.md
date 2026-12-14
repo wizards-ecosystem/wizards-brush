@@ -6,8 +6,23 @@ contributors know which user-facing changes need release notes.
 
 ## Unreleased
 
+### Added
+
+- MCP `run` and `turn` and their HTTP routes accept optional ordered
+  `asset_ids` on a reference set binding. Choose views for generation while
+  keeping the character's profile, adapter lookup and identity scoring.
+- Qwen standard edits support an explicit output aspect or custom dimensions.
+  MCP previews report the native output size when no dimensions are requested.
+- `COLAB_QUANT=none` enables bf16 on a Colab host independently of desktop
+  precision. The default remains `4bit`.
+
 ### Fixed
 
+- Local GPU loads check host RAM against the cached quantized shards. A
+  missing or unreadable cache triggers a fresh check for the larger source.
+- Qwen edit memory checks account for resized reference images and larger
+  requests on a warm pipeline. NF4 keeps the input and output projections
+  and the first block's image modulation and timestep conditioning in bf16.
 - Qwen edit and inpaint preserve multimodal positional information with
   Transformers 5, including when the installed pipeline omits token type IDs.
 - Qwen's requested guidance stays active with an empty negative prompt. Cached

@@ -57,18 +57,32 @@ def root() -> Path:
     return settings.quantized_path
 
 
+def _manifest(path: Path, fields: dict[str, Any]) -> dict[str, Any] | None:
+    try:
+        manifest = json.loads((path / MANIFEST).read_text(encoding="utf-8"))
+        if manifest["identity"] == fields and manifest["files"] and all(
+                (path / name).stat().st_size == size for name, size in manifest["files"].items()):
+            return dict(manifest)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def transit_bytes(fields: dict[str, Any]) -> int | None:
+    manifest = _manifest(root() / slug(fields), fields)
+    if manifest is None:
+        return None
+    return max((size for name, size in manifest["files"].items()
+                if name.endswith(".safetensors")), default=None)
+
+
 def lookup(fields: dict[str, Any]) -> tuple[Path, int] | None:
     """(directory, measured device bytes) of a complete artifact for `fields`, else None."""
     path = root() / slug(fields)
     if not path.is_dir():
         return None
-    try:
-        manifest = json.loads((path / MANIFEST).read_text(encoding="utf-8"))
-        intact = manifest.get("identity") == fields and all(
-            (path / name).stat().st_size == size for name, size in manifest["files"].items())
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        intact = False
-    if not intact:
+    manifest = _manifest(path, fields)
+    if manifest is None:
         logger.warning("discarding an incomplete or mismatched artifact %s", path.name)
         discard(path)
         return None

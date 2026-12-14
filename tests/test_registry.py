@@ -228,6 +228,12 @@ def test_edit_generators_are_honest_about_input_geometry():
     img_aspect = next(c for c in specs["img2img"]["controls"] if c["name"] == "aspect")
     assert img_aspect["default"] == "Match input"
 
+    edit = {c["name"]: c for c in specs["image_edit"]["controls"]}
+    aspect = edit["aspect"]
+    assert aspect["default"] == "Match input" and "Custom" in aspect["options"]
+    rule = aspect["constrained_by"]
+    assert (rule["field"], rule["equals"], rule["value"]) == ("input_fidelity", "high", "Match input")
+
     inpaint = {c["name"]: c for c in specs["inpaint"]["controls"]}
     assert "aspect" not in inpaint, "inpaint returns the source canvas; it cannot change aspect"
     assert inpaint["inpaint_area"]["default"] == "masked area"

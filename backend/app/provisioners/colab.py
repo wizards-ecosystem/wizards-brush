@@ -290,7 +290,7 @@ def _pack(target: Path) -> bool:
 
 def _host_env(token: str) -> dict[str, str]:
     env = {**host_config.deploy_env(), "SESSION_HOST": "true", "WARM_UP": "false",
-           "API_TOKEN": token}
+           "LOCAL_QUANT": settings.colab_quant, "API_TOKEN": token}
     if settings.hf_token:
         env["HF_TOKEN"] = settings.hf_token
     for key, value in env.items():

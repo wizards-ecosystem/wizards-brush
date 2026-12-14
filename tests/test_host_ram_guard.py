@@ -42,6 +42,36 @@ def test_a_gpu_load_holds_its_largest_shard_in_transit():
     assert need == int(5 * GIB * vram.HOST_SAFETY)
 
 
+def test_a_cached_gpu_load_only_streams_the_quantized_shard(monkeypatch):
+    from backend.app.generators import quantcache
+
+    part = _part("transformer", 3 * GIB, 8 * GIB)
+    lay = _layout(part)
+    monkeypatch.setattr(quantcache, "transit_bytes", lambda fields: 2 * GIB)
+    assert local_image._host_need(lay, _plan(Placement.GPU, (part.key,))) == int(
+        2 * GIB * vram.HOST_SAFETY)
+    assert local_image._host_need(lay, _plan(Placement.OFFLOAD, (part.key,))) == int(
+        11 * GIB * vram.HOST_SAFETY)
+
+
+def test_a_cache_miss_rechecks_the_source_shard_before_quantizing(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from backend.app.generators import quantcache
+
+    _quiet(monkeypatch)
+    part = _part("transformer", 3 * GIB, 8 * GIB)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(
+        current_device=lambda: 0)))
+    monkeypatch.setitem(sys.modules, "diffusers", SimpleNamespace(X=object))
+    monkeypatch.setattr(quantcache, "lookup", lambda fields: None)
+    monkeypatch.setattr(vram, "free_host_ram_bytes", lambda: 4 * GIB)
+    rep = SimpleNamespace(stage=lambda *a, **kw: None)
+    with pytest.raises(RuntimeError, match="system RAM"):
+        local_image._load_part("acme/model", part, Placement.GPU, rep, local_files_only=True)
+
+
 def test_an_unquantised_gpu_load_holds_all_of_itself_in_transit():
     transformer = _part("transformer", 3 * GIB, 5 * GIB)
     vae = _part("vae", 8 * GIB, 2 * GIB, quant="none")

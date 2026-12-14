@@ -16,7 +16,7 @@ import threading
 import time
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import AliasChoices, Field, ValidationError, field_validator
 from pydantic_core import PydanticUndefined
@@ -240,6 +240,7 @@ class Settings(BaseSettings):
     colab_cli: str = Field(default="colab", alias="COLAB_CLI")
     colab_gpu: str = Field(default="L4", alias="COLAB_GPU")
     colab_high_mem: bool = Field(default=False, alias="COLAB_HIGH_MEM")
+    colab_quant: Literal["4bit", "none"] = Field(default="4bit", alias="COLAB_QUANT")
     colab_session: str = Field(default="brush", pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$",
                                alias="COLAB_SESSION")
     # A session burns compute units while it exists. The app stops the one it

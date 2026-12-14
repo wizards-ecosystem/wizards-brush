@@ -39,6 +39,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 
 from . import db, log, mask_shapes
+from .edit_references import SetRef
 from .mask_shapes import MaskShape, Resolved
 from .models import Asset, AssetRead, Job, JobRead, JobStatus, Turn, WorkSession
 from .problems import RequestError, as_request_error
@@ -60,13 +61,8 @@ Operation = Literal["generate", "edit", "variations", "inpaint", "outpaint", "up
 TurnStatus = Literal["empty", "queued", "running", "done", "failed", "partial", "canceled"]
 
 
-class SetBinding(BaseModel):
+class SetBinding(SetRef):
     """A role bound to a reference set; the state records the revision used."""
-    model_config = ConfigDict(extra="forbid")
-
-    reference_set: int = Field(ge=1)
-    revision: int | None = Field(default=None, ge=1,
-                                 description="Omit for the set's current head.")
 
 
 AssetIds = Annotated[list[Annotated[int, Field(ge=1)]],
@@ -161,14 +157,16 @@ def _clean_title(title: str) -> str:
 
 
 # ---- references and state ------------------------------------------------------------------
-def _pin(binding: Binding, field: str) -> Binding:
+def _pin(binding: Binding, role: str, field: str) -> Binding:
     """A new binding checked against live assets and existing sets, with a
     reference set's revision made explicit."""
     from . import references
 
     if isinstance(binding, SetBinding):
-        found = references.get(binding.reference_set, binding.revision)
-        return SetBinding(reference_set=binding.reference_set, revision=int(found["revision"]))
+        found = (references.get(binding.reference_set, binding.revision)
+                 if binding.asset_ids is None else
+                 binding.resolve(references.role_entries, role, field=field))
+        return binding.model_copy(update={"revision": int(found["revision"])})
     for index, asset_id in enumerate(binding):
         asset = db.get_asset(asset_id)
         if asset is None:
@@ -189,11 +187,11 @@ def _plain(value: Binding | None) -> Any:
 def derive_state(parent: State, intent: Intent, change: StateChange) -> State:
     """The state after a turn: the parent's, with the turn's changes laid over it."""
     overlay: dict[str, Binding | None] = {
-        role: _pin(value, f"intent.references.{role}")
+        role: _pin(value, role, f"intent.references.{role}")
         for role, value in intent.references.items()}
     for role, value in change.references.items():
         field = f"state.references.{role}"
-        pinned = None if value is None else _pin(value, field)
+        pinned = None if value is None else _pin(value, role, field)
         if role in overlay and _plain(overlay[role]) != _plain(pinned):
             raise _bad(f"intent.references and state.references disagree about {role}", field,
                        code="ambiguous_request")

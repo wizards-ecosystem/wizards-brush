@@ -534,11 +534,96 @@ def remote(monkeypatch, host_runs_here):
     calls: list[dict] = []
 
     def edit_image(images, *, prompt, **_kw):
-        calls.append({"images": images, "prompt": prompt})
+        calls.append({"images": images, "prompt": prompt, **_kw})
         return Image.new("RGB", (64, 48), (0, 0, 0))
 
     monkeypatch.setattr(pipelines, "edit_image", edit_image)
     return calls
+
+
+@pytest.mark.parametrize("references_by_role", [False, True])
+def test_remote_edit_match_input_follows_last_allocated_reference(client, no_queue, references_by_role):
+    portrait, body = _image(size=(1254, 1254)), _image(size=(836, 1881))
+    inputs = ({"references": {"identity": [portrait, body]}} if references_by_role
+              else {"images": [portrait, body]})
+    response = _job(client, kind="image_edit", params={"prompt": "a new outfit", "seed": 7},
+                    inputs=inputs, dry_run=True)
+    assert response.status_code == 200, response.text
+    params = response.json()["params"]
+    assert params["aspect"] == "Match input"
+    assert (params["width"], params["height"]) == (672, 1536)
+    assert params["output_size"] == [672, 1536]
+
+
+def test_remote_edit_checks_every_reference_even_with_explicit_canvas(client, no_queue):
+    response = _job(client, kind="image_edit", params={"prompt": "a coat", "aspect": "1:1"},
+                    inputs={"images": [_image(size=(1, 600)), _image()]}, dry_run=True)
+    assert response.status_code == 400 and response.json()["field"] == "inputs"
+    assert "Image 1" in response.text
+
+
+@pytest.mark.parametrize("params, expected", [
+    ({"width": 768, "height": 1152}, (768, 1152)),
+    ({"aspect": "1:1"}, (1024, 1024)),
+])
+def test_remote_edit_explicit_geometry_reaches_handler_and_rerun(client, enqueued, remote,
+                                                                 params, expected):
+    response = _job(client, kind="image_edit", params={"prompt": "a new outfit", **params},
+                    inputs={"images": [_image(size=(836, 1881))]})
+    assert response.status_code == 200, response.text
+    done = _run(response.json()["job_id"])
+    assert done.status == JobStatus.done, done.error
+    assert (remote[0]["width"], remote[0]["height"]) == expected
+    meta = db.get_asset(done.result["asset_ids"][0]).meta
+    assert meta["aspect"] == params.get("aspect", "Custom")
+    assert not {"aspect", "width", "height"}.intersection(meta.get("ignored_params", []))
+    replay = client.post(f"/api/jobs/{done.id}/rerun")
+    assert replay.status_code == 200, replay.text
+    assert db.get_job(replay.json()["job_id"]).params["output_size"] == list(expected)
+
+
+def test_remote_edit_legacy_plan_replay_keeps_implicit_geometry(client, remote):
+    from backend.app.studio.submission import job_params
+
+    plan = {"kind": "image_edit", "inputs": {"images": [{"asset_id": _image(size=(836, 1881))}],
+                                            "references": {}},
+            "effective_params": {"aspect": "1:1", "width": 1024, "height": 1024, "seed": 4,
+                                 "prompt": "a new outfit", "input_fidelity": "standard"}}
+    legacy = job_params(plan)
+    assert "output_size" not in legacy
+    done = _run(db.create_job("image_edit", legacy).id)
+    assert done.status == JobStatus.done, done.error
+    assert "width" not in remote[0] and "height" not in remote[0]
+
+
+def test_remote_edit_refuses_adjusted_custom_size_and_high_fidelity_geometry(client, no_queue):
+    inputs = {"images": [_image(size=(836, 1881)), _image(size=(1254, 1254))]}
+    response = _job(client, kind="image_edit", params={"prompt": "x", "width": 769,
+                    "height": 1152}, inputs=inputs, dry_run=True)
+    assert response.status_code == 400 and response.json()["field"] == "width"
+    for params in ({"aspect": "1:1"}, {"width": 768, "height": 1152}):
+        response = _job(client, kind="image_edit", params={"prompt": "x", "input_fidelity": "high",
+                        **params}, inputs=inputs, dry_run=True)
+        assert response.status_code == 400 and response.json()["field"] == "aspect"
+    response = _job(client, kind="image_edit", params={"prompt": "x", "input_fidelity": "high",
+                    "aspect": "Match input"}, inputs=inputs, dry_run=True)
+    assert response.status_code == 200, response.text
+    assert (response.json()["params"]["width"], response.json()["params"]["height"]) == (836, 1881)
+    assert "output_size" not in response.json()["params"]
+
+
+def test_remote_edit_geometry_uses_edit_model_family(client, no_queue, monkeypatch):
+    from backend.app.engine.identify import family_key
+    from backend.app.generators.base import dims_for
+
+    monkeypatch.setattr(settings, "a100_image_model", "stabilityai/stable-diffusion-xl-base-1.0")
+    response = _job(client, kind="image_edit", params={"prompt": "x", "aspect": "9:16",
+                    "quality": "High"}, inputs={"images": [_image()]}, dry_run=True)
+    assert response.status_code == 200, response.text
+    params = response.json()["params"]
+    assert (params["width"], params["height"]) == dims_for(
+        aspect="9:16", tier="High", device="a100", family=family_key(settings.qwen_edit_model))
+    assert params["guidance"] == 4.0
 
 
 def test_the_remote_handler_sends_images_in_plan_order_with_the_composed_prompt(
@@ -563,6 +648,24 @@ def test_the_remote_handler_sends_images_in_plan_order_with_the_composed_prompt(
     assert meta["prompt"] == "put her in the coat"
     assert meta["identity"]["status"] == "no_face"
     assert any(w.startswith("Identity was not checked") for w in meta["warnings"])
+
+
+def test_character_subset_keeps_selected_order_profile_and_canonical_identity(client, enqueued, cast, remote):
+    selected = [cast.faces[2], cast.faces[0]]
+    binding = {"reference_set": cast.character["id"], "revision": 1, "asset_ids": selected}
+    response = _job(client, kind="image_edit", params={"prompt": "a new coat"},
+                    inputs={"references": {"identity": binding}})
+    assert response.status_code == 200, response.text
+    done = _run(response.json()["job_id"])
+    assert done.status == JobStatus.done, done.error
+    assert [entry["asset_id"] for entry in done.params["reference_plan"]] == selected
+    assert all(entry["reference_set"] == cast.character["id"] and entry["revision"] == 1
+               for entry in done.params["reference_plan"])
+    assert done.params["reference_prompts"]["identity"] == "tall, short dark hair, round glasses"
+    assert done.params["identity_ref"] == {"reference_set": cast.character["id"], "revision": 1}
+    assert [_colour_of(img) for img in remote[0]["images"]] == [
+        _colour_of(db.get_asset(i).path) for i in selected]
+    assert db.get_asset(done.result["asset_ids"][0]).meta["identity"]["reference_set"] == cast.character["id"]
 
 
 def test_unusable_set_entries_are_skipped_and_reported(client, enqueued, cast, faces, remote):

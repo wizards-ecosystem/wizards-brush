@@ -352,6 +352,8 @@ TUNING_HINTS = {
     "seed": "Same inputs + new seed = a different result. Cycle seeds before changing settings.",
     "aspect": "Pick the framing; the quality tier sets the pixel budget. Custom unlocks exact W/H.",
     "aspect_edit": "Used only when there is no image to edit; an edit keeps its image's framing.",
+    "aspect_qwen_edit": "Match input uses the last image's proportions at about one megapixel. "
+                        "Choose a ratio or Custom size to frame the result independently.",
     "aspect_input":"Match input keeps the source framing. Pick another ratio only when you "
                     "deliberately want a center crop.",
     "quality": "Draft / Lightning = interactive. High / Ultra = print. Ultra is a native ~2K "
