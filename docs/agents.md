@@ -59,6 +59,12 @@ role at the pinned revision. Omit `asset_ids` to use the whole role.
 Check `reference_plan` to see which images were used. The profile, adapter
 lookup and character scoring still use the pinned set.
 
+To use klein for a character turn on a connected host, set
+`state.settings` to `{"backend":"remote","model_variant":"klein"}`.
+Preview with `dry_run: true` and check `compiled.execution` for the model and
+device. If the host only offers Qwen, the preview lists the variant in
+`compiled.unused`. Set `model_variant` to `null` to clear it on a later turn.
+
 ## Character quality
 
 Reference images anchor identity; they are not a ceiling on image quality.

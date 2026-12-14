@@ -18,6 +18,8 @@ contributors know which user-facing changes need release notes.
 
 ### Fixed
 
+- A remote character turn requesting `model_variant: "klein"` now uses klein
+  when the host offers it, even without a character adapter.
 - Local GPU loads check host RAM against the cached quantized shards. A
   missing or unreadable cache triggers a fresh check for the larger source.
 - Qwen edit memory checks account for resized reference images and larger

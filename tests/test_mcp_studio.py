@@ -158,6 +158,56 @@ def test_a_turn_dry_run_stores_and_queues_nothing(client, no_queue):
     assert sid in [row["id"] for row in listed]
 
 
+def test_remote_character_turn_runs_the_requested_edit_variant_on_the_host(client, enqueued):
+    faces = [_image((30 + n, 7, 9)) for n in range(4)]
+    character = _set("character", "identity", faces, "dark curly hair")
+    body = {"text": "in a green coat", "dry_run": True,
+            "intent": {"operation": "generate", "count": 2, "references": {
+                "identity": {"reference_set": character["id"], "asset_ids": faces[::-1]}}},
+            "state": {"settings": {"backend": "remote", "model_variant": "klein",
+                                    "character_adapters": False, "seed": 17}}}
+    preview = _ok("turn", {"body": body, "full": True})["compiled"]
+    [execution] = preview["execution"]
+    assert execution["model"] == settings.local_image_model_klein
+    assert execution["device"] == "remote" and execution["kind"] == "image_edit_local"
+    assert execution["params"]["batch"] == 2
+    assert execution["params"]["steps"] == 4 and execution["params"]["guidance"] == 1
+    assert [e["asset_id"] for e in preview["reference_plan"]] == faces[::-1]
+    assert preview["unused"] == []
+    assert any(d["code"] == "device_remote" and "klein" in d["message"]
+               for d in preview["decisions"])
+    assert enqueued == []
+    made = _ok("turn", {"body": {**body, "dry_run": False}, "wait": False, "full": True})
+    assert made["compiled"]["execution"] == [execution]
+    child = {"parent_id": made["id"], "text": "at the station", "dry_run": True,
+             "intent": {"operation": "generate"}}
+    inherited = _ok("turn", {"body": child, "full": True})["compiled"]
+    assert inherited["execution"][0]["model"] == settings.local_image_model_klein
+    cleared = _ok("turn", {"body": {**child, "state": {"settings": {"model_variant": None}}},
+                           "full": True})["compiled"]
+    assert cleared["execution"][0]["model"] == settings.qwen_edit_model
+    assert enqueued == [made["jobs"][0]["id"]]
+
+
+@pytest.mark.parametrize("variant, only_qwen", [("klein", True), ("unconfigured", False)])
+def test_remote_edit_lists_unavailable_variant_as_unused(client, no_queue, monkeypatch,
+                                                         variant, only_qwen):
+    if only_qwen:
+        from backend.app.remote import client as remote
+
+        async def status():
+            return {"role": "session_host", "kinds": ["image_edit"]}
+
+        monkeypatch.setattr(remote, "status", status)
+    body = {"text": "change the jacket", "dry_run": True,
+            "intent": {"operation": "edit", "target": _image()},
+            "state": {"settings": {"backend": "remote", "model_variant": variant}}}
+    compiled = _ok("turn", {"body": body, "full": True})["compiled"]
+    [execution] = compiled["execution"]
+    assert execution["device"] == "remote" and execution["model"] == settings.qwen_edit_model
+    assert [u["field"] for u in compiled["unused"]] == ["state.settings.model_variant"]
+
+
 def test_character_turn_previews_effective_execution_and_preserves_it_on_replay(
         client, enqueued, monkeypatch):
     from backend.app.redaction import redact

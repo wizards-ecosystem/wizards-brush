@@ -1324,16 +1324,14 @@ The rules:
   not put in the state; it is recorded in `compiled.prompt`, which is where
   later turns find it. `generate`, `edit` and `variations` with no prompt
   anywhere are `400 missing_input` on `intent.prompt`.
-- **Backend.** `state.settings.backend` is the device: `local`, `remote` or
-  absent. Asked for, any kind of the operation that can run on that device is
-  used, its own default kind first; a kind that defaults to the other device
-  gets `params.device` and a `device_local` or `device_remote` decision (so
-  `text_to_video` with `local` runs here, and the fit check refuses a model too
-  large for this machine, with numbers). When the identity reference is a
-  character with an attached adapter, the kind whose model takes that adapter
-  comes first, so a turn sent to a session host still runs the character's
-  model with its adapter. Nothing that can run there is
-  `remote_offline` / `unavailable` (503) on `state.settings.backend`. Absent,
+- **Backend.** Set `state.settings.backend` to `local` or `remote` to pick
+  the device. Among the edit kinds that can run there, the compiler prefers
+  one offering the requested `state.settings.model_variant`. This includes
+  generation and variations with image references. Next it prefers a kind
+  that takes the character's attached adapter, then the device's default
+  kind. A kind that moves devices gets `params.device` and a `device_local`
+  or `device_remote` decision. If nothing can run there, the error is
+  `remote_offline` or `unavailable` (503) on `state.settings.backend`. Without it,
   each kind runs on its default device when that is available (the local kind
   first), else on the other device if it can run there, else `503 unavailable`.
 - **Count.** A kind with a `batch` setting gets `batch: count`; one without
