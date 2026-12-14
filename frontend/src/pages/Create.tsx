@@ -300,6 +300,7 @@ export function Create() {
       : dry.result?.status === "ready"
         ? {
             status: "ready",
+            compiled: dry.result.compiled,
             line: `${describePlan(dry.result.compiled, { set: (id) => sets.get(id)?.name, kind: kindName })}.`,
           }
         : dry.result?.status === "refused"
@@ -708,6 +709,7 @@ export function Create() {
             composer={composer}
             onChange={updateComposer}
             inherited={inherited ?? EMPTY_STATE}
+            hasParent={parentId != null}
             continuing={continuingText}
             onStopContinuing={() => setOverride(null)}
             plan={plan}

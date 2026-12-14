@@ -2,8 +2,8 @@ import { useState } from "react";
 import type { CompiledUnused, TurnView } from "../../api/types";
 import { ROLE_LABEL, describePlan, imageCount, promptSourceWords } from "../../lib/conversation";
 import { useStore } from "../../store/useStore";
-import { AssetThumb } from "../characters/AssetThumb";
 import { Icon } from "../icons";
+import { PromptPlan } from "./PromptPlan";
 import { useWorkspace } from "./workspace";
 
 const RAN_ON: Record<string, string> = { local: "This computer", remote: "Remote GPU" };
@@ -34,7 +34,7 @@ export function HowMade({ view }: { view: TurnView }) {
   const jobCount = compiled?.job_count ?? compiled?.jobs.length ?? 0;
   const setName = (id: number) => sets.get(id)?.name;
   const kindName = (kind: string) => specs.find((s) => s.kind === kind || s.id === kind)?.title;
-  const modelKey = view.jobs.find((j) => j.model_key)?.model_key;
+  const modelKey = view.jobs.find((j) => j.model_key)?.model_key ?? compiled?.execution?.[0]?.model;
   const modelName = modelKey ? modelKey.split("/").pop() : undefined;
 
   return (
@@ -88,49 +88,7 @@ export function HowMade({ view }: { view: TurnView }) {
                     <p className="mt-1 text-xs text-fg-muted">{promptSourceWords(compiled.prompt.source)}</p>
                   </div>
                 )}
-              {compiled.prompt?.source === "text" && (
-                <p className="text-xs text-fg-muted">The prompt was your words, as written.</p>
-              )}
-              {compiled.model_prompt &&
-                compiled.model_prompt.trim() !== (compiled.prompt?.text ?? view.text).trim() && (
-                  <div>
-                    <div className="mb-1 text-xs text-fg-subtle">The model was told</div>
-                    <blockquote className="border-l-2 border-accent/60 pl-3 text-sm leading-relaxed whitespace-pre-wrap text-fg">
-                      {compiled.model_prompt}
-                    </blockquote>
-                  </div>
-                )}
-              {(compiled.reference_plan?.length ?? 0) > 0 && (
-                <div>
-                  <div className="mb-2 text-xs text-fg-subtle">Pictures the model saw, in order</div>
-                  <ol className="flex flex-wrap gap-3">
-                    {[...compiled.reference_plan!]
-                      .sort((a, b) => a.index - b.index)
-                      .map((entry) => {
-                        const from = entry.reference_set != null ? setName(entry.reference_set) : undefined;
-                        const label = `Image ${entry.index}: ${ROLE_LABEL[entry.role]}${from ? `, ${from}` : ""}`;
-                        return (
-                          <li key={`${entry.index}-${entry.asset_id}`} className="w-20">
-                            <div className="relative">
-                              <AssetThumb
-                                id={entry.asset_id}
-                                alt={label}
-                                className="aspect-square rounded-control"
-                              />
-                              <span className="technical absolute top-1 left-1 rounded-control bg-bg/85 px-1.5 text-2xs text-fg">
-                                {entry.index}
-                              </span>
-                            </div>
-                            <div className="mt-1 text-2xs leading-tight text-fg-muted">
-                              {ROLE_LABEL[entry.role]}
-                              {from && <div className="truncate text-fg-subtle">{from}</div>}
-                            </div>
-                          </li>
-                        );
-                      })}
-                  </ol>
-                </div>
-              )}
+              <PromptPlan compiled={compiled} />
               {compiled.decisions.length > 0 && (
                 <div>
                   <div className="mb-1 text-xs text-fg-subtle">Decisions</div>

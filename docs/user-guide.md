@@ -53,10 +53,13 @@ every turn you made, and you can reopen it months later and carry on.
   box and stay with the conversation until you remove or replace them. **Add
   reference** binds a character, outfit, style or scene you saved, or pictures
   from the library, to a role.
-- **Describe and send.** Your words are the prompt. Enter sends; Shift+Enter
-  starts a new line. Before you send, one line under the box says what will
-  run (how many images, where, with which model and references), and anything
-  the app would refuse is shown beside the control it concerns.
+- **Describe and send.** Each new image starts with a fresh description.
+  References and settings carry over, so repeat any scene details you want to
+  keep. Enter sends and Shift+Enter starts a new line.
+- **Planned prompt.** In an existing conversation, expand the plan below the
+  box to see the model, the description with any profile instructions, and the
+  reference images in order. For multiple jobs the preview shows the first.
+  Brush shows problems beside the control they concern.
 - **Edit and variations.** Every image has **Select**, **Edit this** and
   **More like this**. Editing changes that image as your words say. More like
   this makes new images that keep what you tick (character and outfit by

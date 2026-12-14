@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
-import type { Binding, Control, ProfileRole, SessionState } from "../../api/types";
+import type { Binding, CompiledTurn, Control, ProfileRole, SessionState } from "../../api/types";
 import { ROLE_LABEL } from "../../lib/conversation";
 import {
   IMAGE_ROLES,
@@ -15,6 +15,7 @@ import { AssetThumb } from "../characters/AssetThumb";
 import { Icon } from "../icons";
 import { Button, SegmentedControl } from "../ui";
 import { AddReference } from "./AddReference";
+import { PromptPlan } from "./PromptPlan";
 import { useWorkspace } from "./workspace";
 
 export interface Problem {
@@ -25,11 +26,31 @@ export interface Problem {
 export type PlanLine =
   | { status: "idle" }
   | { status: "pending" }
-  | { status: "ready"; line: string }
+  | { status: "ready"; line: string; compiled: CompiledTurn }
   | { status: "refused"; problem: Problem }
   | { status: "failed"; detail: string };
 
 export const BACKEND_KEY = "backend";
+
+function PlanPreview({ line, compiled }: { line: string; compiled: CompiledTurn }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="group/plan" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 text-fg-muted hover:text-fg [&::-webkit-details-marker]:hidden">
+        <span>{line}</span>
+        <span className="inline-flex items-center gap-1 text-fg">
+          <Icon name="chevron-right" size={13} className="transition-transform group-open/plan:rotate-90" />
+          Planned prompt
+        </span>
+      </summary>
+      {open && (
+        <div className="mt-2 max-h-[30dvh] space-y-2 overflow-y-auto rounded-control border border-edge bg-panel2 p-3">
+          <PromptPlan compiled={compiled} preview />
+        </div>
+      )}
+    </details>
+  );
+}
 
 function RefusalNote({ id, problem }: { id: string; problem: Problem | null }) {
   if (!problem) return null;
@@ -137,6 +158,7 @@ export function Composer({
   composer,
   onChange,
   inherited,
+  hasParent,
   continuing,
   onStopContinuing,
   plan,
@@ -152,6 +174,7 @@ export function Composer({
   composer: ComposerState;
   onChange: (update: (c: ComposerState) => ComposerState) => void;
   inherited: SessionState;
+  hasParent: boolean;
   continuing: string | null;
   onStopContinuing: () => void;
   plan: PlanLine;
@@ -221,6 +244,8 @@ export function Composer({
   const bound = IMAGE_ROLES.filter((role) => effective.references[role]);
   const canSend = !blocked && !sending && (composer.text.trim() !== "" || composer.target != null);
   const variations = composer.target != null && composer.mode === "variations";
+  const fresh = hasParent && composer.target == null;
+  const textNote = describe(variations || problem("text") ? "text" : "prompt");
   const placed = new Set<RefusalSlot>([
     "references",
     "text",
@@ -244,7 +269,7 @@ export function Composer({
 
   return (
     <form
-      className="shrink-0 border-t border-edge bg-panel px-3 pt-3 pb-3 sm:px-6"
+      className="max-h-[85%] shrink-0 overflow-y-auto border-t border-edge bg-panel px-3 pt-3 pb-3 sm:px-6"
       aria-label="Compose"
       onSubmit={(event) => {
         event.preventDefault();
@@ -411,7 +436,7 @@ export function Composer({
                   : "Describe the image you want"
               }
               value={composer.text}
-              aria-describedby={describe(variations ? "text" : problem("text") ? "text" : "prompt")}
+              aria-describedby={textNote ?? (fresh ? `${ids}-fresh` : undefined)}
               onChange={(event) => onChange((c) => ({ ...c, text: event.target.value }))}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -427,6 +452,12 @@ export function Composer({
             Send
           </Button>
         </div>
+        {fresh && (
+          <p id={`${ids}-fresh`} className="text-xs text-fg-muted">
+            References and settings carry over. To change a previous image, choose “Edit this”. Repeat any
+            instructions you want to keep.
+          </p>
+        )}
 
         <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
           <div>
@@ -486,7 +517,7 @@ export function Composer({
               {general.detail}
             </p>
           ) : plan.status === "ready" ? (
-            <p className="text-fg-muted">{plan.line}</p>
+            <PlanPreview line={plan.line} compiled={plan.compiled} />
           ) : plan.status === "pending" ? (
             <p className="text-fg-subtle">Checking what will run</p>
           ) : plan.status === "failed" ? (

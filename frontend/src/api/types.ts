@@ -1678,6 +1678,8 @@ export interface CompiledTurn {
     source: "intent.prompt" | "intent" | "text" | "target" | "ancestor" | "none" | string;
   };
   reference_plan?: ReferencePlanEntry[];
+  reference_skipped?: { role: SessionRole; asset_id: number; reason: string }[];
+  execution?: { model: string | null; params: { prompt?: string } }[];
   model_prompt?: string;
   decisions: { code: string; message: string }[];
   unused: CompiledUnused[];
