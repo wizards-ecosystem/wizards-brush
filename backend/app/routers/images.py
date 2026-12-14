@@ -299,8 +299,8 @@ def _detail_faces(raw: object) -> str:
     return str(raw) if raw in DETAIL_FACES else "small"
 
 
-def refuse_adjusted(raw: dict, params: dict) -> None:
-    """Refuse an explicit size or batch that `common_params` had to change.
+def refuse_adjusted(kind: str, raw: dict, params: dict) -> None:
+    """Refuse an explicit size or batch that the builder had to change.
 
     Custom sizes snap to /16 and fit the device's side limit, and a batch
     fits the card. The builder keeps doing both for stored jobs; a new request
@@ -309,10 +309,16 @@ def refuse_adjusted(raw: dict, params: dict) -> None:
     """
     from ..problems import RequestError
 
-    if params.get("aspect") == "Custom":
+    base_edit = kind == JobKind.image_edit_local.value and params.get("aspect") == "Match input"
+    if params.get("aspect") == "Custom" or (base_edit and raw.get("aspect", "Custom") == "Custom"):
         width, height = int(params["width"]), int(params["height"])
         for side in ("width", "height"):
             if side in raw and float(raw[side]) != params[side]:
+                if base_edit:
+                    raise RequestError(
+                        400, f"This edit keeps the base image's framing at {width}x{height}.",
+                        code="invalid_request", field=side,
+                        suggestions=["Omit the custom size or pass references without a base."])
                 raise RequestError(
                     400, f"{side} {raw[side]} cannot run as asked: this model renders sides "
                          f"that are multiples of 16 within its size limit, which makes "
@@ -391,6 +397,9 @@ def build_params(kind: str, raw: dict, image_paths: Sequence[str] = (),
         params = attach_inputs(kind, params, image_paths, mask_path)
     if kind == JobKind.image_edit.value:
         _size_remote_edit(params)
+    elif kind == JobKind.image_edit_local.value and (edit is None or edit.base is not None):
+        params["aspect"] = "Match input"
+        _size_uploaded_input(params, params["image_paths"][0])
     return params
 
 
@@ -698,7 +707,8 @@ def _local_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
     model = local_image.resolve_model(params.get("model_variant"))
     family = family_key(model)
     has_base = not plan or plan[0].get("role") == "base"
-    w, h = ((0, 0) if has_base
+    legacy_base = has_base and params.get("aspect") != "Match input"
+    w, h = ((0, 0) if legacy_base
             else (int(params.get("width") or 0), int(params.get("height") or 0)))
     quality = str(params.get("quality") or "Standard")
     tier = quality if quality in local_image.QUALITY_TIERS else "Standard"

@@ -720,7 +720,7 @@ def prepare_job(body: JobCreate, request_id: str | None = None) -> PreparedJob |
     if row.category == "image":
         params = images.build_params(body.kind, raw, paths, mask_path, edit=edit,
                                      path_of=_asset_path)
-        images.refuse_adjusted(clean, params)
+        images.refuse_adjusted(body.kind, clean, params)
     else:
         params = videos.build_params(body.kind, raw, paths, last_path)
     if row.model_access and not on_host:

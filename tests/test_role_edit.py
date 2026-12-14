@@ -513,7 +513,38 @@ def test_raw_identity_assets_are_compared_with_the_first(client, enqueued, klein
     meta = db.get_asset(job.result["asset_ids"][0]).meta
     assert meta["identity"] == {"asset_id": first, "similarity": 0.2, "threshold": 0.363,
                                 "threshold_source": "general", "passes": False}
-    assert "aspect" in meta["ignored_params"], "a base image keeps its framing"
+    assert meta["aspect"] == job.params["aspect"] == "Match input"
+    assert (meta["width"], meta["height"]) == (call["width"], call["height"])
+    assert not {"aspect", "width", "height"}.intersection(meta.get("ignored_params", []))
+
+
+def test_base_edit_keeps_the_preview_size_across_devices_and_legacy_jobs_still_match(
+        client, enqueued, klein, monkeypatch):
+    inputs = {"images": [_image(size=(320, 480))]}
+    params = {"prompt": "a red jacket", "seed": 3}
+    r = _job(client, kind="image_edit_local", params=params, inputs=inputs, dry_run=True)
+    assert r.status_code == 200, r.text
+    preview = r.json()["params"]
+    assert preview["aspect"] == "Match input" and preview["width"] < preview["height"]
+    r = _job(client, kind="image_edit_local", params=params, inputs=inputs)
+    monkeypatch.setattr(local_image, "dims_for_ratio", lambda *a, **kw: (320, 480))
+    with klein.running():
+        job = _run(r.json()["job_id"])
+    assert job.status == JobStatus.done, job.error
+    [call] = klein.calls
+    assert (call["width"], call["height"]) == (preview["width"], preview["height"])
+    legacy = db.create_job("image_edit_local", {
+        **job.params, "aspect": "1:1", "width": 768, "height": 768})
+    with klein.running():
+        replay = _run(legacy.id)
+    assert replay.status == JobStatus.done, replay.error
+    assert (klein.calls[-1]["width"], klein.calls[-1]["height"]) == (320, 480)
+
+    conflict = _job(client, kind="image_edit_local", inputs=inputs, dry_run=True,
+                    params={**params, "width": 1024, "height": 1024})
+    assert conflict.status_code == 400
+    assert conflict.json()["field"] == "width"
+    assert "framing" in conflict.json()["detail"]
 
 
 def test_rerun_replays_the_same_plan(client, enqueued, cast, faces, klein_slot):

@@ -373,6 +373,13 @@ POST /api/jobs
                            "outfit": {"reference_set": 9}}}}
 ```
 
+For `image_edit_local` with a base image, Brush fits the base's proportions
+to the chosen quality tier and records the resulting width and height before
+submission. A session host uses those same dimensions. Compiled turns list
+aspect and size settings in `unused` for this edit. Direct jobs reject
+conflicting custom dimensions. With references alone, the requested aspect
+or custom size sets the framing.
+
 For `image_edit`, the default `"Match input"` follows the **last** image sent
 to Qwen, at about one megapixel with each side rounded to a multiple of 32.
 Choose an aspect ratio or pass `{"aspect":"Custom","width":768,"height":1152}`

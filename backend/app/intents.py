@@ -470,19 +470,22 @@ class _Build:
                        ["Send intent.prompt or the turn's text."])
         return "", "none"
 
-    def settings(self, kind: str, known: Collection[str]) -> dict[str, Any]:
+    def settings(self, row: operations.Executor, known: Collection[str]) -> dict[str, Any]:
         params: dict[str, Any] = {}
+        keeps_framing = self.intent.operation == "edit" and row.backend == "local"
         for key, value in self.state.settings.items():
             where = f"state.settings.{key}"
             if key in (BACKEND_KEY, ADAPTERS_KEY, FACE_DETAIL_KEY):
                 continue
             if key in RESERVED:
                 self.leave(where, RESERVED[key])
+            elif keeps_framing and key in {"aspect", "width", "height"}:
+                self.leave(where, f"{row.kind} keeps the target's framing.")
             elif key in known:
                 params[key] = value
                 self.blame[f"params.{key}"] = where
             else:
-                self.leave(where, f"{kind} has no {key} setting.")
+                self.leave(where, f"{row.kind} has no {key} setting.")
         return params
 
 
@@ -524,7 +527,7 @@ def compile(intent: Intent, state: State, context: Context, *, text: str = "",
     row, backend, reason = build.backend(exec_op, references)
     known = set(context.controls(row.kind))
     prompt, source = build.prompt("prompt" in known)
-    params = build.settings(row.kind, known)
+    params = build.settings(row, known)
     if row.backend != backend:
         params["device"] = backend
     if prompt:

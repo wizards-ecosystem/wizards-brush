@@ -158,6 +158,28 @@ def test_a_turn_dry_run_stores_and_queues_nothing(client, no_queue):
     assert sid in [row["id"] for row in listed]
 
 
+def test_hosted_base_edit_previews_the_target_framing_and_leaves_scene_size_unused(
+        client, enqueued):
+    from backend.app.generators.base import dims_for_ratio
+
+    target = _image(size=(704, 1056))
+    settings = {"backend": "remote", "model_variant": "klein", "seed": 17,
+                "aspect": "Custom", "width": 1024, "height": 1024}
+    body = {"text": "change the jacket", "intent": {"operation": "edit", "target": target},
+            "state": {"settings": settings}}
+    preview = _ok("turn", {"body": {**body, "dry_run": True}, "full": True})["compiled"]
+    [execution] = preview["execution"]
+    params = execution["params"]
+    assert params["aspect"] == "Match input"
+    assert (params["width"], params["height"]) == dims_for_ratio(704, 1056, family="flux2")
+    assert {u["field"] for u in preview["unused"]} == {
+        "state.settings.aspect", "state.settings.width", "state.settings.height"}
+    assert enqueued == []
+    made = _ok("turn", {"body": body, "wait": False, "full": True})
+    assert made["compiled"]["execution"] == [execution]
+    assert enqueued == [made["jobs"][0]["id"]]
+
+
 def test_remote_character_turn_runs_the_requested_edit_variant_on_the_host(client, enqueued):
     faces = [_image((30 + n, 7, 9)) for n in range(4)]
     character = _set("character", "identity", faces, "dark curly hair")
