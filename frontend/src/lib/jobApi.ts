@@ -1,5 +1,6 @@
 import { api } from "../api/client";
 import type { GeneratorSpec, JobCreate, JobWait } from "../api/types";
+import { effectiveControlValue } from "./generators";
 
 /**
  * Queue one job through the unified job API and resolve once it settles.
@@ -58,6 +59,16 @@ export async function formInputs(
   return inputs;
 }
 
+function formParams(spec: GeneratorSpec, values: Record<string, unknown>): Record<string, unknown> {
+  const params: Record<string, unknown> = {};
+  for (const control of spec.controls) {
+    const raw = values[control.name];
+    if (control.name === "prompt" || raw === undefined) continue;
+    params[control.name] = control.constrained_by ? effectiveControlValue(control, values) : raw;
+  }
+  return params;
+}
+
 /**
  * A generator form as the `POST /api/jobs` body it submits: the kind's own
  * settings, the typed prompt and selected styles as a composition the server
@@ -70,13 +81,10 @@ export function formJobRequest(
   inputs: FormInputs,
   requestId: string,
 ): JobCreate {
-  const names = new Set(spec.controls.map((control) => control.name));
-  const params: Record<string, unknown> = {};
-  for (const [name, value] of Object.entries(values)) {
-    if (names.has(name) && name !== "prompt" && value !== undefined) params[name] = value;
+  const body: JobCreate = { kind: spec.kind, params: formParams(spec, values), request_id: requestId };
+  if (spec.controls.some((control) => control.name === "prompt")) {
+    body.composition = { subject: String(values.prompt ?? ""), styles };
   }
-  const body: JobCreate = { kind: spec.kind, params, request_id: requestId };
-  if (names.has("prompt")) body.composition = { subject: String(values.prompt ?? ""), styles };
   if (inputs.images?.length || inputs.mask != null || inputs.last_frame != null) body.inputs = inputs;
   return body;
 }
@@ -118,12 +126,8 @@ export function jobRequestFor(
   values: Record<string, unknown>,
   prompt: string,
 ): { body: JobCreate; notes: string[] } {
-  const names = new Set(spec.controls.map((control) => control.name));
-  const params: Record<string, unknown> = {};
-  for (const [name, value] of Object.entries(values)) {
-    if (names.has(name) && value !== undefined) params[name] = value;
-  }
-  if (names.has("prompt")) params.prompt = prompt;
+  const params = formParams(spec, values);
+  if (spec.controls.some((control) => control.name === "prompt")) params.prompt = prompt;
   const body: JobCreate = { kind: spec.kind, params };
   const notes: string[] = [];
   if (spec.needs_image) {
