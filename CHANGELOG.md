@@ -6,8 +6,12 @@ contributors know which user-facing changes need release notes.
 
 ## Unreleased
 
+## [0.5.0] - 2026-12-15
+
 ### Added
 
+- Create can preview the resolved model, composed prompt and ordered references
+  before submitting an existing conversation turn.
 - MCP `run` and `turn` and their HTTP routes accept optional ordered
   `asset_ids` on a reference set binding. Choose views for generation while
   keeping the character's profile, adapter lookup and identity scoring.
@@ -18,6 +22,8 @@ contributors know which user-facing changes need release notes.
 
 ### Fixed
 
+- The generator form sends the displayed Match input aspect for Qwen
+  high-fidelity edits and remembers the last Standard aspect.
 - Local image kinds sent to a session host use the host's sizing and batch
   limits. A smaller desktop can now request a larger host render. Devices
   reporting 22 GiB of usable VRAM qualify for the 24 GB profile.
@@ -984,6 +990,7 @@ shipped in 0.2.0.
 - Published the supported-version policy, trust boundaries, security
   invariants, reportability criteria, accepted risks, and known limitations.
 
+[0.5.0]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.5.0
 [0.4.1]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.4.1
 [0.4.0]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.4.0
 [0.3.1]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.3.1
