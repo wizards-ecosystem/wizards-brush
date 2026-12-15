@@ -39,6 +39,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 
 from . import db, log, mask_shapes
+from .edit_references import SetRef
 from .mask_shapes import MaskShape, Resolved
 from .models import Asset, AssetRead, Job, JobRead, JobStatus, Turn, WorkSession
 from .problems import RequestError, as_request_error
@@ -60,13 +61,8 @@ Operation = Literal["generate", "edit", "variations", "inpaint", "outpaint", "up
 TurnStatus = Literal["empty", "queued", "running", "done", "failed", "partial", "canceled"]
 
 
-class SetBinding(BaseModel):
+class SetBinding(SetRef):
     """A role bound to a reference set; the state records the revision used."""
-    model_config = ConfigDict(extra="forbid")
-
-    reference_set: int = Field(ge=1)
-    revision: int | None = Field(default=None, ge=1,
-                                 description="Omit for the set's current head.")
 
 
 AssetIds = Annotated[list[Annotated[int, Field(ge=1)]],
@@ -161,14 +157,16 @@ def _clean_title(title: str) -> str:
 
 
 # ---- references and state ------------------------------------------------------------------
-def _pin(binding: Binding, field: str) -> Binding:
+def _pin(binding: Binding, role: str, field: str) -> Binding:
     """A new binding checked against live assets and existing sets, with a
     reference set's revision made explicit."""
     from . import references
 
     if isinstance(binding, SetBinding):
-        found = references.get(binding.reference_set, binding.revision)
-        return SetBinding(reference_set=binding.reference_set, revision=int(found["revision"]))
+        found = (references.get(binding.reference_set, binding.revision)
+                 if binding.asset_ids is None else
+                 binding.resolve(references.role_entries, role, field=field))
+        return binding.model_copy(update={"revision": int(found["revision"])})
     for index, asset_id in enumerate(binding):
         asset = db.get_asset(asset_id)
         if asset is None:
@@ -189,11 +187,11 @@ def _plain(value: Binding | None) -> Any:
 def derive_state(parent: State, intent: Intent, change: StateChange) -> State:
     """The state after a turn: the parent's, with the turn's changes laid over it."""
     overlay: dict[str, Binding | None] = {
-        role: _pin(value, f"intent.references.{role}")
+        role: _pin(value, role, f"intent.references.{role}")
         for role, value in intent.references.items()}
     for role, value in change.references.items():
         field = f"state.references.{role}"
-        pinned = None if value is None else _pin(value, field)
+        pinned = None if value is None else _pin(value, role, field)
         if role in overlay and _plain(overlay[role]) != _plain(pinned):
             raise _bad(f"intent.references and state.references disagree about {role}", field,
                        code="ambiguous_request")
@@ -277,6 +275,7 @@ async def prepare_jobs(entries: Sequence[TurnJob]) -> tuple[list[dict[str, Any]]
 
     for index, entry in enumerate(entries):
         try:
+            await job_api.refresh_image_profile(entry.kind, entry.params)
             job_api.prepare_job(_job_body(entry, dry_run=True))
         except HTTPException as error:
             raise _at(index, error) from None
@@ -715,6 +714,10 @@ def _blamed(error: RequestError, compiled: Any) -> RequestError:
 
 
 def _compiled_view(compiled: Any, planned: list[dict[str, Any]]) -> dict[str, Any]:
+    from . import operations
+    from .redaction import redact
+    from .remote.host import resolved_model
+
     view: dict[str, Any] = compiled.view()
     first = (planned[0].get("children") or [{}])[0] if planned else {}
     if "reference_plan" in first:
@@ -723,6 +726,10 @@ def _compiled_view(compiled: Any, planned: list[dict[str, Any]]) -> dict[str, An
     if "reference_skipped" in first:
         view["reference_skipped"] = first["reference_skipped"]
     children = [child for job in planned for child in job.get("children") or []]
+    view["execution"] = [
+        redact({"kind": job["kind"], "device": operations.device(job["kind"], child),
+                "model": resolved_model(job["kind"], child), "params": child})
+        for job in planned for child in job.get("children") or []]
     view["job_count"] = len(children)
     view["images"] = sum(max(1, int(child.get("batch") or 1)) for child in children)
     return view
@@ -746,6 +753,10 @@ def _show_shape(view: dict[str, Any], shape: dict[str, Any]) -> None:
         inputs = job.get("inputs") or {}
         if "mask" in inputs:
             job["inputs"] = {**inputs, "mask": shape}
+    for job in view.get("execution") or []:
+        if "mask_path" in job["params"]:
+            job["params"].pop("mask_path")
+            job["mask_shape"] = shape
 
 
 async def create_turn(session_id: int, *, parent_id: int | None, text: str, intent: Intent,

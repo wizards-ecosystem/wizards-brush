@@ -316,6 +316,7 @@ describe("a turn", () => {
     expect(how).toHaveTextContent("No backend was asked for, and the local GPU can run image_edit_local.");
     expect(how).toHaveTextContent("FLUX.2-klein-4B");
     expect(how).toHaveTextContent("Use the person from image 1.");
+    expect(how).not.toHaveTextContent(/as written/i);
     expect(how).toHaveTextContent("Identity and outfit are bound");
     expect(how).toHaveTextContent("image_edit_local has no quality setting.");
     expect(within(how).getByRole("img", { name: "Image 1: Character, Wren" })).toBeInTheDocument();
@@ -363,6 +364,7 @@ describe("acting on an image", () => {
     const mode = within(composer()).getByRole("group", { name: "What to do with this image" });
     expect(within(mode).getByRole("button", { name: "Edit" })).toHaveAttribute("aria-pressed", "true");
     expect(textbox()).toHaveFocus();
+    expect(within(composer()).queryByText(/References and settings carry over/)).not.toBeInTheDocument();
 
     within(article).getByRole("button", { name: "More like this" }).focus();
     await userEvent.keyboard("{Enter}");
@@ -453,6 +455,49 @@ describe("acting on an image", () => {
       ),
     ).toBeInTheDocument();
   });
+
+  it("previews the first planned prompt, resolved model and reference order only for the current draft", async () => {
+    serve([view(1)], 1);
+    const prompt = "At dusk. Use the person from image 1 and the coat from image 2.";
+    mocks.dryRunTurn.mockResolvedValueOnce({
+      dry_run: true,
+      state: carried,
+      compiled: {
+        jobs: [{ kind: "image_edit_local", params: {}, inputs: {} }],
+        job_count: 2,
+        execution: [{ model: "studio/Portrait-4B" }, { model: "studio/Portrait-4B" }],
+        backend: "local",
+        backend_reason: "",
+        prompt: { text: "At {dusk|dawn}", source: "text" },
+        model_prompt: prompt,
+        reference_plan: [
+          { index: 2, role: "outfit", asset_id: 4, reference_set: 2 },
+          { index: 1, role: "identity", asset_id: 1, reference_set: 1 },
+        ],
+        reference_skipped: [{ role: "identity", asset_id: 7, reason: "missing" }],
+        decisions: [],
+        unused: [],
+      },
+    });
+    renderAt("/?session=5");
+    await screen.findByRole("article", { name: /turn 1/ });
+    fireEvent.change(textbox(), { target: { value: "At {dusk|dawn}" } });
+    const plan = within(within(composer()).getByTestId("plan-line"));
+    const expand = await plan.findByText("Planned prompt", {}, { timeout: 3000 });
+    expect(plan.queryByText(prompt)).not.toBeInTheDocument();
+    await userEvent.click(expand);
+    expect(await plan.findByText(prompt)).toBeVisible();
+    expect(plan.getByText(/first job/i)).toBeVisible();
+    expect(plan.getByText("studio/Portrait-4B")).toBeVisible();
+    expect(plan.getAllByRole("img")).toEqual([
+      plan.getByRole("img", { name: "Image 1: Character, Wren" }),
+      plan.getByRole("img", { name: "Image 2: Outfit, Rain cape" }),
+    ]);
+    expect(plan.getByText(/Skipped.*7.*missing/)).toBeVisible();
+    await userEvent.type(textbox(), " again");
+    expect(plan.queryByText(prompt)).not.toBeInTheDocument();
+    expect(mocks.createTurn).not.toHaveBeenCalled();
+  });
 });
 
 describe("branches", () => {
@@ -482,6 +527,9 @@ describe("branches", () => {
     await userEvent.click(within(first).getByRole("button", { name: "Continue from here" }));
     expect(within(composer()).getByText(/Continuing from an earlier turn: turn 1/)).toBeInTheDocument();
     expect(within(first).getByText("Continuing from here")).toBeInTheDocument();
+    expect(textbox()).toHaveAccessibleDescription(
+      /References and settings carry over.*previous image.*instructions/,
+    );
 
     await userEvent.type(textbox(), "a third idea{Enter}");
     await waitFor(() => expect(mocks.createTurn).toHaveBeenCalled());

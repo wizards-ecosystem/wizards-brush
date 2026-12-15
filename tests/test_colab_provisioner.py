@@ -74,7 +74,8 @@ with open(state / "calls.jsonl", "a") as log:
     log.write(json.dumps({{"tool": "ssh", "argv": args, "cwd": os.getcwd()}}) + "\\n")
 proxy = next(a for a in args if a.startswith("ProxyCommand="))
 busy = state / "busy"
-if busy.exists() and "--force" not in proxy:
+if busy.exists() and int(busy.read_text()) > 0:
+    busy.write_text(str(int(busy.read_text()) - 1))
     sys.stderr.write("HTTP 429: Already-active SSH session\\n")
     sys.exit(255)
 busy.unlink(missing_ok=True)
@@ -146,8 +147,8 @@ class Fake:
     def colab(self, command: str) -> list[list[str]]:
         return [row["argv"] for row in self.calls("colab") if row["argv"][0] == command]
 
-    def busy(self) -> None:
-        (self.state / "busy").write_text("1")
+    def busy(self, attempts: int = 1) -> None:
+        (self.state / "busy").write_text(str(attempts))
 
 
 @pytest.fixture()
@@ -207,6 +208,13 @@ def test_colab_is_a_registered_provisioner(fake):
     provisioner = provisioners.get_provisioner()
     assert provisioner.id == "colab" and provisioner.configured()
     assert "colab" in provisioners.available()
+
+
+def test_colab_precision_is_independent_of_client(monkeypatch):
+    monkeypatch.setattr(settings, "local_quant", "4bit")
+    monkeypatch.setattr(settings, "colab_quant", "none")
+    assert colab_mod._host_env("test")["LOCAL_QUANT"] == "none"
+    assert settings.local_quant == "4bit"
 
 
 def test_start_ships_this_tree_and_connects_through_the_forward(fake):
@@ -281,14 +289,15 @@ def test_install_failure_is_named_redacted_and_stops_the_session(fake):
     assert provisioners.get_provisioner().status().state == READY
 
 
-def test_forward_death_is_reported_and_start_reconnects(fake):
+@pytest.mark.parametrize("busy_attempts", [1, 2])
+def test_forward_death_is_reported_and_start_reconnects(fake, busy_attempts):
     _ready(fake)
     colab_mod._FORWARD["proc"].kill()
     colab_mod._FORWARD["proc"].wait()
     session = provisioners.get_provisioner().status()
     assert session.extra["connection"] == "down" and "Reconnect" in session.detail
 
-    fake.busy()     # the dead forward still holds the one SSH slot
+    fake.busy(busy_attempts)
     provisioners.get_provisioner().start()
     _settle()
     session = provisioners.get_provisioner().status()
@@ -297,6 +306,7 @@ def test_forward_death_is_reported_and_start_reconnects(fake):
     forwards = [row["argv"] for row in fake.calls("ssh") if "-N" in row["argv"]]
     proxies = [next(a for a in argv if a.startswith("ProxyCommand=")) for argv in forwards]
     assert "--force" not in proxies[0] and "--force" in proxies[-1]
+    assert len(forwards) == busy_attempts + 2
 
 
 def test_stop_is_idempotent_and_only_stops_the_session_it_started(fake):

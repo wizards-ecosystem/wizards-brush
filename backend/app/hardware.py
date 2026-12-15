@@ -43,7 +43,7 @@ PROFILES: tuple[Profile, ...] = (
             {"Draft": 0.25, "Standard": 0.50, "High": 0.75, "Ultra": 0.75}, max_batch=8),
     Profile("16gb", "16 GB", 15.0, 1280,
             {"Draft": 0.30, "Standard": 0.60, "High": 0.92, "Ultra": 0.92}, max_batch=8),
-    Profile("24gb", "24 GB or more", 23.0, 1664,
+    Profile("24gb", "24 GB or more", 22.0, 1664,
             {"Draft": 0.40, "Standard": 0.80, "High": 1.30, "Ultra": 1.30}, max_batch=8),
 )
 
@@ -91,6 +91,21 @@ def active() -> Profile:
         return chosen
     _, vram = _device_info()
     return profile_for(vram)
+
+
+def session_profile() -> Profile:
+    """Use the host's selected profile, or its reported VRAM on older hosts."""
+    from .remote import client
+
+    device = (client.last_host() or {}).get("device")
+    if isinstance(device, dict):
+        for profile in PROFILES:
+            if profile.name == device.get("profile"):
+                return profile
+        total = device.get("vram_total_gb")
+        if isinstance(total, (int, float)) and not isinstance(total, bool) and total >= 0:
+            return profile_for(total)
+    return profile_for(None)
 
 
 def describe() -> dict:

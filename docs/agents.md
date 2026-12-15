@@ -50,6 +50,110 @@ The model is sent `intent.prompt` when there is one. Without it, the whole
 asks for more rather than describing the image. `compiled.prompt.source`
 names what was used.
 
+To choose which views reach the model, pass a binding such as
+`{"reference_set": 12, "revision": 1, "asset_ids": [31, 18]}` in
+`inputs.references.identity` for `run` or `intent.references.identity` for `turn`.
+List candidates in priority order. Each id must appear exactly once in the
+role at the pinned revision. Omit `asset_ids` to use the whole role.
+[Model slot limits](api.md#editing-with-references-by-role) still apply.
+Check `reference_plan` to see which images were used. The profile, adapter
+lookup and character scoring still use the pinned set.
+
+To use klein for a character turn on a connected host, set
+`state.settings` to `{"backend":"remote","model_variant":"klein"}`.
+Preview with `dry_run: true` and check `compiled.execution` for the model and
+device. If the host only offers Qwen, the preview lists the variant in
+`compiled.unused`. Set `model_variant` to `null` to clear it on a later turn.
+
+For a new scene with two views on a connected host, start with a preview.
+Replace the set, revision and asset ids with the ones from `references`.
+This example requests the host's default edit model with character adapters
+disabled so the two images supply the identity.
+
+```json
+{"tool": "turn", "arguments": {"full": true, "body": {
+  "dry_run": true,
+  "text": "Full length photograph of the same musician seated on a park bench in a tan coat, both hands resting on a walking stick between his knees. Include his boots and the ground beneath them.",
+  "intent": {"operation": "generate", "references": {
+    "identity": {"reference_set": 12, "revision": 1, "asset_ids": [31, 18]}}},
+  "state": {"settings": {
+    "backend": "remote", "character_adapters": false, "finish": "none",
+    "aspect": "Custom", "width": 896, "height": 1344,
+    "quality": "Custom", "steps": 24, "guidance": 4,
+    "auto_negative": false, "seed": 27441
+  }}}}}
+```
+
+These sampling settings are for Qwen Edit. Check `compiled.execution` for
+the model and size, `compiled.reference_plan` for the order of the two views,
+and `compiled.unused` for skipped settings. Remove `dry_run` to submit.
+On a later klein edit with a target, Brush fits the target's proportions
+to the quality tier. The scene's custom dimensions remain in session state
+for future turns and appear in `unused` on the edit.
+
+If a first pass gets the pose right but needs another rendering, use its
+asset id as a `pose` reference. Keep the original character views bound to
+`identity`. This preview uses asset 907 from the musician turn and a host
+with the 24 GB profile. For smaller devices, use the size suggested by the
+preview.
+
+```json
+{"tool": "run", "arguments": {"full": true, "request": {
+  "dry_run": true, "kind": "image_edit_local",
+  "inputs": {"references": {
+    "identity": {"reference_set": 12, "revision": 1, "asset_ids": [31, 18]},
+    "pose": [907]}},
+  "params": {
+    "prompt": "Full length photograph of the same musician on a park bench in a tan coat. Both hands rest on the walking stick between his knees. Show his boots on the gravel. Soft side light, natural skin and wool texture.",
+    "device": "remote", "model_variant": "klein", "finish": "none",
+    "aspect": "Custom", "width": 1024, "height": 1536,
+    "quality": "Custom", "steps": 4, "guidance": 1, "seed": 98126
+  }}}}
+```
+
+Check `params.reference_plan` for two identity views followed by the pose.
+The model can change the framing, gaze and hand contact. To edit the first
+image more directly, move `[907]` to `inputs.images`, remove `pose`, `aspect`,
+`width`, `height` and `steps`, and set `quality` to `"High"`. Preview again. The base
+image now comes first and sets the proportions.
+
+## Character quality
+
+Reference images anchor identity; they are not a ceiling on image quality.
+Keep two separate questions in the review:
+
+- Does this remain the same character: face structure, eye color, hair color
+  and length, and build, across the requested pose, expression and outfit?
+- Is it a good image: correct anatomy and interaction with objects, natural
+  texture and lighting, and the composition and action the prompt requested?
+
+The face similarity estimate answers neither question by itself. It sees
+the aligned inner face, not hair, build, hands or the scene. A generic
+threshold passing is not approval of a character image. Compare finalists
+individually at high resolution with the reference views before selecting
+or exporting them; a contact sheet can hide small-face and hand defects.
+
+A new character foundation needs both close face views and full-body views,
+with consistent proportions, neutral lighting and simple clothing. Keep
+accessories and outfits separate from identity. When redesigning, review
+the candidate before replacing the existing references or training an
+adapter: matching a flawed draft more closely is not an improvement.
+Use fresh scenes, expressions, hairstyles and outfits to check a chosen
+foundation, keeping some prompts and references out of training and tuning.
+
+For a new scene, start with a clear face view and a full-body view. Specify
+framing, the action of each visible hand and where objects touch. Inspect the
+first result before adding more views. To isolate the effect of face detail,
+repeat the same inputs and seed with only `post_detail` changed.
+
+For character images, face detail uses the source model, adapters and supported
+identity references, refusing an unavailable source model. It preserves pixels
+outside its mask. If normal face detection finds
+nothing, it retries at ±30 degrees, first at full resolution and then at
+reduced resolution if needed. This can recover tilted faces; it does not
+guarantee detection of every profile or occluded face. Inspect the result
+again: detail can improve a face without fixing the rest of the image.
+
 ## Transports
 
 Streamable HTTP, for clients that can send headers:
@@ -181,10 +285,25 @@ A `run` dry run and a job answer that has not settled carry
 `estimate: {seconds, confidence}` when past runs of the kind allow one: the
 run time, or the time left once running, never the wait in the queue. It is
 absent when there is too little history.
-`full: true` returns whole records (params, metadata, plans). A compact turn
-leaves out `compiled.jobs` once its jobs exist and says a warning every output
-carries once, as `warnings`; a dry-run turn lists identical compiled jobs
-once (`compiled.job_count` says how many) and sums their `estimate`.
+`full: true` returns whole records (params, metadata, plans).
+`compiled.jobs` holds the request-shaped jobs; newly compiled turns also record
+`compiled.execution`, each expanded child's kind, device, resolved model and prepared params,
+including dimensions, seed, steps, guidance, finishing and reference allocation.
+These prepared params describe execution and are not a request body to resubmit.
+A shaped-mask dry run shows `mask_shape` instead of a path to an unwritten mask.
+A dry run reserves nothing: pin a seed in the request to reuse it, and check
+the submitted job and output metadata for what actually ran.
+
+A Qwen edit uses bf16 when it fits, otherwise checks an NF4 fit from tensor headers
+when `LOCAL_QUANT` permits 4-bit loading. Its job warnings record the precision and
+placement, including on warm runs. NF4 skips the optional Lightning adapter and
+refuses speed mode; retry with speed mode off to use this fallback. A memory
+fit is not an image-quality verdict.
+
+A compact turn leaves out `compiled.jobs` and `compiled.execution` once its
+jobs exist and says a warning every output carries once, as `warnings`;
+a dry-run turn lists identical entries once (`compiled.job_count` says how
+many) and sums the estimates of the prepared children.
 `full: true` keeps all of it as it was. Pictures come
 from `view_assets`, or from `inline_images: true` on `turn`, `run`, `job` and
 `session`, which attaches the same view of the outputs. Files go to disk with

@@ -94,7 +94,7 @@ def local_model_for(kind: str, p: dict) -> dict | None:
                         for v in choices]}
 
 
-def common_params(p: dict, kind: str) -> dict:
+def common_params(p: dict, kind: str, *, run_on: str | None = None) -> dict:
     """The sanitized params every image job persists for a raw payload.
 
     Public because it is the one builder for image jobs: the job API, X/Y grid
@@ -102,6 +102,8 @@ def common_params(p: dict, kind: str) -> dict:
     clamps, because stored jobs replay through it; the job API refuses a value
     it would change first (`controls.check_params`, `refuse_adjusted`).
     """
+    from .job_api import with_device
+
     row = operations.executor(kind)
     profile = row.profile
     assert profile is not None, f"{kind} is not an image kind"
@@ -115,6 +117,7 @@ def common_params(p: dict, kind: str) -> dict:
             and (default := _local_edit_default())):
         p = {**p, "model_variant": default}
     device, group = profile.device, profile.step_group
+    sizing_device = "remote" if device == "local" and run_on == "remote" else device
     def_guidance, def_steps = profile.guidance, profile.steps
     # Each local model has its own step tier and CFG regime — a distilled 8-step
     # model and a real-CFG one cannot share either. The catalogue in
@@ -132,10 +135,10 @@ def common_params(p: dict, kind: str) -> dict:
     if device == "a100":
         from ..generators import variants
 
-        # image_edit has no picker — it is a separate model — so it resolves to
-        # the lane default and behaves exactly as before.
         remote_variant = variants.get(p.get("model_variant"), lane="colab")
-        family = family_key(variants.repo_of(remote_variant))
+        model = (settings.qwen_edit_model if row.operation in {"edit", "inpaint"}
+                 else variants.repo_of(remote_variant))
+        family = family_key(model)
         if kind == "image_colab":
             group, def_guidance, def_steps = (remote_variant.steps_group,
                                               remote_variant.guidance,
@@ -175,16 +178,25 @@ def common_params(p: dict, kind: str) -> dict:
     # Inpaint always returns the source canvas: an aspect picker would imply it
     # can change framing while simultaneously promising to preserve unmasked
     # pixels, which is impossible. Img2img may still deliberately crop.
-    aspect = ("Match input" if kind in {JobKind.inpaint.value, JobKind.inpaint_remote.value}
-              else p.get("aspect", "1:1"))
+    if kind in {JobKind.inpaint.value, JobKind.inpaint_remote.value}:
+        aspect = "Match input"
+    else:
+        aspect = p.get("aspect", "Match input" if kind == JobKind.image_edit.value else "1:1")
+    if (kind == JobKind.image_edit.value and p.get("input_fidelity") == "high"
+            and aspect != "Match input"):
+        from ..problems import RequestError
+
+        raise RequestError(400, "input_fidelity 'high' preserves the source canvas. "
+                                "Use aspect 'Match input' or input_fidelity 'standard'.",
+                           code="invalid_request", field="aspect")
     if aspect == "Custom":
         cw, ch = as_int(p.get("width"), 0, 0, 8192), as_int(p.get("height"), 0, 0, 8192)
         if not cw and not ch:
             cw = ch = 1024
         cw, ch = cw or ch, ch or cw  # if only one given, square off the provided side
-        width, height = dims_for(device=device, width=cw, height=ch, family=family)
+        width, height = dims_for(device=sizing_device, width=cw, height=ch, family=family)
     else:
-        width, height = dims_for(aspect=aspect, tier=tier, device=device, family=family)
+        width, height = dims_for(aspect=aspect, tier=tier, device=sizing_device, family=family)
     result = {
         "request_id": normalize_request_id(p.get("request_id")),
         "prompt": (p.get("prompt", "") or "")[:MAX_PROMPT],
@@ -206,11 +218,7 @@ def common_params(p: dict, kind: str) -> dict:
         "guidance": as_float(p.get("guidance"), def_guidance, 0.0, 30.0),
         "seed": resolve_seed(p.get("seed")),
         "seed_mode": p.get("seed_mode", "increment"),
-        # Capped by a pixel budget, not a flat count: a High-tier 16:9 batch of
-        # 8 is roughly four times the VRAM of a Draft 1:1 batch of 8, and
-        # treating them as equal is how a batch that worked yesterday OOMs today
-        # because the aspect changed.
-        "batch": batch_for(width, height, device=device,
+        "batch": batch_for(width, height, device=sizing_device,
                            requested=as_int(p.get("batch"), 1, 1, 8)),
         "width": width, "height": height, "aspect": aspect,
         "strength": as_float(p.get("strength"), 0.6, 0.05, 1.0),
@@ -277,7 +285,7 @@ def common_params(p: dict, kind: str) -> dict:
             result["parent_asset_id"] = as_int(pid, 0, 1, 2**31 - 1)
         if p.get("face_identity_min") is not None:
             result["face_identity_min"] = as_float(p.get("face_identity_min"), SAME_PERSON_MIN, 0.0, 1.0)
-    return result
+    return with_device(kind, result, run_on)
 
 
 _common_params = common_params  # the historical name, still imported by callers
@@ -290,8 +298,8 @@ def _detail_faces(raw: object) -> str:
     return str(raw) if raw in DETAIL_FACES else "small"
 
 
-def refuse_adjusted(raw: dict, params: dict) -> None:
-    """Refuse an explicit size or batch that `common_params` had to change.
+def refuse_adjusted(kind: str, raw: dict, params: dict) -> None:
+    """Refuse an explicit size or batch that the builder had to change.
 
     Custom sizes snap to /16 and fit the device's side limit, and a batch
     fits the card. The builder keeps doing both for stored jobs; a new request
@@ -300,10 +308,16 @@ def refuse_adjusted(raw: dict, params: dict) -> None:
     """
     from ..problems import RequestError
 
-    if params.get("aspect") == "Custom":
+    base_edit = kind == JobKind.image_edit_local.value and params.get("aspect") == "Match input"
+    if params.get("aspect") == "Custom" or (base_edit and raw.get("aspect", "Custom") == "Custom"):
         width, height = int(params["width"]), int(params["height"])
         for side in ("width", "height"):
             if side in raw and float(raw[side]) != params[side]:
+                if base_edit:
+                    raise RequestError(
+                        400, f"This edit keeps the base image's framing at {width}x{height}.",
+                        code="invalid_request", field=side,
+                        suggestions=["Omit the custom size or pass references without a base."])
                 raise RequestError(
                     400, f"{side} {raw[side]} cannot run as asked: this model renders sides "
                          f"that are multiples of 16 within its size limit, which makes "
@@ -363,6 +377,7 @@ def outpaint_extras(params: dict, raw: dict) -> dict:
 
 def build_params(kind: str, raw: dict, image_paths: Sequence[str] = (),
                  mask_path: str | None = None, *, edit: EditRequest | None = None,
+                 run_on: str | None = None,
                  path_of: Callable[[int], str] | None = None) -> dict:
     """The complete params an image job of `kind` persists.
 
@@ -370,15 +385,22 @@ def build_params(kind: str, raw: dict, image_paths: Sequence[str] = (),
     passes them as `edit`, with `path_of` to find each asset's file, instead
     of `image_paths`.
     """
-    params = common_params(raw, kind)
+    params = common_params(raw, kind, run_on=run_on)
     if kind == JobKind.control_local.value:
         control_extras(params, raw)
     elif kind == JobKind.outpaint.value:
         outpaint_extras(params, raw)
     if edit is not None:
         assert path_of is not None, "an edit with references needs path_of"
-        return attach_references(kind, params, edit, path_of)
-    return attach_inputs(kind, params, image_paths, mask_path)
+        params = attach_references(kind, params, edit, path_of)
+    else:
+        params = attach_inputs(kind, params, image_paths, mask_path)
+    if kind == JobKind.image_edit.value:
+        _size_remote_edit(params)
+    elif kind == JobKind.image_edit_local.value and (edit is None or edit.base is not None):
+        params["aspect"] = "Match input"
+        _size_uploaded_input(params, params["image_paths"][0])
+    return params
 
 
 def edit_model(kind: str, params: dict) -> str:
@@ -433,6 +455,31 @@ def attach_references(kind: str, params: dict, edit: EditRequest,
     return params
 
 
+def _size_remote_edit(params: dict) -> None:
+    from PIL.ExifTags import Base
+
+    from ..generators.pipelines import edit_dimensions
+    from ..problems import RequestError
+
+    paths = params["image_paths"]
+    if params.get("input_fidelity") == "high":
+        with Image.open(paths[0]) as source:
+            params["width"], params["height"] = source.size
+        return
+    for index, path in enumerate(paths, 1):
+        with Image.open(path) as source:
+            width, height = source.size
+            if source.getexif().get(Base.Orientation) in {5, 6, 7, 8}:
+                width, height = height, width
+        if 0 in edit_dimensions(width, height, side=384):
+            raise RequestError(400, f"Image {index} is too narrow or tall for Qwen edit. "
+                                    "Crop or pad the image before submitting.",
+                               code="invalid_request", field="inputs")
+        if index == len(paths) and params["aspect"] == "Match input":
+            params["width"], params["height"] = edit_dimensions(width, height)
+    params["output_size"] = [params["width"], params["height"]]
+
+
 def _match_input_dimensions(params: dict, image: Image.Image, model: str) -> tuple[int, int]:
     """Resolve a source ratio into this model's quality-aware pixel bucket."""
     if params.get("aspect") != "Match input":
@@ -440,7 +487,8 @@ def _match_input_dimensions(params: dict, image: Image.Image, model: str) -> tup
     quality = str(params.get("quality", "Standard"))
     tier = quality if quality in {"Draft", "Standard", "High", "Ultra"} else "Standard"
     width, height = dims_for_ratio(
-        image.width, image.height, tier=tier, device="local", family=family_key(model),
+        image.width, image.height, tier=tier, device=params.get("device", "local"),
+        family=family_key(model),
     )
     params["width"], params["height"] = width, height
     return width, height
@@ -660,7 +708,8 @@ def _local_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
     model = local_image.resolve_model(params.get("model_variant"))
     family = family_key(model)
     has_base = not plan or plan[0].get("role") == "base"
-    w, h = ((0, 0) if has_base
+    legacy_base = has_base and params.get("aspect") != "Match input"
+    w, h = ((0, 0) if legacy_base
             else (int(params.get("width") or 0), int(params.get("height") or 0)))
     quality = str(params.get("quality") or "Standard")
     tier = quality if quality in local_image.QUALITY_TIERS else "Standard"
@@ -922,11 +971,13 @@ def _remote_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
         _model_prompt(params, written, plan, family_key(settings.qwen_edit_model)), params)
     cb(0.05, "editing …")
     warnings = _reference_warnings(params)
+    output_size = ({"width": int(params["width"]), "height": int(params["height"])}
+                   if params.get("output_size") else {})
     raw = pipelines.edit_image(
         sources, prompt=model_prompt, negative=negative, seed=seed,
         steps=int(params.get("steps", 30)), guidance=float(params.get("guidance", 4.0)),
         speed=bool(params.get("speed_mode", False)), warnings=warnings,
-        report=load_reporter(job_id, "image_edit"),
+        report=load_reporter(job_id, "image_edit"), **output_size,
         cb=lambda f, m, preview=None: cb(0.05 + 0.85 * f, m, preview=preview))
     gen_w, gen_h = raw.size
     img, post = apply_image_post(raw, params, cb, start=0.9, end=1.0, warnings=warnings,
@@ -936,6 +987,7 @@ def _remote_edit_handler(job_id: int, params: dict, cb: ProgressCb) -> dict:
                       negative_prompt=negative,
                       width=gen_w, height=gen_h, post=post, warnings=warnings,
                       model=settings.qwen_edit_model, remote=True,
+                      aspect=params.get("aspect") if output_size else "Match input",
                       input_fidelity=params.get("input_fidelity", "standard"),
                       background=params.get("background", "opaque"),
                       **_reference_meta(plan, model_prompt, identity))

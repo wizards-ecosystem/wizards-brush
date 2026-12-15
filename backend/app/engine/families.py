@@ -230,7 +230,7 @@ FAMILIES: tuple[FamilySpec, ...] = (
     ),
     FamilySpec(
         id="qwen", label="Qwen-Image",
-        pipeline_classes=("QwenImagePipeline",),
+        pipeline_classes=("QwenImagePipeline", "QwenImageEditPipeline", "QwenImageEditPlusPipeline"),
         operations={
             Operation.TEXT_TO_IMAGE: "QwenImagePipeline",
             Operation.IMAGE_TO_IMAGE: "QwenImageImg2ImgPipeline",

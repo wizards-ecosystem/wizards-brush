@@ -81,7 +81,8 @@ class JobInputs(BaseModel):
     references: dict[str, Binding] = Field(
         default_factory=dict,
         description="Edit kinds: role (identity, outfit, pose, scene, style) -> asset ids in "
-                    "order, or {reference_set, revision?}. A preset request may also fill "
+                    "order, or {reference_set, revision?, asset_ids?} for an ordered subset "
+                    "of that role without losing the profile. A preset request may also fill "
                     "the roles its preset declares.")
     reference_sets: dict[str, ReferenceSetBinding] = Field(
         default_factory=dict,
@@ -625,6 +626,7 @@ async def _create_job(body: JobCreate) -> JobSubmission | DryRunResult | Prepare
     request_id, prior = duplicate_of(body.request_id, dry_run=body.dry_run)
     if prior is not None:
         return prior
+    await refresh_image_profile(body.kind, body.params)
     prepared = prepare_job(body, request_id)
     if isinstance(prepared, DryRunResult):
         return prepared
@@ -635,6 +637,16 @@ async def _create_job(body: JobCreate) -> JobSubmission | DryRunResult | Prepare
             return _submission(fanned, duplicate=False)
     return _submission(await submit(prepared.kind, prepared.params, prepared.handler,
                                     request_id=request_id), duplicate=False)
+
+
+async def refresh_image_profile(kind: str, params: dict[str, Any]) -> None:
+    if params.get("device") != "remote":
+        return
+    row = operations.find(kind)
+    if row and row.profile and row.profile.device == "local":
+        from ..remote import client
+
+        await client.status()
 
 
 @dataclass(frozen=True)
@@ -718,13 +730,13 @@ def prepare_job(body: JobCreate, request_id: str | None = None) -> PreparedJob |
     raw = {**clean, **_composed(body, known), "request_id": request_id}
     if row.category == "image":
         params = images.build_params(body.kind, raw, paths, mask_path, edit=edit,
-                                     path_of=_asset_path)
-        images.refuse_adjusted(clean, params)
+                                     path_of=_asset_path, run_on=device)
+        images.refuse_adjusted(body.kind, clean, params)
     else:
-        params = videos.build_params(body.kind, raw, paths, last_path)
+        params = with_device(body.kind, videos.build_params(body.kind, raw, paths, last_path),
+                             device)
     if row.model_access and not on_host:
         images.require_model_access(params)
-    with_device(body.kind, params, device)
     if body.dry_run:
         return _dry(body.kind, params, _would_queue(body.kind, params))
     return PreparedJob(body.kind, params, _handler(body.kind), info)

@@ -48,8 +48,8 @@ CLIPPED_FRACTION = 0.25
 DUPLICATE_BITS = 8
 MAX_SIBLINGS = 64
 
-FACES_METHOD = "opencv.yunet@2023mar/faces-1"
-SHARPNESS_METHOD = "pillow.laplacian-variance/1"
+FACES_METHOD = "opencv.yunet@2023mar/faces-2"
+SHARPNESS_METHOD = "pillow.laplacian-variance/2"
 EXPOSURE_METHOD = "pillow.luma-clipping/1"
 DUPLICATE_METHOD = "pillow.dhash64/1"
 

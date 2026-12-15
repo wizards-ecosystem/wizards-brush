@@ -9,8 +9,7 @@ The rule, for a model that takes ``capacity`` images in total:
 
 * the base image, when there is one, is image 1;
 * every role present gets one image, in the order of ``references.ROLES``;
-* the slots left go to ``identity``, in set order, because the first entries
-  of a role are its canonical ones;
+* the slots left go to ``identity`` in the selected order, defaulting to set order;
 * when the roles present cannot each get one image the request is refused,
   naming the capacity. Nothing is dropped silently.
 
@@ -42,6 +41,32 @@ class SetRef(BaseModel):
     revision: int | None = Field(default=None, ge=1,
                                  description="Omit for the set's current head; the job "
                                              "records the revision used.")
+    asset_ids: list[Annotated[int, Field(ge=1)]] | None = Field(
+        default=None, min_length=1, max_length=MAX_ENTRIES, exclude_if=lambda value: value is None,
+        description="Optional ordered candidates from this role of the pinned set. "
+                    "Omit for all role entries; profile and canonical character scoring remain.")
+
+    def resolve(self, read_set: SetReader, role: str, *, field: str) -> dict[str, Any]:
+        try:
+            found = read_set(self.reference_set, self.revision, role)
+        except RequestError as error:
+            raise RequestError(error.status_code, str(error.detail), code=error.code,
+                               field=field, valid_options=error.valid_options,
+                               suggestions=error.suggestions) from None
+        if self.asset_ids is None:
+            return found
+        if len(set(self.asset_ids)) != len(self.asset_ids):
+            raise _bad("asset_ids lists an asset twice", f"{field}.asset_ids")
+        selected = []
+        for index, asset_id in enumerate(self.asset_ids):
+            matches = [entry for entry in found["entries"] if int(entry["asset_id"]) == asset_id]
+            if len(matches) != 1:
+                reason = "occurs more than once in" if matches else "is not in"
+                raise _bad(f"asset {asset_id} {reason} this role of reference set "
+                           f"{found['id']} revision {found['revision']}",
+                           f"{field}.asset_ids[{index}]")
+            selected.append(matches[0])
+        return {**found, "entries": selected}
 
 
 AssetIds = Annotated[list[Annotated[int, Field(ge=1)]], Field(max_length=MAX_ENTRIES)]
@@ -102,12 +127,7 @@ def bind(references: Mapping[str, Any], read_set: SetReader, *,
         if isinstance(value, Mapping):
             value = SetRef.model_validate(value)
         if isinstance(value, SetRef):
-            try:
-                found = read_set(value.reference_set, value.revision, role)
-            except RequestError as error:
-                raise RequestError(error.status_code, str(error.detail), code=error.code,
-                                   field=where, valid_options=error.valid_options,
-                                   suggestions=error.suggestions) from None
+            found = value.resolve(read_set, role, field=where)
             groups.append(RoleGroup(
                 role, tuple(int(e["asset_id"]) for e in found["entries"]),
                 reference_set=int(found["id"]), revision=int(found["revision"]),

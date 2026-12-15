@@ -151,4 +151,4 @@ register("unmasked_match", check_unmasked,
          measures="unmasked source pixels equal the output's", method="pillow.unmasked_match/1")
 register("face_identity", check_face_identity, tier="estimate",
          measures="SFace cosine between the strongest faces, or against a character",
-         method="opencv.sface@2021dec+yunet@2023mar/1")
+         method="opencv.sface@2021dec+yunet@2023mar/2")

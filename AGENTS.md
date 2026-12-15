@@ -16,6 +16,10 @@
   Reference photos of real people, adapters trained on them and their evaluation
   images never enter this repository. A session without that private material
   cannot judge likeness of a real person and must say so.
+  References anchor identity, not the quality ceiling. Review anatomy, texture,
+  lighting and prompt adherence separately from likeness; a face score cannot
+  qualify the whole image. A redesigned identity needs reviewed face and body
+  references before it replaces an existing character or trains an adapter.
 - Converge: finish and release what is in flight before starting anything new.
   Open work is the "Not yet qualified" list in the latest release's notes.
 - Hardware is shared and at its limit. Run targeted tests locally, let CI be the
@@ -219,7 +223,16 @@
   whole pipeline is (`_complete`); otherwise it is sized from Hub file metadata **before
   any download**, and refused in one line when the Hub cannot be reached. Only a cached
   model with unreadable sizes loads unsized, with a warning. `DoesNotFit` is a `refusal`,
-  so the job error is its message without a traceback. Config comes from `Settings`
+  so the job error is its message without a traceback. Qwen edit can fall back to
+  NF4 when bf16 does not fit and `LOCAL_QUANT` permits 4-bit loading; exact tensor
+  headers size the loading peaks and resident weights, with full download bytes
+  retained. NF4 skips Lightning and refuses speed mode before loading. Qwen true
+  CFG requires an explicitly supplied negative prompt, including an empty one.
+  The shared edit/inpaint encoder fills missing multimodal token types through
+  its processor's public helper: diffusers 0.43 drops them, but Transformers 5
+  needs them for image positions ([upstream issue](https://github.com/huggingface/diffusers/issues/14194)).
+  The scoped hook preserves any IDs already supplied by the pipeline.
+  Config comes from `Settings`
 - `backend/app/version.py` `build_id()` - hashes `backend/app/**/*.py`, `uv.lock`, the
   image's requirement scripts and the Dockerfile; host health reports it and the client compares it with its own,
   so both must hash the same files the same way

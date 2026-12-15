@@ -300,7 +300,8 @@ class _Build:
                 references: Mapping[str, Any]) -> tuple[operations.Executor, Backend, str]:
         """The kind and the device it runs on. Every kind takes a device, so an
         asked-for device uses any kind of the operation that can run there, its
-        own default kind first; the fit check on that device is what refuses a
+        own default kind first unless a requested edit model or a character
+        adapter selects another kind. The fit check on that device refuses a
         model too large for it. With nothing asked, a kind runs on its default
         device when that is available, else on the other one. A kind whose model
         takes the identity character's adapter comes before one that does not:
@@ -373,17 +374,31 @@ class _Build:
 
     def _asked(self, rows: list[operations.Executor], asked: Backend,
                fitting: set[str], who: str) -> tuple[operations.Executor, Backend, str]:
-        ordered = sorted(rows, key=lambda row: (row.kind not in fitting, row.backend != asked))
+        variant = self.state.settings.get("model_variant")
+        matching: set[str] = set()
+        if isinstance(variant, str) and variant:
+            for row in rows:
+                if row.operation != "edit" or "model_variant" not in self.context.controls(row.kind):
+                    continue
+                model = self.context.model(row.kind, {})
+                if model and any(option["variant"] == variant for option in model["options"]):
+                    matching.add(row.kind)
+        ordered = sorted(rows, key=lambda row: (row.kind not in matching, row.kind not in fitting,
+                                                row.backend != asked))
         for row in ordered:
             if self._why_not(row, asked) is None:
                 if row.backend != asked:
                     own = next((r for r in ordered if r.backend == asked), None)
-                    own_why = self._why_not(own, asked) if own is not None else None
-                    why = (f"{_cap(_NAMES[asked])} has no executor of its own for "
-                           f"{self.intent.operation}" if own is None else
-                           f"{row.kind} runs the model {who}'s adapter is for, and "
-                           f"{own.kind} does not" if own_why is None else
-                           f"{own.kind} cannot run on {_NAMES[asked]} now ({own_why})")
+                    if own is None:
+                        why = (f"{_cap(_NAMES[asked])} has no executor of its own for "
+                               f"{self.intent.operation}")
+                    elif (own_why := self._why_not(own, asked)) is not None:
+                        why = f"{own.kind} cannot run on {_NAMES[asked]} now ({own_why})"
+                    elif row.kind in matching and own.kind not in matching:
+                        why = f"{row.kind} offers the requested {variant} model and {own.kind} does not"
+                    else:
+                        why = (f"{row.kind} runs the model {who}'s adapter is for, and "
+                               f"{own.kind} does not")
                     self._moved(row, asked, why)
                     return row, asked, (f"state.settings.backend asks for {_NAMES[asked]}; "
                                         f"{row.kind} runs there with device {asked}.")
@@ -455,19 +470,22 @@ class _Build:
                        ["Send intent.prompt or the turn's text."])
         return "", "none"
 
-    def settings(self, kind: str, known: Collection[str]) -> dict[str, Any]:
+    def settings(self, row: operations.Executor, known: Collection[str]) -> dict[str, Any]:
         params: dict[str, Any] = {}
+        keeps_framing = self.intent.operation == "edit" and row.backend == "local"
         for key, value in self.state.settings.items():
             where = f"state.settings.{key}"
             if key in (BACKEND_KEY, ADAPTERS_KEY, FACE_DETAIL_KEY):
                 continue
             if key in RESERVED:
                 self.leave(where, RESERVED[key])
+            elif keeps_framing and key in {"aspect", "width", "height"}:
+                self.leave(where, f"{row.kind} keeps the target's framing.")
             elif key in known:
                 params[key] = value
                 self.blame[f"params.{key}"] = where
             else:
-                self.leave(where, f"{kind} has no {key} setting.")
+                self.leave(where, f"{row.kind} has no {key} setting.")
         return params
 
 
@@ -509,7 +527,7 @@ def compile(intent: Intent, state: State, context: Context, *, text: str = "",
     row, backend, reason = build.backend(exec_op, references)
     known = set(context.controls(row.kind))
     prompt, source = build.prompt("prompt" in known)
-    params = build.settings(row.kind, known)
+    params = build.settings(row, known)
     if row.backend != backend:
         params["device"] = backend
     if prompt:

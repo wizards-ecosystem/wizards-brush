@@ -107,7 +107,7 @@ class ResolveInputs(BaseModel):
     images: list[int] = Field(default_factory=list, max_length=8)
     mask: int | None = None
     last_frame: int | None = None
-    # role -> asset ids or {reference_set, revision}: the roles the preset
+    # role -> asset ids or {reference_set, revision?, asset_ids?}: the roles the preset
     # declares, and for an edit also the semantic roles (references.ROLES).
     references: dict[str, Binding] = Field(default_factory=dict)
     # role -> a reference set to fill that role from; replaces a set the
@@ -922,19 +922,19 @@ def _finish(request: ResolveRequest, preset: contracts.PresetDefinition | None, 
     return steps
 
 
-def _given(request: ResolveRequest) -> tuple[dict[str, list[int]], dict[str, ReferenceBinding]]:
+def _given(request: ResolveRequest) -> tuple[dict[str, list[int]], dict[str, SetRef]]:
     """The request's roles as (asset ids by role, set bindings by role).
 
-    A set may be named in ``references`` as ``{reference_set, revision}`` or
+    A set may be named in ``references`` as ``{reference_set, revision?, asset_ids?}`` or
     in ``reference_sets`` as ``{id, revision}``; naming one role twice, or
     with both ids and a set, is ambiguous.
     """
     given = request.inputs
     ids: dict[str, list[int]] = {}
-    sets: dict[str, ReferenceBinding] = {}
+    sets: dict[str, SetRef] = {}
     for role, value in given.references.items():
         if isinstance(value, SetRef):
-            sets[role] = ReferenceBinding(id=value.reference_set, revision=value.revision)
+            sets[role] = value
         else:
             ids[role] = list(value)
     for role, binding in given.reference_sets.items():
@@ -942,7 +942,7 @@ def _given(request: ResolveRequest) -> tuple[dict[str, list[int]], dict[str, Ref
             what = "a reference set" if role in sets else "asset ids"
             raise _bad(f"the {role} role was given both {what} and a reference set; send one",
                        f"inputs.reference_sets.{role}", code="ambiguous_request")
-        sets[role] = binding
+        sets[role] = SetRef(reference_set=binding.id, revision=binding.revision)
     return ids, sets
 
 
@@ -982,21 +982,21 @@ def _reference_sets(request: ResolveRequest, preset: contracts.PresetDefinition 
             continue
         declared = roles.get(role)
         binding = sets.get(role)
-        set_id, revision = ((binding.id, binding.revision) if binding is not None
-                            else (declared.reference_set if declared else None, None))
+        default_id = declared.reference_set if declared else None
+        set_id = binding.reference_set if binding else default_id
         if set_id is None:
             continue
         if ctx.reference_set is None:
             raise _bad("reference sets are not available here", f"inputs.reference_sets.{role}")
-        try:
-            found = ctx.reference_set(int(set_id), revision, role)
-        except RequestError as error:
-            if role not in request.inputs.references:
-                raise
-            raise ResolveError(error.status_code, str(error.detail), code=error.code,
-                               field=f"inputs.references.{role}",
-                               valid_options=error.valid_options,
-                               suggestions=error.suggestions) from None
+        if binding is not None and role in request.inputs.references:
+            try:
+                found = binding.resolve(ctx.reference_set, role, field=f"inputs.references.{role}")
+            except RequestError as error:
+                raise ResolveError(error.status_code, str(error.detail), code=error.code,
+                                   field=error.field, valid_options=error.valid_options,
+                                   suggestions=error.suggestions) from None
+        else:
+            found = ctx.reference_set(set_id, binding.revision if binding else None, role)
         bound[role] = {**found, "origin": "override" if binding is not None else "preset"}
     _refuse_references(operation, [*ids, *bound], "inputs.references")
     return bound

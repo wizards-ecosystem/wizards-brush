@@ -171,6 +171,39 @@ describe("form submission", () => {
     expect(formJobRequest(spec, {}, [], { images: [] }, "r").inputs).toBeUndefined();
   });
 
+  it.each([
+    ["standard", "Custom"],
+    ["high", "Match input"],
+  ])("submits the effective aspect for %s fidelity", (inputFidelity, aspect) => {
+    const edit: GeneratorSpec = {
+      ...spec,
+      id: "image_edit",
+      kind: "image_edit",
+      output: "image",
+      controls: [
+        { name: "input_fidelity", label: "Input fidelity", type: "select", default: "standard" },
+        {
+          name: "aspect",
+          label: "Aspect ratio",
+          type: "aspect",
+          default: "Match input",
+          constrained_by: {
+            field: "input_fidelity",
+            equals: "high",
+            value: "Match input",
+            reason: "High fidelity preserves the first image's canvas.",
+          },
+        },
+        { name: "width", label: "Width", type: "number", default: 1024 },
+      ],
+    };
+    const values = { input_fidelity: inputFidelity, aspect: "Custom", width: 768 };
+    const params = { ...values, aspect };
+    expect(formJobRequest(edit, values, [], { images: [4] }, "r").params).toEqual(params);
+    expect(jobRequestFor(edit, values, "").body.params).toEqual(params);
+    expect(values.aspect).toBe("Custom");
+  });
+
   it("finds the control a refusal names", () => {
     expect(refusedControl(spec, "num_frames")).toBe("num_frames");
     expect(refusedControl(spec, "composition")).toBe("prompt");

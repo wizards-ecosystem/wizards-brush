@@ -260,7 +260,7 @@ def _host_need(lay: components.Layout, plan: residency.Plan) -> int:
     loading = [p for p in lay.parts if p.key in plan.load]
     if not loading:
         return 0
-    need = max(_transit(p, plan.placement) for p in loading)
+    need = max(_transit(lay.model, p, plan.placement) for p in loading)
     if plan.placement is Placement.OFFLOAD:
         need += sum(p.estimate for p in lay.parts)
     from . import vram
@@ -268,7 +268,14 @@ def _host_need(lay: components.Layout, plan: residency.Plan) -> int:
     return int(need * vram.HOST_SAFETY)
 
 
-def _transit(part: components.Part, placement: Placement) -> int:
+def _artifact(model: str, part: components.Part) -> dict[str, Any]:
+    from . import quantcache
+
+    return quantcache.identity(repo=model, component=part.role, revision=part.directory.parent.name,
+                               class_name=part.class_name, quant=_bnb_settings(part.quant))
+
+
+def _transit(model: str, part: components.Part, placement: Placement) -> int:
     """Host bytes one part holds while it loads.
 
     A quantised part streams to the device one shard at a time. An unquantised
@@ -276,6 +283,10 @@ def _transit(part: components.Part, placement: Placement) -> int:
     """
     if part.quant == "none" and placement is Placement.GPU:
         return max(part.transit, part.estimate)
+    if part.quant in ("4bit", "fp8") and placement is Placement.GPU:
+        from . import quantcache
+
+        return quantcache.transit_bytes(_artifact(model, part)) or part.transit
     return part.transit
 
 
@@ -301,7 +312,7 @@ def host_ram_shortfall(model: str) -> tuple[int, int] | None:
     free = vram.free_host_ram_bytes()
     if not loading or free is None:
         return None
-    need = int(max(_transit(p, Placement.GPU) for p in loading) * vram.HOST_SAFETY)
+    need = int(max(_transit(lay.model, p, Placement.GPU) for p in loading) * vram.HOST_SAFETY)
     return (need, free) if need > free else None
 
 
@@ -616,9 +627,7 @@ def _load_part(model: str, part: components.Part, placement: Placement, rep: Loa
         cls = getattr(importlib.import_module(part.library), part.class_name)
         device = {"": torch.cuda.current_device()}
         if part.quant in ("4bit", "fp8"):
-            fields = quantcache.identity(
-                repo=model, component=part.role, revision=part.directory.parent.name,
-                class_name=part.class_name, quant=_bnb_settings(part.quant))
+            fields = _artifact(model, part)
             found = quantcache.lookup(fields)
             if found is not None:
                 rep.stage("loading", f"pre-quantised {part.role} for {short_name(model)}")
@@ -635,6 +644,8 @@ def _load_part(model: str, part: components.Part, placement: Placement, rep: Loa
                     module = None
                     _free()
             if module is None:
+                if placement is Placement.GPU:
+                    _await_host_ram(model, int(part.transit * vram.HOST_SAFETY), rep)
                 rep.stage("quantizing", f"bitsandbytes {part.quant} {part.role}")
                 module = cls.from_pretrained(
                     part.directory, torch_dtype=torch.bfloat16,

@@ -349,6 +349,7 @@ def test_an_artifact_is_written_once_and_read_back(cache):
     assert path is not None and path.parent == cache
     assert not list(cache.glob(".*partial*")), "written under a temporary name, then renamed"
     assert quantcache.lookup(fields) == (path, 1234)
+    assert quantcache.transit_bytes(fields) == len(b"weights")
 
 
 @pytest.mark.parametrize("damage", ["truncate", "manifest", "identity"])
@@ -364,6 +365,8 @@ def test_a_damaged_artifact_is_discarded_so_the_load_quantises_again(cache, dama
         manifest = json.loads((path / quantcache.MANIFEST).read_text())
         manifest["identity"]["revision"] = "other"
         (path / quantcache.MANIFEST).write_text(json.dumps(manifest))
+    assert quantcache.transit_bytes(fields) is None
+    assert path.exists()
     assert quantcache.lookup(fields) is None
     assert not path.exists()
 

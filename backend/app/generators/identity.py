@@ -13,6 +13,7 @@ without detector landmarks cannot be aligned, so it is never scored.
 from __future__ import annotations
 
 import importlib.util
+import math
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -35,6 +36,7 @@ YUNET_URL = ("https://huggingface.co/opencv/face_detection_yunet/resolve/"
 YUNET_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
 YUNET_FILE = "face_detection_yunet_2023mar.onnx"
 YUNET_ID = "opencv/face_detection_yunet@2023mar"
+DETECTION_METHOD = f"{YUNET_ID}/2"
 
 LICENSE = "Apache-2.0"
 # OpenCV's published cosine threshold for SFace on aligned faces (its
@@ -172,20 +174,62 @@ def _detect_at(rgb: Image.Image, weights: str) -> list[Face]:
     return [] if rows is None else [Face.from_row(row) for row in rows]
 
 
+def _unrotate(face: Face, angle: float, source: tuple[int, int],
+              rotated: tuple[int, int]) -> Face | None:
+    if (len(face.landmarks) != 5 or not all(math.isfinite(v) for v in face.row())
+            or face.box[2] <= 0 or face.box[3] <= 0):
+        return None
+    cosine, sine = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+
+    def point(x: float, y: float) -> tuple[float, float]:
+        dx, dy = x - (rotated[0] - 1) / 2, y - (rotated[1] - 1) / 2
+        return (cosine * dx - sine * dy + (source[0] - 1) / 2,
+                sine * dx + cosine * dy + (source[1] - 1) / 2)
+
+    landmarks = tuple(point(x, y) for x, y in face.landmarks)
+    if any(not (0 <= x < source[0] and 0 <= y < source[1]) for x, y in landmarks):
+        return None
+    x, y, width, height = face.box
+    corners = [point(px, py) for px in (x, x + width) for py in (y, y + height)]
+    left = max(0.0, min(p[0] for p in corners))
+    top = max(0.0, min(p[1] for p in corners))
+    right = min(float(source[0]), max(p[0] for p in corners))
+    bottom = min(float(source[1]), max(p[1] for p in corners))
+    if right <= left or bottom <= top:
+        return None
+    return Face((left, top, right - left, bottom - top), landmarks, face.score)
+
+
 def detect(img: Image.Image) -> list[Face]:
-    """Every face YuNet finds at full and reduced resolution, strongest first,
-    in the coordinates of `img`."""
+    """Full/reduced-resolution detections, with ±30° fallback when neither finds a face.
+
+    Boxes and landmarks are in the upright source image's coordinates.
+    """
     rgb = as_rgb(img)
     with _NETWORK:
         weights = _weight(YUNET_URL, YUNET_FILE, YUNET_SHA256)
     full = _detect_at(rgb, weights)
     long_side = max(rgb.size)
-    if long_side <= DETECT_SIDE:
+    candidates = [(rgb, 1.0)]
+    if long_side > DETECT_SIDE:
+        factor = DETECT_SIDE / long_side
+        small = rgb.resize((max(1, round(rgb.width * factor)), max(1, round(rgb.height * factor))),
+                           Image.Resampling.BILINEAR)
+        full = merge(full, [face.scaled(1 / factor) for face in _detect_at(small, weights)])
+        candidates.append((small, 1 / factor))
+    if full:
         return sorted(full, key=lambda f: -f.score)
-    factor = DETECT_SIDE / long_side
-    small = rgb.resize((max(1, round(rgb.width * factor)), max(1, round(rgb.height * factor))),
-                       Image.Resampling.BILINEAR)
-    return merge(full, [face.scaled(1 / factor) for face in _detect_at(small, weights)])
+    for candidate, scale in candidates:
+        tilted = []
+        for angle in (-30, 30):
+            rotated = candidate.rotate(angle, resample=Image.Resampling.BILINEAR, expand=True,
+                                       fillcolor=MATTE)
+            for face in _detect_at(rotated, weights):
+                if restored := _unrotate(face, angle, candidate.size, rotated.size):
+                    tilted.append(restored.scaled(scale))
+        if tilted:
+            return merge([], tilted)
+    return []
 
 
 def embed(img: Image.Image, face: Face):

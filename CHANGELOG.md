@@ -6,6 +6,58 @@ contributors know which user-facing changes need release notes.
 
 ## Unreleased
 
+### Added
+
+- MCP `run` and `turn` and their HTTP routes accept optional ordered
+  `asset_ids` on a reference set binding. Choose views for generation while
+  keeping the character's profile, adapter lookup and identity scoring.
+- Qwen standard edits support an explicit output aspect or custom dimensions.
+  MCP previews report the native output size when no dimensions are requested.
+- `COLAB_QUANT=none` enables bf16 on a Colab host independently of desktop
+  precision. The default remains `4bit`.
+
+### Fixed
+
+- Local image kinds sent to a session host use the host's sizing and batch
+  limits. A smaller desktop can now request a larger host render. Devices
+  reporting 22 GiB of usable VRAM qualify for the 24 GB profile.
+- A remote character turn requesting `model_variant: "klein"` now uses klein
+  when the host offers it, even without a character adapter.
+- New klein edits with a base image use the same dimensions in the MCP
+  preview, on the rendering device and in the saved metadata. Compiled
+  turns report size settings left unused to preserve the target's framing.
+  Direct jobs reject conflicting custom dimensions.
+- Local GPU loads check host RAM against the cached quantized shards. A
+  missing or unreadable cache triggers a fresh check for the larger source.
+- Qwen edit memory checks account for resized reference images and larger
+  requests on a warm pipeline. NF4 keeps the input and output projections
+  and the first block's image modulation and timestep conditioning in bf16.
+- Qwen edit and inpaint preserve multimodal positional information with
+  Transformers 5, including when the installed pipeline omits token type IDs.
+- Qwen's requested guidance stays active with an empty negative prompt. Cached
+  Qwen edit checkpoints retain their family-specific reference labels.
+- Colab connection setup retries a stale SSH slot after a forced reconnect is
+  temporarily refused, with bounded, cancellable backoff.
+- Face detection retries tilted views when the ordinary full-resolution and
+  reduced-resolution passes find no face. Face detail and identity checks
+  can now use those detections, with boxes and landmarks mapped back to the
+  original image. Cached face scans and affected checks use new method
+  versions; identity reports record the detector method.
+
+### Changed
+
+- Qwen editing can fall back to NF4 when bf16 does not fit and `LOCAL_QUANT`
+  permits it. Tensor headers size loading and generation memory before downloading;
+  job warnings report precision and placement. This fallback skips Lightning and
+  refuses speed mode rather than loading unbudgeted adapter weights.
+- Compiled turns expose the prepared execution plan, including the resolved
+  model, dimensions, sampling and finishing settings. MCP dry-run estimates
+  use every expanded job's prepared settings; stored plans remain unchanged
+  when a turn is read or retried.
+- The agent guide separates character consistency from overall image
+  quality and describes reviewing a new character foundation before training.
+  MCP instructions ask agents to inspect both before exporting a result.
+
 ## [0.4.1] - 2026-12-13
 
 ### Fixed

@@ -152,7 +152,7 @@ export function promptSourceWords(source: string | undefined): string {
     case "intent":
       return "The new description written for the model.";
     case "text":
-      return "Your words, as written.";
+      return "From your message.";
     case "target":
       return "The prompt that made the chosen image; your words asked for the variations and were not sent.";
     case "ancestor":

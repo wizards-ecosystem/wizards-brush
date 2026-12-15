@@ -16,9 +16,15 @@ REMOTE_GPU_PROVISIONER=colab
 COLAB_CLI=colab              # or a path to it
 COLAB_GPU=L4                 # T4, L4 or A100
 COLAB_HIGH_MEM=false
+COLAB_QUANT=4bit
 COLAB_SESSION=brush          # the session name the app creates
 COLAB_IDLE_STOP_MINUTES=30   # 0 turns the idle stop off
 ```
+
+Set `COLAB_QUANT=none` before starting a session to load models in bf16 on
+Colab without changing this machine’s `LOCAL_QUANT`. The default `4bit` uses
+NF4 for supported local models and allows the Qwen edit fallback. With
+`none`, a Qwen edit that needs that fallback will fail its fit check.
 
 A T4 standard runtime has 12 GB of RAM, which is too little for most models.
 
