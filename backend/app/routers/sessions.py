@@ -60,6 +60,10 @@ class TurnCreate(BaseModel):
     dry_run: bool = Field(
         default=False, description="With compile: store and queue nothing, and return the "
                                    "state and `compiled` that a real turn would have.")
+    expected_plan_hash: str | None = Field(
+        default=None, pattern=r"^sha256:[0-9a-f]{64}$",
+        description="The dry run's compiled.execution_plan_hash. A different plan is refused "
+                    "before any turn or job is recorded.")
     request_id: str | None = Field(
         default=None, description="Idempotency key (16-128 of A-Z a-z 0-9 _ -). Resending it "
                                   "returns the turn it made.")
@@ -128,7 +132,8 @@ async def create_turn(session_id: int, body: TurnCreate) -> dict[str, Any]:
     return await sessions.create_turn(
         session_id, parent_id=body.parent_id, text=body.text, intent=body.intent,
         state=body.state, jobs=body.jobs, request_id=body.request_id,
-        client=client_tag.current(), compile=body.compile, dry_run=body.dry_run)
+        client=client_tag.current(), compile=body.compile, dry_run=body.dry_run,
+        expected_plan_hash=body.expected_plan_hash)
 
 
 @router.get("/sessions/{session_id}/turns/{turn_id}", responses=error_responses(404))

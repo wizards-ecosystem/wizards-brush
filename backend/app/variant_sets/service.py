@@ -1,4 +1,4 @@
-"""Variant Set orchestration: create, submit, complete, retry, cancel, recover.
+"""Drain and reconcile previously created Variant Sets.
 
 The rules, each of which exists for a reason:
 
@@ -19,34 +19,21 @@ The rules, each of which exists for a reason:
 * **The listener is an optimisation.** Everything it does is recoverable from
   the job rows, which is what :func:`reconcile_set` does at startup and when a
   set is read.
-* **Nothing successful is redone unless asked.** Retry takes only failed and
-  invalid items (and canceled ones on request); rerunning a succeeded item is a
-  separate, explicit action.
 """
 from __future__ import annotations
 
 import asyncio
-import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 from .. import db, evaluations, log, validators
 from ..models import Job, JobStatus, VariantItem, VariantSet
+from ..problems import RequestError
 from ..prompt_engine import MAX_PROMPT_CHARS
-from ..utils.seeds import resolve_seed
-from ..version import get_version
-from . import expansion, operations, store, templates
-from .recipe import (
-    CompiledRecipe,
-    RecipeError,
-    RecipeSpec,
-    compile_recipe,
-    describe_collisions,
-    materialize,
-    render_request,
-)
+from . import operations, store
+from .recipe import RecipeSpec
 from .store import BLOCKED, CANCELED, FAILED, INVALID, PENDING, QUEUED, SUCCEEDED
 
 logger = log.get("variant-sets")
@@ -63,6 +50,14 @@ class VariantSetError(Exception):
         super().__init__(detail)
         self.status = status
         self.detail = detail
+
+
+def retired() -> RequestError:
+    return RequestError(
+        410, "Variant Set authoring and reruns have been retired. Existing results and recipes remain "
+             "readable and exportable. Use Studio for a new image or clip.",
+        code="variant_authoring_retired",
+    )
 
 
 def is_variant_group(group_id: str | None) -> bool:
@@ -98,105 +93,9 @@ def _refresh(set_id: int) -> VariantSet | None:
     return row
 
 
-# ---- compiling --------------------------------------------------------------------------
-def compile_spec(spec: RecipeSpec, context: Any = None) -> CompiledRecipe:
-    return compile_with_presets(spec, context)[0]
-
-
-def compile_with_presets(spec: RecipeSpec, context: Any = None
-                         ) -> tuple[CompiledRecipe, list[dict[str, Any]]]:
-    """Expand preset stages (pinning their revisions), then compile. The
-    compiled spec, and so the snapshot, carries the expansion."""
-    from . import presets
-
-    specs = operations.registry_specs()
-    try:
-        expanded, reports = presets.expand(spec, specs=specs, context=context)
-        return compile_recipe(expanded, specs=specs), reports
-    except RecipeError as error:
-        raise VariantSetError(400, str(error)) from None
-
-
 def snapshot_spec(row: VariantSet) -> RecipeSpec:
     """The recipe a set ran, as it was when the set was created."""
     return RecipeSpec.model_validate(row.recipe)
-
-
-def _referenced_axes(recipe: CompiledRecipe) -> set[str]:
-    used: set[str] = set()
-    for stage in recipe.stages:
-        used |= set(templates.placeholders(stage.prompt))
-        used |= set(templates.placeholders(stage.negative_prompt))
-        used |= set(stage.value_params)
-    return used
-
-
-def preview(spec: RecipeSpec, *, limit: int = 100, context: Any = None) -> dict[str, Any]:
-    """Everything a set would do, without creating anything. `context` is the
-    resolver's, for preset stages; the live one by default."""
-    spec = pin_characters(spec)
-    recipe, preset_reports = compile_with_presets(spec, context)
-    base = spec.seed.value if spec.seed.value >= 0 else None
-    try:
-        planned, collisions = materialize(recipe, base_seed=base)
-    except RecipeError as error:
-        raise VariantSetError(400, str(error)) from None
-    warnings: list[str] = []
-    if spec.seed.mode == "fixed":
-        idle = [name for name in recipe.axis_names if name not in _referenced_axes(recipe)]
-        for name in idle:
-            warnings.append(
-                f"'{name}' is not used by any prompt or setting, so its variants would be "
-                "identical; use it in a template, give it settings, or use per-variant seeds"
-            )
-    return {
-        "total": recipe.total,
-        "cap": expansion.configured_cap(),
-        "stages": [_stage_view(stage) for stage in recipe.stages],
-        "items": [{"stage": p.stage, "key": p.key, "values": p.values,
-                   "prompt": p.request.get("prompt", ""),
-                   "negative_prompt": p.request.get("negative_prompt", ""),
-                   "seed": p.request.get("seed"), "output_name": p.output_name}
-                  for p in planned[:max(0, limit)]],
-        "collisions": [{"stage": stage, "name": name, "keys": keys}
-                       for stage, found in collisions.items() for name, keys in found.items()],
-        "warnings": warnings,
-        "presets": preset_reports,
-        "recipe": recipe.snapshot(),
-        "eta": _preview_eta(recipe, planned),
-    }
-
-
-def _preview_eta(recipe: Any, planned: Sequence[Any]) -> dict[str, Any]:
-    from .. import eta
-
-    by_kind: dict[str, list[dict[str, Any]]] = {}
-    for item in planned:
-        kind = recipe.stages[item.stage].operation.kind
-        by_kind.setdefault(kind, []).append(item.request)
-    seconds = 0.0
-    known = False
-    confidence: str = "unknown"
-    for kind, requests in by_kind.items():
-        sample = requests[0] if requests else {}
-        est = eta.for_params(kind, sample)
-        if est.seconds is None:
-            continue
-        known = True
-        seconds += est.seconds * len(requests)
-        confidence = est.confidence
-    return {
-        "seconds": round(seconds, 1) if known else None,
-        "confidence": confidence if known else "unknown",
-        "label": eta.humanize(seconds) if known else "",
-    }
-
-
-def _stage_view(stage: Any) -> dict[str, Any]:
-    return {"index": stage.index, "name": stage.name, "operation": stage.operation.kind,
-            "axes": [{"name": a.name, "values": list(a.values)} for a in stage.axes],
-            "count": stage.count, "total": stage.total, "naming": stage.naming_template,
-            "validation": stage.validation.model_dump(exclude_defaults=True)}
 
 
 # ---- assets a recipe depends on ------------------------------------------------------------
@@ -210,101 +109,6 @@ def _live_images(ids: Iterable[int]) -> dict[int, Any]:
         if asset.kind != "image":
             raise VariantSetError(400, f"asset {asset_id} is a {asset.kind}, not an image")
     return found
-
-
-def check_assets(spec: RecipeSpec) -> None:
-    """Every asset a recipe names exists, is live, and is an image."""
-    ids = [*spec.sources, *(m.asset_id for m in spec.masks.values()),
-           *(ref for stage in spec.stages for ref in stage.references)]
-    _live_images(ids)
-
-
-def pin_characters(spec: RecipeSpec) -> RecipeSpec:
-    """Check every character a stage validates against, and pin its revision,
-    so the set's snapshot judges every output against the same references."""
-    from .. import profiles
-    from ..problems import RequestError
-
-    stages = []
-    for index, stage in enumerate(spec.stages):
-        ref = stage.validation.face_identity_character
-        if ref is not None:
-            try:
-                found = profiles.character(ref.id, ref.revision)
-            except RequestError as error:
-                raise VariantSetError(error.status_code, f"stages.{index}.validation."
-                                      f"face_identity_character: {error.detail}") from None
-            pinned = ref.model_copy(update={"revision": found["revision"]})
-            stage = stage.model_copy(update={"validation": stage.validation.model_copy(
-                update={"face_identity_character": pinned})})
-        stages.append(stage)
-    return spec.model_copy(update={"stages": stages})
-
-
-# ---- creation -------------------------------------------------------------------------------
-@dataclass
-class Created:
-    set: VariantSet
-    created: bool
-
-
-async def create_set(
-    spec: RecipeSpec, *, name: str, recipe_id: int | None = None,
-    request_id: str | None = None, collection_id: int | None = None,
-    new_collection: bool = False,
-) -> Created:
-    """Persist a set and queue its first stage. Idempotent on `request_id`."""
-    if request_id and (existing := store.set_for_request(request_id)) is not None:
-        return Created(existing, False)
-    spec = pin_characters(spec)
-    recipe = compile_spec(spec)
-    check_assets(spec)
-    base_seed = spec.seed.value if spec.seed.value >= 0 else resolve_seed(None)
-    try:
-        planned, collisions = materialize(recipe, base_seed=base_seed)
-    except RecipeError as error:
-        raise VariantSetError(400, str(error)) from None
-    if collisions:
-        raise VariantSetError(400, describe_collisions(collisions))
-
-    label = (name or "").strip()[:MAX_NAME_CHARS] or f"Variant set · {recipe.total} variants"
-    if new_collection:
-        collection_id = db.create_collection(label).id
-    elif collection_id is not None and not any(c.id == collection_id
-                                               for c, _n in db.list_collections()):
-        raise VariantSetError(400, f"collection {collection_id} does not exist")
-
-    snapshot = recipe.snapshot()
-    snapshot["seed"]["value"] = base_seed   # the snapshot records what actually ran
-    stages: list[list[dict[str, Any]]] = [[] for _ in recipe.stages]
-    index_in_stage: dict[int, int] = {}
-    for position, item in enumerate(planned):
-        index_in_stage[position] = len(stages[item.stage])
-        stages[item.stage].append({
-            "stage": item.stage, "ordinal": item.ordinal, "key": item.key,
-            "values_json": store.dumps(item.values),
-            "params_json": store.params_json(item.request),
-            "output_name": item.output_name,
-            "parent": index_in_stage[item.parent] if item.parent is not None else None,
-        })
-    row = VariantSet(
-        name=label, recipe_id=recipe_id, recipe_json=store.dumps(snapshot),
-        operation=recipe.stages[0].operation.kind,
-        source_asset_ids_json=store.dumps(list(spec.sources)),
-        group_id=f"{GROUP_PREFIX}{uuid.uuid4().hex}", request_id=request_id,
-        expected=len(planned), collection_id=collection_id,
-        replay_json=store.dumps({
-            "base_seed": base_seed, "seed_mode": spec.seed.mode,
-            "app_version": get_version(), "recipe_version": spec.version,
-        }),
-    )
-    row, created = store.insert_set(row, stages)
-    if not created:
-        return Created(row, False)
-    assert row.id is not None
-    await submit_items(row, store.items_for_set(row.id, stage=0))
-    refreshed = _refresh(row.id)
-    return Created(refreshed or row, True)
 
 
 # ---- submission ----------------------------------------------------------------------------------
@@ -545,30 +349,6 @@ async def advance_after_job(job_id: int) -> None:
 
 
 # ---- user actions ---------------------------------------------------------------------------------
-def _archive(item: VariantItem) -> str:
-    """The item's history with its latest attempt appended."""
-    history = item.history
-    if item.job_id is not None or item.attempts:
-        history.append({
-            "attempt": item.attempts, "job_id": item.job_id, "state": item.state,
-            "reason": item.state_reason, "asset_ids": item.asset_ids,
-            "validation_state": item.validation_state,
-            "seed": item.params.get("seed"), "at": _now().isoformat(),
-        })
-    return store.dumps(history)
-
-
-def _reset(item: VariantItem, *, params: dict[str, Any] | None = None) -> bool:
-    """Back to pending, keeping the finished attempt in history."""
-    assert item.id is not None
-    fields: dict[str, Any] = {
-        "state": PENDING, "state_reason": "", "history_json": _archive(item),
-        "asset_ids_json": "[]", "validation_state": "pending", "validation_json": "[]",
-    }
-    if params is not None:
-        fields["params_json"] = store.params_json(params)
-    return store.transition(item.id, when_state=(*store.FINISHED, BLOCKED),
-                            when_job=item.job_id, **fields)
 
 
 def _runnable_now(items: list[VariantItem]) -> tuple[list[VariantItem], list[VariantItem]]:
@@ -584,40 +364,11 @@ def _runnable_now(items: list[VariantItem]) -> tuple[list[VariantItem], list[Var
     return ready, other
 
 
-def _unblock_descendants(item: VariantItem) -> None:
-    """A parent is running again: its dependents wait instead of staying blocked."""
-    assert item.id is not None
-    for child in store.descendants_of(item.id):
-        if child.id is not None and child.state == BLOCKED:
-            store.transition(child.id, when_state=(BLOCKED,), state=PENDING, state_reason="")
-
-
 def _require(set_id: int) -> VariantSet:
     row = store.get_set(set_id)
     if row is None:
         raise VariantSetError(404, "variant set not found")
     return row
-
-
-async def retry(set_id: int, *, include_canceled: bool = False) -> dict[str, Any]:
-    """Run failed and invalid items again (and canceled ones on request).
-    Succeeded items are never touched."""
-    row = _require(set_id)
-    targets = set(store.RETRYABLE) | ({CANCELED} if include_canceled else set())
-    candidates = [i for i in store.items_for_set(set_id) if i.state in targets]
-    if row.canceled_at is not None:
-        store.update_set(set_id, canceled_at=None)
-        row = _require(set_id)
-    reset = [i for i in candidates if _reset(i)]
-    for item in reset:
-        _unblock_descendants(item)
-    fresh = store.get_items(int(i.id) for i in reset if i.id is not None)
-    ready, waiting = _runnable_now(fresh)
-    for item in waiting:
-        _settle_waiting(item)
-    submitted = await submit_items(row, ready)
-    _refresh(set_id)
-    return {"retried": len(reset), "submitted": submitted}
 
 
 def _settle_waiting(item: VariantItem) -> None:
@@ -626,55 +377,6 @@ def _settle_waiting(item: VariantItem) -> None:
     if parent is not None and parent.state not in (PENDING, QUEUED, SUCCEEDED) and item.id:
         store.transition(item.id, when_state=(PENDING,), state=BLOCKED,
                          state_reason=f"waiting on {parent.key or 'its source'}, which {parent.state}")
-
-
-async def rerun_item(set_id: int, item_id: int, *, reseed: bool = False,
-                     cascade: bool = False) -> VariantItem:
-    """Run one variant again on purpose — including one that succeeded.
-
-    `reseed` gives it a fresh seed (recorded, so the new attempt is replayable).
-    `cascade` also resets everything derived from it, so later stages rebuild
-    from the new output; without it they keep what they already made.
-    """
-    row = _require(set_id)
-    item = store.get_item(item_id)
-    if item is None or item.set_id != set_id:
-        raise VariantSetError(404, "variant not found in this set")
-    if item.state in (PENDING, QUEUED):
-        raise VariantSetError(409, "this variant is already queued")
-    if item.state == BLOCKED:
-        raise VariantSetError(409, "this variant is blocked: retry the variant it derives from first")
-    if item.parent_item_id is not None:
-        parent = store.get_item(int(item.parent_item_id))
-        if parent is None or parent.state != SUCCEEDED or not parent.asset_ids:
-            raise VariantSetError(409, "the variant it derives from has no successful output")
-    params = item.params
-    if reseed:
-        params["seed"] = resolve_seed(None)
-    if row.canceled_at is not None:
-        store.update_set(set_id, canceled_at=None)
-        row = _require(set_id)
-    if not _reset(item, params=params):
-        raise VariantSetError(409, "this variant changed while the rerun was requested")
-    if cascade:
-        # Dependents rebuild from the new output: their stored request replaces
-        # the effective params of the attempt that used the old one.
-        spec = snapshot_spec(row)
-        for child in store.descendants_of(item_id):
-            if child.id is None or child.state in (PENDING, QUEUED):
-                continue
-            request = render_request(spec.content, spec.stages[child.stage], child.values,
-                                     child.params.get("seed"))
-            _reset(child, params=request)
-    else:
-        _unblock_descendants(item)
-    fresh = store.get_item(item_id)
-    if fresh is not None:
-        await submit_items(row, [fresh])
-    _refresh(set_id)
-    updated = store.get_item(item_id)
-    assert updated is not None
-    return updated
 
 
 async def cancel(set_id: int) -> dict[str, Any]:
@@ -696,27 +398,6 @@ async def cancel(set_id: int) -> dict[str, Any]:
             stopped += 1
     _refresh(set_id)
     return {"canceled": stopped}
-
-
-def delete(set_id: int) -> None:
-    row = _require(set_id)
-    if row.status == store.ACTIVE:
-        raise VariantSetError(409, "cancel the set before deleting it")
-    store.delete_set(set_id)
-
-
-async def retry_for_job(job_id: int) -> dict[str, Any] | None:
-    """Queue-page Retry on a failed child retries its variant, so the set keeps
-    tracking it instead of losing the new attempt to an unrelated job."""
-    item = store.item_for_job(job_id)
-    if item is None or item.id is None or item.state not in store.RETRYABLE | {CANCELED}:
-        return None
-    row = store.get_set(item.set_id)
-    if row is None:
-        return None
-    updated = await rerun_item(item.set_id, item.id)
-    return {"job_id": updated.job_id, "variant_set_id": item.set_id,
-            "replaced_job_id": job_id}
 
 
 # ---- recovery -------------------------------------------------------------------------------------

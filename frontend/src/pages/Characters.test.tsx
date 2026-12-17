@@ -145,7 +145,7 @@ function renderAt(path: string) {
     <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/characters" element={<Characters />} />
-        <Route path="/" element={<Create />} />
+        <Route path="/create/conversations" element={<Create />} />
       </Routes>
     </MemoryRouter>,
   );

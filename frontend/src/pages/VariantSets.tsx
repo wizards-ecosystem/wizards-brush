@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import type { VariantRecipe, VariantSetSummary } from "../api/types";
 import { Icon } from "../components/icons";
-import { Button, ConfirmDialog, EmptyState, PageHeader } from "../components/ui";
+import { EmptyState, PageHeader } from "../components/ui";
+import { jsonDataUrl } from "../lib/jsonDownload";
 import { countCombinations, settledFraction } from "../lib/variantSets";
 import { useStore } from "../store/useStore";
 import { paths } from "../routes/paths";
@@ -17,12 +18,10 @@ const STATUS_TONE: Record<string, string> = {
 
 /** Every Variant Set run so far, and the saved recipes new ones start from. */
 export function VariantSets() {
-  const navigate = useNavigate();
   const revision = useStore((s) => s.variantRevision);
   const toast = useStore((s) => s.toast);
   const [sets, setSets] = useState<VariantSetSummary[] | null>(null);
   const [recipes, setRecipes] = useState<VariantRecipe[]>([]);
-  const [deleting, setDeleting] = useState<VariantRecipe | null>(null);
 
   const load = useCallback(() => {
     api
@@ -41,26 +40,16 @@ export function VariantSets() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load, revision]);
 
-  const clone = async (recipe: VariantRecipe) => {
-    try {
-      await api.cloneVariantRecipe(recipe.id);
-      toast("Recipe cloned", "success");
-      load();
-    } catch (e) {
-      toast(`Couldn't clone: ${e}`, "error");
-    }
-  };
-
   return (
     <div className="page-pad h-full overflow-y-auto">
       <PageHeader
         kicker="Workshop"
         title="Variant sets"
-        description="One source, named axes, one instruction: every combination queued, tracked, validated and exported as a set."
+        description="Open existing runs or export their recipes and results."
         actions={
-          <Button variant="primary" icon="plus" onClick={() => navigate(paths.newVariantSet)}>
-            New variant set
-          </Button>
+          <Link to={paths.newVariantSet} className="btn">
+            Recover a draft
+          </Link>
         }
       />
 
@@ -70,12 +59,7 @@ export function VariantSets() {
             <EmptyState
               icon="layers"
               title="No variant sets yet"
-              description="Start one from a gallery image: choose an operation, add axes such as material × finish × lighting, and every combination becomes its own tracked job."
-              action={
-                <Button icon="plus" onClick={() => navigate(paths.newVariantSet)}>
-                  New variant set
-                </Button>
-              }
+              description="New visual batch authoring is not part of Studio. Existing runs, recipes and exports remain available."
             />
           </div>
         ) : (
@@ -121,13 +105,9 @@ export function VariantSets() {
 
       <section className="mt-10" aria-label="Saved recipes">
         <h2 className="text-lg font-semibold">Saved recipes</h2>
-        <p className="mt-1 text-sm text-muted">
-          A recipe is a reusable definition. Editing one never changes a set already made from it.
-        </p>
+        <p className="mt-1 text-sm text-muted">Download a copy of a saved definition.</p>
         {recipes.length === 0 ? (
-          <div className="mt-3 text-sm text-muted">
-            Save a recipe from the editor to reuse its axes, templates and settings.
-          </div>
+          <div className="mt-3 text-sm text-muted">Recipes saved from previous runs appear here.</div>
         ) : (
           <div className="mt-3 divide-y divide-edge border-y border-edge">
             {recipes.map((recipe) => (
@@ -140,19 +120,9 @@ export function VariantSets() {
                   </div>
                 </div>
                 <div className="flex gap-1">
-                  <Button
-                    size="sm"
-                    icon="make"
-                    onClick={() => navigate(`${paths.newVariantSet}?recipe=${recipe.id}`)}
-                  >
-                    Use
-                  </Button>
-                  <Button size="sm" variant="quiet" icon="copy" onClick={() => clone(recipe)}>
-                    Clone
-                  </Button>
-                  <Button size="sm" variant="quiet" icon="trash" onClick={() => setDeleting(recipe)}>
-                    Delete
-                  </Button>
+                  <a href={jsonDataUrl(recipe.recipe)} download="brush-variant-recipe.json" className="btn">
+                    Download recipe
+                  </a>
                 </div>
               </div>
             ))}
@@ -160,21 +130,6 @@ export function VariantSets() {
         )}
       </section>
 
-      {deleting && (
-        <ConfirmDialog
-          title={`Delete the recipe "${deleting.name}"?`}
-          message="Sets already made from it keep their own copy and are not affected."
-          onConfirm={async () => {
-            try {
-              await api.deleteVariantRecipe(deleting.id);
-              load();
-            } catch (e) {
-              toast(`Couldn't delete: ${e}`, "error");
-            }
-          }}
-          onClose={() => setDeleting(null)}
-        />
-      )}
       <div className="mt-8 flex items-center gap-2 text-[11px] text-muted">
         <Icon name="info" size={13} /> Sets run as ordinary jobs, so they also appear in the Queue.
       </div>

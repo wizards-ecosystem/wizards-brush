@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { ApiError, api, authHeaders, isAbort } from "../api/client";
-import type { Asset, GridConfig, ImageSlot, Job, PromptHistoryItem, WildcardInfo } from "../api/types";
+import type { Asset, ImageSlot, Job, PromptHistoryItem, WildcardInfo } from "../api/types";
 import { AssetCard } from "../components/AssetCard";
 import { AssetModal } from "../components/AssetModal";
 import { DynamicControls, isBasic, overriddenHidden, styleMap } from "../components/DynamicControls";
@@ -9,7 +9,6 @@ import { Icon } from "../components/icons";
 import { MaskEditor } from "../components/MaskEditor";
 import { MultiImageDropzone } from "../components/MultiImageDropzone";
 import { PreviewedProgressBar } from "../components/ProgressBar";
-import { XYGridPanel, GRID_HARD_CAP } from "../components/XYGridPanel";
 import { SaveRecipeDialog } from "../components/SaveRecipeDialog";
 import { Button, EmptyState, IconButton, NameDialog, SegmentedControl, Spinner } from "../components/ui";
 import {
@@ -70,12 +69,10 @@ export function GeneratorView() {
   const system = useStore((s) => s.system);
   const toast = useStore((s) => s.toast);
   const refreshPresets = useStore((s) => s.refreshPresets);
-  const refreshJobs = useStore((s) => s.refreshJobs);
 
   const [values, setValues] = useState<Record<string, any>>({});
   const [files, setFiles] = useState<Record<string, File | null>>({});
   const [mask, setMask] = useState<File | null>(null);
-  const [grid, setGrid] = useState<GridConfig | null>(null);
   const [submitted, setSubmitted] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
   // State disables the button on the next render; the ref closes the smaller
@@ -182,7 +179,6 @@ export function GeneratorView() {
       setMobileView("compose");
       setFiles({});
       setMask(null);
-      setGrid(null);
       setSubmitted([]);
       setMetadataNote("");
       setRefusal(null);
@@ -192,7 +188,6 @@ export function GeneratorView() {
       // must not be uploaded with image B. Session results stay.
       setFiles({});
       setMask(null);
-      setGrid(null);
     }
   }
 
@@ -312,22 +307,11 @@ export function GeneratorView() {
       ...Object.fromEntries(hiddenOverrides.map((c) => [c.name, effectiveControlDefault(c, v)])),
     }));
 
-  // Switching to Simple hides the grid panel, so it must also drop any grid
-  // already configured — otherwise Generate would silently queue N jobs from a
-  // panel that is no longer on screen.
-  const changeDepth = (next: "simple" | "full") => {
-    setDepth(next);
-    if (next === "simple") setGrid(null);
-  };
-
   const combos = estimateCombinations(values.prompt || "");
   const missingRequired = slots.some((s) => s.required && !files[s.name]);
   const missingMask = !!spec?.needs_mask && !mask;
-  const gridCells = grid ? grid.x.values.length * (grid.y ? grid.y.values.length : 1) : 0;
-  const gridBlocked = gridCells > GRID_HARD_CAP;
-
   const submit = async () => {
-    if (!spec || submittingRef.current || busy || blockedReason || gridBlocked) return;
+    if (!spec || submittingRef.current || busy || blockedReason) return;
     if (missingRequired || missingMask) {
       toast(
         missingMask ? "Paint the area to regenerate first." : "Add the required input image first.",
@@ -343,22 +327,6 @@ export function GeneratorView() {
         typeof crypto.randomUUID === "function"
           ? crypto.randomUUID()
           : `wb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
-      const payload: Record<string, any> = {
-        ...values,
-        request_id: requestId,
-        raw_prompt: values.prompt || "",
-        prompt: composedPrompt(),
-      };
-
-      if (grid && !slots.length) {
-        const r = await api.generateGrid(spec.id, payload, grid);
-        setSubmitted((s) => [...s, ...r.job_ids]);
-        toast(`Queued grid of ${r.job_ids.length} jobs`, "success");
-        refreshJobs();
-        navigate(paths.grid(r.group_id));
-        return;
-      }
-
       const inputs = await formInputs(
         slots.map((slot) => slot.name),
         files,
@@ -393,7 +361,7 @@ export function GeneratorView() {
       const hint = e instanceof ApiError && e.suggestions?.length ? ` ${e.suggestions.join(" ")}` : "";
       setRefusal({ control, message: `${e instanceof Error ? e.message : String(e)}${hint}` });
       const refused = control && spec.controls.find((c) => c.name === control);
-      if (refused && simple && !isBasic(refused)) changeDepth("full");
+      if (refused && simple && !isBasic(refused)) setDepth("full");
       if (!control) toast(`Failed: ${e}`, "error");
     } finally {
       submittingRef.current = false;
@@ -690,7 +658,7 @@ export function GeneratorView() {
                 className="mt-3 w-full"
                 label="How many controls to show"
                 value={depth}
-                onChange={changeDepth}
+                onChange={setDepth}
                 options={[
                   { value: "simple", label: "Simple" },
                   { value: "full", label: "Full controls" },
@@ -783,10 +751,6 @@ export function GeneratorView() {
                     : "; one deterministic option per image, in order."}
                 </div>
               )}
-
-              {!slots.length && !simple && (
-                <XYGridPanel key={spec.id} spec={spec} grid={grid} onGrid={setGrid} />
-              )}
             </div>
           </div>
 
@@ -810,14 +774,10 @@ export function GeneratorView() {
               variant="primary"
               className="w-full"
               loading={busy}
-              disabled={!!blockedReason || missingRequired || missingMask || gridBlocked}
+              disabled={!!blockedReason || missingRequired || missingMask}
               onClick={submit}
             >
-              {busy
-                ? "Submitting…"
-                : grid
-                  ? `Generate grid · ${gridCells}`
-                  : `Generate${values.batch > 1 ? ` × ${values.batch}` : ""}`}
+              {busy ? "Submitting…" : `Generate${values.batch > 1 ? ` × ${values.batch}` : ""}`}
             </Button>
             <div className="technical mt-2 text-center text-[9px] uppercase tracking-wide text-white/28">
               Ctrl / ⌘ + Enter

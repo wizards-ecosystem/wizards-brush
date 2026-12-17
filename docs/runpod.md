@@ -1,5 +1,8 @@
 # Running a session host on RunPod
 
+> Built-in RunPod provisioning was retired. These are v0.5.0 notes for recovery only.
+> See [current remote setup and recovery](remote-gpu.md#retired-cloud-rentals).
+
 [The remote session](remote-gpu.md) is a second install of The Wizard's Brush running
 as a session host. This guide covers one way to get the hardware for it: renting it from
 RunPod by the second.

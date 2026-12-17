@@ -39,12 +39,10 @@ export interface Control {
   /** Relative cost of changing this value. 10 = a model reload, 0 = normal,
    *  negative = cheaper than normal. Used to order grid axes so the expensive
    *  one is the outer loop. */
-  change_weight?: number;
   /** Only offered when a backend advertises this capability. */
   feature_flag?: string;
   /** This control may be used as a scalar X/Y study axis. Declared by the
    * backend so the editor can never offer a value the route will reject. */
-  sweepable?: boolean;
   /** Another control temporarily fixes this control to a truthful effective
    * value. The underlying choice is retained and returns when the constraint
    * turns off. */
@@ -541,15 +539,6 @@ export interface WildcardInfo {
 }
 
 // ---- X/Y grids --------------------------------------------------------------
-export interface GridAxis {
-  param: string;
-  values: (string | number | boolean)[];
-  sr_search?: string; // for param === "prompt_sr": the substring to replace
-}
-export interface GridConfig {
-  x: GridAxis;
-  y?: GridAxis;
-}
 export interface GridCell {
   x: string;
   y: string;
@@ -958,41 +947,6 @@ export interface VariantSetDetail extends VariantSetSummary {
 }
 
 /** A rented Remote GPU session, as the lifecycle routes report it. */
-export interface RemoteSession {
-  provisioner: string;
-  label: string;
-  /** This install may rent hardware at all. False for the self-hosted default. */
-  can_provision: boolean;
-  running: boolean;
-  state: "off" | "starting" | "ready" | "stopping" | "stop_unconfirmed" | "stop_failed" | "error";
-  detail: string;
-  pod_id: string;
-  base_url: string;
-  gpu: string;
-  elapsed_s: number;
-  hourly_usd: number | null;
-  /** Compute only, and an estimate — the provider bills from its own clock. */
-  cost_estimate_usd: number | null;
-  worker_connected: boolean;
-  /** Recorded hardware may still be billing: running, or a stop not confirmed. */
-  possibly_billing?: boolean;
-  stop_error?: string;
-  stop_attempts?: number;
-  /** Unix seconds of the provider's last answer; 0 = never observed by this process. */
-  observed_at?: number;
-  observe_error?: string;
-  /** The provider's rate in its own unit: USD for Runpod, compute units for Colab. */
-  rate_per_hour?: number | null;
-  rate_unit?: string;
-  balance?: number | null;
-  /** "up" or "down" when the app reaches the host through its own forward; "" otherwise. */
-  connection?: string;
-  /** Seconds until the app stops an idle session it started; null when it will not. */
-  idle_stop_in_s?: number | null;
-  /** Why the app last stopped a session on its own. */
-  notice?: string;
-}
-
 // ---- studio presets, plans, resources and targets ------------------------------------------
 export type Operation =
   | "text_to_image"
@@ -1586,6 +1540,7 @@ export interface TargetReport {
     role: string;
     installed: boolean | null;
     install_state: string;
+    operations?: Operation[];
   }[];
   unavailable_reason?: string;
   observed_at: number;
@@ -1610,6 +1565,8 @@ export interface SetBinding {
   reference_set: number;
   /** Omitted (or null, as a stored intent echoes it) for the set's head; a stored state always carries it. */
   revision?: number | null;
+  /** Ordered role candidates, omitted for the saved set's defaults. */
+  asset_ids?: number[];
 }
 
 /** A role's references: library asset ids, or a reference set. */
@@ -1681,6 +1638,7 @@ export interface CompiledTurn {
   reference_skipped?: { role: SessionRole; asset_id: number; reason: string }[];
   execution?: { model: string | null; params: { prompt?: string } }[];
   model_prompt?: string;
+  execution_plan_hash?: string;
   decisions: { code: string; message: string }[];
   unused: CompiledUnused[];
   /** Images and jobs that will be made once a combinatorial prompt fans out. Absent on
@@ -1757,6 +1715,7 @@ export interface TurnRequest {
 export interface TurnCreate extends TurnRequest {
   parent_id: number | null;
   request_id: string;
+  expected_plan_hash?: string;
 }
 
 export interface TurnDryRun {

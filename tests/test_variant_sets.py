@@ -1,12 +1,4 @@
-"""Variant Sets end to end.
-
-Children are driven through the real production path: the registered image-edit
-handler, inline finishing, `image_meta` and `persist_image`. Only the network
-call to the Remote GPU and the background-removal model are replaced. That makes
-these tests about the behaviour the feature promises — a 48-variant set from one
-reference asset that survives a restart, tracks every combination, retries only
-what failed and leaves successful outputs alone — rather than about mocks.
-"""
+"""Archived Variant Sets through the live drain, restore, cancel and export paths."""
 from __future__ import annotations
 
 import asyncio
@@ -14,6 +6,7 @@ import io
 import json
 
 import pytest
+from archived_variants import seed_variant_set
 from PIL import Image, ImageDraw
 
 from backend.app import db
@@ -138,25 +131,9 @@ def recipe_48(source_id: int) -> dict:
 # ---- the definition of done -----------------------------------------------------------------
 def test_a_48_variant_reference_driven_edit_set(client, enqueued, source, remote, matte):
     recipe = recipe_48(source.id)
-    body = {"name": "Object finishes", "request_id": "variant-set-dod-000001",
-            "collection": {"mode": "new"}, "recipe": recipe}
-
-    # (1) Preview 48 outputs before anything exists.
-    preview = client.post("/api/variant-sets/preview", json={"recipe": recipe})
-    assert preview.status_code == 200, preview.text
-    shown = preview.json()
-    assert shown["total"] == 48 and len(shown["items"]) == 48 and shown["collisions"] == []
-    assert shown["items"][0]["output_name"] == "wood/red_matte_soft.png"
-    assert shown["items"][0]["prompt"] == (
-        "Render the object in matte red wood, soft even neutral studio illumination")
-    assert db.list_jobs_by_group("vset-anything") == []
-
-    # (2)(3) Persist the set and queue all 48 children — no 32/36 cap anywhere.
-    r = client.post("/api/variant-sets", json=body)
-    assert r.status_code == 200, r.text
-    made = r.json()
+    made = service.set_view(seed_variant_set(recipe, name="Object finishes", collection=True))
     set_id = made["id"]
-    assert made["created"] is True and made["expected"] == 48
+    assert made["expected"] == 48
     items = _items(set_id)
     assert len(items) == 48 and {i.state for i in items} == {"queued"}
     jobs = [db.get_job(i.job_id) for i in items]
@@ -174,10 +151,6 @@ def test_a_48_variant_reference_driven_edit_set(client, enqueued, source, remote
     assert jobs[1].params["variant"]["source_asset_ids"] == [source.id]
     # The item persists its effective params, identical to the job's.
     assert items[1].params["prompt"] == jobs[1].params["prompt"]
-
-    # A retried submission resolves to the same set and queues nothing new.
-    again = client.post("/api/variant-sets", json=body).json()
-    assert again["id"] == set_id and again["created"] is False and len(enqueued) == 48
 
     # Make one generation fail and one lose its background removal.
     failing, unfinished = items[5], items[6]
@@ -210,35 +183,10 @@ def test_a_48_variant_reference_driven_edit_set(client, enqueued, source, remote
     assert asset.meta["variant"]["values"]["lighting"] == "soft"
     assert asset.meta["variant"]["source_asset_ids"] == [source.id]
 
-    # (8)(9) Retry only the failed and invalid; successful children untouched.
-    before = {i.id: (i.job_id, i.attempts, i.asset_ids) for i in _items(set_id)}
-    db.update_job(failing.job_id, params={**db.get_job(failing.job_id).params,
-                                           "prompt": "a working object"})
-    remote["matte_fail"].clear()
-    retried = client.post(f"/api/variant-sets/{set_id}/retry", json={}).json()
-    assert retried == {"retried": 2, "submitted": 2}
-    after = {i.id: i for i in _items(set_id)}
-    for item_id, (job_id, attempts, assets) in before.items():
-        if item_id in (failing.id, unfinished.id):
-            assert after[item_id].attempts == 2 and after[item_id].job_id != job_id
-            assert after[item_id].history[-1]["job_id"] == job_id
-        else:
-            assert (after[item_id].job_id, after[item_id].attempts,
-                    after[item_id].asset_ids) == (job_id, attempts, assets)
-    # A retry reproduces what failed: the stored effective params, attempt 2.
-    retry_job = db.get_job(after[unfinished.id].job_id)
-    assert retry_job.params["prompt"] == db.get_job(unfinished.job_id).params["prompt"]
-    assert retry_job.request_id.endswith("attempt-2")
-
-    for item_id in (failing.id, unfinished.id):
-        run_child(int(after[item_id].job_id))
-    final = client.get(f"/api/variant-sets/{set_id}").json()
-    assert final["status"] == "complete" and final["counts"]["succeeded"] == 48
-
-    # (12)(14) Deterministic names, and the set lands in its own collection.
-    names = [i.output_name for i in _items(set_id)]
-    assert len(set(names)) == 48 and names[0] == "wood/red_matte_soft.png"
-    assert len(db.collection_asset_ids(final["collection_id"])) == 48
+    before = [item.model_dump() for item in _items(set_id)]
+    assert client.post(f"/api/variant-sets/{set_id}/retry").status_code == 410
+    assert [item.model_dump() for item in _items(set_id)] == before
+    assert len(db.collection_asset_ids(made["collection_id"])) == 46
 
 
 # ---- staged derivation ---------------------------------------------------------------------------
@@ -258,7 +206,7 @@ def _staged(source_id):
 
 
 def test_staged_variants_derive_from_each_successful_parent(client, enqueued, source, remote):
-    made = client.post("/api/variant-sets", json={"recipe": _staged(source.id)}).json()
+    made = service.set_view(seed_variant_set(_staged(source.id)))
     set_id = made["id"]
     items = _items(set_id)
     stage0 = [i for i in items if i.stage == 0]
@@ -299,59 +247,15 @@ def test_staged_variants_derive_from_each_successful_parent(client, enqueued, so
     assert status["status"] == "incomplete"
     assert status["counts"]["blocked"] == 2 and status["counts"]["succeeded"] == 3
 
-    # Retrying the parent unblocks its dependents; they run once it succeeds.
-    db.update_job(steel.job_id, params={**db.get_job(steel.job_id).params, "prompt": "steel"})
-    assert client.post(f"/api/variant-sets/{set_id}/retry").json()["retried"] == 1
-    got = {i.id: i for i in _items(set_id)}
-    assert all(got[c.id].state == "pending" for c in steel_children)
-    run_child(int(got[steel.id].job_id))
-    got = {i.id: i for i in _items(set_id)}
-    for child in steel_children:
-        assert got[child.id].state == "queued"
-        run_child(int(got[child.id].job_id))
-    final = client.get(f"/api/variant-sets/{set_id}").json()
-    assert final["status"] == "complete" and final["counts"]["succeeded"] == 6
-
-
-def test_rerun_one_variant_on_purpose_and_cascade(client, enqueued, source, remote):
-    set_id = client.post("/api/variant-sets", json={"recipe": _staged(source.id)}).json()["id"]
-    for item in [i for i in _items(set_id) if i.stage == 0]:
-        run_child(int(item.job_id))
-    for item in [i for i in _items(set_id) if i.stage == 1]:
-        run_child(int(item.job_id))
-    wood = _items(set_id)[0]
-    children = [i for i in _items(set_id) if i.parent_item_id == wood.id]
-    first_seed = wood.params["seed"]
-
-    # Without cascade the dependents keep what they made from the old output.
-    r = client.post(f"/api/variant-sets/{set_id}/items/{wood.id}/rerun", json={"reseed": True})
-    assert r.status_code == 200, r.text
-    rerun = store.get_item(wood.id)
-    assert rerun.state == "queued" and rerun.attempts == 2
-    assert rerun.params["seed"] != first_seed
-    assert rerun.history[-1]["seed"] == first_seed and rerun.history[-1]["state"] == "succeeded"
-    assert all(store.get_item(c.id).state == "succeeded" for c in children)
-    run_child(int(rerun.job_id))
-
-    # With cascade they rebuild from the new output.
-    client.post(f"/api/variant-sets/{set_id}/items/{wood.id}/rerun", json={"cascade": True})
-    assert all(store.get_item(c.id).state == "pending" for c in children)
-    run_child(int(store.get_item(wood.id).job_id))
-    new_output = store.get_item(wood.id).asset_ids[0]
-    for child in children:
-        job = db.get_job(store.get_item(child.id).job_id)
-        assert job.params["variant"]["source_asset_ids"] == [new_output]
-
-    # In-flight and blocked variants cannot be rerun.
-    busy = client.post(f"/api/variant-sets/{set_id}/items/{children[0].id}/rerun")
-    assert busy.status_code == 409
+    assert client.post(f"/api/variant-sets/{set_id}/retry").status_code == 410
+    assert all(store.get_item(c.id).state == "blocked" for c in steel_children)
 
 
 def test_cancel_remaining_keeps_finished_results(client, enqueued, source, remote):
     recipe = {"sources": [source.id], "stages": [{
         "operation": "image_edit", "prompt": "{{a}} {{b}}",
         "axes": [{"name": "a", "values": ["x", "y"]}, {"name": "b", "values": ["1", "2"]}]}]}
-    set_id = client.post("/api/variant-sets", json={"recipe": recipe}).json()["id"]
+    set_id = seed_variant_set(recipe).id
     first = _items(set_id)[0]
     run_child(int(first.job_id))
     assert client.post(f"/api/variant-sets/{set_id}/cancel").status_code == 200
@@ -363,18 +267,15 @@ def test_cancel_remaining_keeps_finished_results(client, enqueued, source, remot
     assert all(db.get_job(i.job_id).status == "canceled"
                for i in _items(set_id) if i.id != first.id)
 
-    # Canceled work is resumed only when asked for.
-    assert client.post(f"/api/variant-sets/{set_id}/retry").json()["retried"] == 0
-    resumed = client.post(f"/api/variant-sets/{set_id}/retry",
-                          json={"include_canceled": True}).json()
-    assert resumed == {"retried": 3, "submitted": 3}
+    assert client.post(f"/api/variant-sets/{set_id}/retry",
+                       json={"include_canceled": True}).status_code == 410
     assert store.get_item(first.id).attempts == 1
 
 
 # ---- restart ----------------------------------------------------------------------------------------
 def test_a_restart_settles_what_it_interrupted_and_resumes_the_rest(client, enqueued, source,
                                                                    remote, monkeypatch):
-    set_id = client.post("/api/variant-sets", json={"recipe": _staged(source.id)}).json()["id"]
+    set_id = seed_variant_set(_staged(source.id)).id
     wood, steel = [i for i in _items(set_id) if i.stage == 0]
 
     # The old process: steel was mid-run; wood finished but nobody processed it.
@@ -411,7 +312,7 @@ def test_a_submission_interrupted_before_it_was_recorded_is_recovered(client, en
     heard: reconciliation must adopt that job, not create a second one."""
     recipe = {"sources": [source.id], "stages": [{"operation": "image_edit", "prompt": "p {{a}}",
                                                   "axes": [{"name": "a", "values": ["x"]}]}]}
-    set_id = client.post("/api/variant-sets", json={"recipe": recipe}).json()["id"]
+    set_id = seed_variant_set(recipe).id
     item = _items(set_id)[0]
     store.transition(item.id, state="pending", job_id=None, attempts=0)
     asyncio.run(service.reconcile_set(set_id))
@@ -420,55 +321,47 @@ def test_a_submission_interrupted_before_it_was_recorded_is_recovered(client, en
     assert len(db.list_jobs_by_group(store.get_set(set_id).group_id)) == 1
 
 
-def test_queue_page_retry_of_a_failed_child_retries_its_variant(client, enqueued, source, remote):
+def test_queue_page_retry_of_a_failed_child_keeps_its_original_attempt(client, enqueued, source, remote):
     recipe = {"sources": [source.id], "stages": [{"operation": "image_edit",
                                                   "prompt": f"{FAIL_REMOTE} {{{{a}}}}",
                                                   "axes": [{"name": "a", "values": ["x"]}]}]}
-    set_id = client.post("/api/variant-sets", json={"recipe": recipe}).json()["id"]
+    set_id = seed_variant_set(recipe).id
     item = _items(set_id)[0]
     run_child(int(item.job_id))
     assert store.get_item(item.id).state == "failed"
     r = client.post(f"/api/jobs/{item.job_id}/rerun?reseed=false")
-    assert r.status_code == 200, r.text
-    assert r.json()["variant_set_id"] == set_id and r.json()["replaced_job_id"] == item.job_id
+    assert r.status_code == 410, r.text
+    assert db.get_job(item.job_id).status == "error"
     again = store.get_item(item.id)
-    assert again.attempts == 2 and again.job_id == r.json()["job_id"]
+    assert again.attempts == 1 and again.job_id == item.job_id
 
 
 # ---- masks ----------------------------------------------------------------------------------------------
 def test_masks_are_durable_assets_passed_to_the_stage(client, enqueued, source):
     mask = Image.new("L", (96, 64), 0)
     ImageDraw.Draw(mask).rectangle((20, 10, 60, 50), fill=255)
-    buf = io.BytesIO()
-    mask.save(buf, "PNG")
-    up = client.post("/api/variant-sets/masks", files={"mask": ("m.png", buf.getvalue(), "image/png")})
-    assert up.status_code == 200, up.text
-    mask_id = up.json()["asset_id"]
-    mask_asset = db.get_asset(mask_id)
-    assert mask_asset.generator == "mask"
+    path = settings.images_dir / "variant-mask.png"
+    mask.save(path)
+    mask_asset = db.add_asset("image", path, width=96, height=64, generator="mask")
+    mask_id = mask_asset.id
 
     recipe = {"sources": [source.id], "masks": {"region": {"asset_id": mask_id}},
               "stages": [{"operation": "inpaint", "mask": "region", "prompt": "a {{m}} panel",
                           "axes": [{"name": "m", "values": ["cork", "felt"]}],
                           "params": {"strength": 0.8}}]}
-    r = client.post("/api/variant-sets", json={"recipe": recipe})
-    assert r.status_code == 200, r.text
-    jobs = [db.get_job(i.job_id) for i in _items(r.json()["id"])]
+    sid = seed_variant_set(recipe).id
+    jobs = [db.get_job(i.job_id) for i in _items(sid)]
     assert {j.kind for j in jobs} == {"inpaint"}
     assert all(j.params["mask_path"] == mask_asset.path for j in jobs)
     assert all(j.params["image_path"] == source.path for j in jobs)
     assert all(j.params["strength"] == 0.8 for j in jobs)
 
-    empty = io.BytesIO()
-    Image.new("L", (8, 8), 0).save(empty, "PNG")
-    assert client.post("/api/variant-sets/masks",
-                       files={"mask": ("e.png", empty.getvalue(), "image/png")}).status_code == 400
 
 
 def test_set_listing_and_item_detail(client, enqueued, source):
     recipe = {"sources": [source.id], "stages": [{"operation": "image_edit", "prompt": "p {{a}}",
                                                   "axes": [{"name": "a", "values": ["x", "y"]}]}]}
-    made = client.post("/api/variant-sets", json={"recipe": recipe, "name": "Listing"}).json()
+    made = service.set_view(seed_variant_set(recipe, name="Listing"))
     listed = client.get("/api/variant-sets").json()
     assert any(s["id"] == made["id"] and s["name"] == "Listing" for s in listed)
     item = _items(made["id"])[0]
@@ -479,10 +372,10 @@ def test_set_listing_and_item_detail(client, enqueued, source):
     assert len(only_y) == 2
     assert client.get("/api/variant-sets/999999").status_code == 404
     # An active set cannot be deleted; a finished one can, and its jobs stay.
-    assert client.delete(f"/api/variant-sets/{made['id']}").status_code == 409
+    assert client.delete(f"/api/variant-sets/{made['id']}").status_code == 410
     client.post(f"/api/variant-sets/{made['id']}/cancel")
     client.get(f"/api/variant-sets/{made['id']}")
-    assert client.delete(f"/api/variant-sets/{made['id']}").status_code == 200
+    assert client.delete(f"/api/variant-sets/{made['id']}").status_code == 410
     assert db.get_job(item.job_id) is not None
 
 
@@ -509,8 +402,7 @@ def _zip(response):
 
 
 def test_export_is_the_successful_set_under_deterministic_names(client, enqueued, source, remote):
-    set_id = client.post("/api/variant-sets", json={
-        "name": "Tone study", "recipe": _two_by_two(source.id)}).json()["id"]
+    set_id = seed_variant_set(_two_by_two(source.id), name="Tone study").id
     items = _items(set_id)
     db.update_job(items[3].job_id, params={**db.get_job(items[3].job_id).params,
                                             "prompt": f"{FAIL_REMOTE} x"})
@@ -554,7 +446,7 @@ def test_export_is_the_successful_set_under_deterministic_names(client, enqueued
 
 
 def test_export_honours_the_generation_metadata_privacy_setting(client, enqueued, source, remote):
-    set_id = client.post("/api/variant-sets", json={"recipe": _two_by_two(source.id)}).json()["id"]
+    set_id = seed_variant_set(_two_by_two(source.id)).id
     for item in _items(set_id):
         run_child(int(item.job_id))
     previous = settings.load_overrides()
@@ -576,7 +468,7 @@ def test_export_honours_the_generation_metadata_privacy_setting(client, enqueued
 
 
 def test_export_of_a_staged_set_and_of_trashed_outputs(client, enqueued, source, remote):
-    set_id = client.post("/api/variant-sets", json={"recipe": _staged(source.id)}).json()["id"]
+    set_id = seed_variant_set(_staged(source.id)).id
     for stage in (0, 1):
         for item in [i for i in _items(set_id) if i.stage == stage]:
             run_child(int(item.job_id))
@@ -603,19 +495,16 @@ def test_export_of_a_staged_set_and_of_trashed_outputs(client, enqueued, source,
     assert "trash" in after["variant_set"]["missing"][0]["reason"]
 
 
-def test_a_deleted_set_never_lends_its_ids_or_jobs_to_the_next(client, enqueued, source):
-    """Regression: SQLite recycles the highest freed rowid. A set deleted while
-    its jobs and assets survive must not have its ids — and so its deterministic
-    child request ids and provenance — handed to the next set."""
+def test_two_archived_sets_have_distinct_items_and_jobs(client, enqueued, source):
     recipe = {"sources": [source.id], "stages": [{"operation": "image_edit", "prompt": "p {{a}}",
                                                   "axes": [{"name": "a", "values": ["x", "y"]}]}]}
-    first = client.post("/api/variant-sets", json={"recipe": recipe}).json()
+    first = service.set_view(seed_variant_set(recipe))
     old_items = _items(first["id"])
     client.post(f"/api/variant-sets/{first['id']}/cancel")
     client.get(f"/api/variant-sets/{first['id']}")
-    assert client.delete(f"/api/variant-sets/{first['id']}").status_code == 200
+    assert client.delete(f"/api/variant-sets/{first['id']}").status_code == 410
 
-    second = client.post("/api/variant-sets", json={"recipe": recipe}).json()
+    second = service.set_view(seed_variant_set(recipe))
     assert second["id"] != first["id"]
     new_items = _items(second["id"])
     assert not {i.id for i in new_items} & {i.id for i in old_items}
@@ -631,7 +520,7 @@ def test_two_submitters_racing_for_one_child_never_cancel_its_job(client, enqueu
     """The listener and a read-time reconcile can both find a child runnable.
     Both resolve to one job through its request id; the one that loses the item
     transition must not cancel the job the winner just linked."""
-    set_id = client.post("/api/variant-sets", json={"recipe": _staged(source.id)}).json()["id"]
+    set_id = seed_variant_set(_staged(source.id)).id
     wood = _items(set_id)[0]
     job = db.get_job(wood.job_id)
     asyncio.run(qmod.JobQueue("test")._execute(int(wood.job_id), op_registry.handler(job.kind),
@@ -651,17 +540,3 @@ def test_two_submitters_racing_for_one_child_never_cancel_its_job(client, enqueu
         assert db.get_job(linked.job_id).status == "queued", "the shared job survived"
     assert len([j for j in db.list_jobs_by_group(row.group_id) if j.params.get("variant", {})
                 .get("stage") == 1]) == 2
-
-
-def test_queue_page_retry_moves_the_failed_attempt_out_of_the_live_queue(client, enqueued,
-                                                                        source, remote):
-    recipe = {"sources": [source.id], "stages": [{"operation": "image_edit",
-                                                  "prompt": f"{FAIL_REMOTE} {{{{a}}}}",
-                                                  "axes": [{"name": "a", "values": ["x"]}]}]}
-    set_id = client.post("/api/variant-sets", json={"recipe": recipe}).json()["id"]
-    item = _items(set_id)[0]
-    run_child(int(item.job_id))
-    r = client.post(f"/api/jobs/{item.job_id}/rerun?reseed=false").json()
-    old = db.get_job(item.job_id)
-    assert old.status == "canceled" and old.message == f"superseded by retry #{r['job_id']}"
-    assert store.get_item(item.id).history[-1]["state"] == "failed"

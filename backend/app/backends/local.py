@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ..config import settings
+from ..config import WAN_SHORT_CLIP_MODEL, settings
 from .base import Backend, BackendKind, Health, ModelInfo
 
 
@@ -234,6 +234,10 @@ def _cache_status(model: str) -> tuple[str, float | None]:
             revision = ref.read_text(encoding="utf-8").strip()
         ready = any(_snapshot_has_model(snapshot) for snapshot in snapshots.iterdir()
                     if (revision is None or snapshot.name == revision) and snapshot.is_dir())
+        if ready and model == WAN_SHORT_CLIP_MODEL:
+            from ..generators.pipelines import _complete
+
+            ready = revision is not None and _complete(snapshots / revision)
     except (OSError, UnicodeError):
         ready = False
     return "ready" if ready else "partial", round(size / 1024 ** 3, 2) if size else None

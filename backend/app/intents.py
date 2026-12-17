@@ -755,6 +755,8 @@ def schema() -> dict[str, Any]:
             "compile": "true: the server derives the turn's jobs; jobs must then be empty.",
             "dry_run": "true with compile: nothing is stored or queued; the answer is "
                        "{dry_run, state, compiled}.",
+            "expected_plan_hash": "On compiled submit, the dry run's compiled.execution_plan_hash. "
+                                  "A change is 409 plan_stale with the updated compilation.",
         },
         "refusals": REFUSALS,
     }

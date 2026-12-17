@@ -2,24 +2,23 @@
 
 ## Direction
 
-- The product is an image tool suite for AI agents, used over MCP (`docs/agents.md`).
-  The web UI is for viewing results, testing and plain prompt-to-image; it is not
-  where new capability goes first.
+- Brush is a small local studio for individual images and short video clips.
+  Choose one format and a supported model, add a prompt and optional source,
+  then review or save the result. Library collections group related work.
+  Use the model/target contract; don't add a second executor or frontend model list.
+- Advanced workspaces and MCP (`docs/agents.md`) keep existing work usable.
+  Prefer ComfyUI for elaborate workflows. A retirement must preserve saved
+  work and give existing users a way to open and export it.
 - Local and single user. No multi-user, accounts, scale or hosted-deployment work,
   and no performance studies at library sizes nobody has.
 - Every model and tool runs on this machine, and any of them can be sent to a
   connected remote session. Never add a kind only one side can run.
 - Inbound remote access (tunnels, exposing the app to the internet) is personal
   tooling and never ships.
-- The quality bar is character consistency: an image of a saved character that keeps
-  the face, hair colour and length, and build in a new outfit, setting and pose.
-  Reference photos of real people, adapters trained on them and their evaluation
-  images never enter this repository. A session without that private material
-  cannot judge likeness of a real person and must say so.
-  References anchor identity, not the quality ceiling. Review anatomy, texture,
-  lighting and prompt adherence separately from likeness; a face score cannot
-  qualify the whole image. A redesigned identity needs reviewed face and body
-  references before it replaces an existing character or trains an adapter.
+- The quality bar is a good individual render: prompt adherence, anatomy,
+  texture and lighting for images, plus motion and stable framing for clips.
+  Never store private reference photos, trained adapters or owner renders here.
+  A synthetic fixture can prove routing and persistence, not render quality.
 - Converge: finish and release what is in flight before starting anything new.
   Open work is the "Not yet qualified" list in the latest release's notes.
 - Hardware is shared and at its limit. Run targeted tests locally, let CI be the
@@ -52,14 +51,8 @@
   as `remote-gpu-config.env`, the image's `.env`), export `uv.lock` with hashes as
   `requirements.txt` (both gitignored), and build `docker/remote-gpu/Dockerfile`, which runs this app with
   `SESSION_HOST=true` and its mutable paths under `/app/data`. An image must be publishable, so secrets
-  arrive as deploy-time env instead of being injected into the file. See `docs/runpod.md`.
-  Releases publish that image to GHCR tagged by build id (`.github/workflows/worker-image.yml`,
-  run after the approved publish; an existing tag is never overwritten), and the Runpod
-  provisioner runs `ghcr.io/wizards-ecosystem/wizards-brush-remote-gpu:<local_build_id()>`
-  when `RUNPOD_IMAGE` is empty - after checking the tag exists, so an edited backend
-  refuses instead of renting a pod that can never pull. The pod mounts its volume at
-  `/app/data` and gets `API_TOKEN` from the Remote GPU secret, refusing before renting
-  when there is none
+  arrive as deploy-time env instead of being injected into the file. Releases
+  publish the image to GHCR tagged by build id. See `docs/remote-gpu.md`.
 
 ## Architecture map
 
@@ -84,15 +77,14 @@
   (what it does) x `backend` (`local` | `remote`, which is the queue lane), plus its input
   contract, output, category (image / video / tool), sizing profile, handler (a dotted path
   imported on first use) and the flags the rest of the app asks about (`model_keyed`,
-  `model_access`, `fans_out`, `gridable`, `composite`, `set_note`). Lanes, model keys,
+  `model_access`, `fans_out`, `composite`, `set_note`). Lanes, model keys,
   `/api/jobs/kinds`, the resolver's `executor_for(operation, backend)`, error hints, IPTC
-  labels, grids and Variant Set operations are all queries on it, never their own tables.
+  labels, and historical Variant Set operations are all queries on it, never their own tables.
   Torch-free. `tests/test_operations.py` holds every surface to it. **Where a job runs is
   `operations.device(kind, params)`**: `params.device` (`local` | `remote`) for any
   kind, else the row's backend, so a job stored without it replays as before.
   `device: "remote"` runs on the session host (a row's `host_refusal` would exclude it;
-  none does now); a row's `host_handler` replaces the generic `remote.client.run` for a
-  kind whose work is not image or video outputs (`adapter_train`);
+  none does now).
   `job_api.with_device` stores it only when it differs from the row's backend
 - `backend/app/queue.py` - two lanes, chosen by the job's device (`lane_of(job)`), not its kind: `local` (DB-priority-ordered, serialized) and `remote` (Remote GPU, network-bound; a local kind sent to a session host runs here through `remote.client.run` instead of its handler); `GPU_LOCK` in `generators/base.py` serializes ALL local GPU ops; cooperative cancel + skip via sets checked in `progress_cb`; `progress_cb(frac, msg, preview=...)` takes raw JPEG **bytes** and fans them out as a binary WebSocket frame only (never the DB, never base64 - see `app/wsframe.py`, which must stay in step with `frontend/src/lib/wsframe.ts`)
 - `backend/app/generators/registry.py` - **single source of truth for UI controls**; the frontend renders `GET /api/models` dynamically - never hardcode generator controls in React. New generator = registry entry + `JobKind` + an executor row in `operations.py` naming its module-level handler (that's what makes rerun and restart work) + route. Another backend for an existing operation is the same list with the same `operation`; `studio/contracts.Operation` grows only for a new operation. Controls carry `tier`: `"basic"` ones make up the **Simple form** (the default), everything else appears only under "Full controls". Hiding a control never changes the request - its default still ships - so every non-basic control must have a sane `default`, and a test asserts every generator's Simple form at least has a prompt
@@ -199,19 +191,9 @@
   surfaced error**. Every request stays short (Cloudflare ~100 s limit), so long work is
   submit + poll. A Colab runtime allows one SSH connection at a time: nothing may assume a
   second channel
-- `backend/app/provisioners/` - who makes a session host exist (`REMOTE_GPU_PROVISIONER`):
-  `manual` (default, spends nothing), `runpod`, `colab`; routes in `routers/remote_gpu.py`,
-  the session record in runtime settings. `colab.py` drives the Colab CLI (`COLAB_CLI`, a
-  Windows `colab.exe` under WSL gets paths from `agent.files.windows_path` and its own
-  folder as cwd): `colab new`, a tar of the tree's files (git tracked + untracked, never
-  `.env`/`output/`, always the `build_id()` inputs, so the host reports this build), `colab
-  upload`, then **one** SSH invocation whose stdin carries the setup script and a fresh
-  `API_TOKEN` (never argv), then an `ssh -N -L` forward on a loopback port with the app's
-  own key under `.runtime/colab`. Start creates synchronously (a refusal is a 400) and
-  finishes on a thread whose stages are the session's `detail`; a failed fresh start stops
-  the session. Stop runs `colab stop -s` only when the listed id is the recorded one.
-  The idle guard stops it after `COLAB_IDLE_STOP_MINUTES` with no remote-lane job.
-  Tests drive fake `colab`/`ssh` executables (`tests/test_colab_provisioner.py`)
+- Built-in cloud provisioning is retired. Startup refuses unresolved records
+  before accessing the database; v0.5.0 is the recovery path. The session-host
+  protocol is manually operated and independent of provider lifecycle.
 - `backend/app/generators/pipelines.py` - the large pipelines (Qwen-Image and its edit
   models, HiDream, Wan, LTX) in the app, run by the ordinary handlers under `GPU_LOCK` on
   whichever device the job is on. **One large model resident at a time**; `claim_device`
@@ -240,14 +222,14 @@
 - `backend/app/variant_sets/` - Variant Sets: named axes x one template over shared sources.
   **No new job kind and no new job status**: children are ordinary jobs of existing kinds,
   built by `routers.images.build_params` and created by `routers.common.submit_group` (the
-  one fan-out primitive, also behind grids and combinatorial prompts) under the set's
+  one fan-out primitive, also behind combinatorial prompts) under the set's
   `vset-<uuid>` `group_id`. Pending/blocked/validation state lives on `variantitem`; a job
   exists only once an item can run. Child request ids are scoped by that random group id,
   never by row ids alone (a deleted set's ids were once recycled and its jobs adopted), and
   the three tables are AUTOINCREMENT. Completion is a compare-and-set on the finishing job;
   `queue.on_job_terminal` is an optimisation and `reconcile_set` (startup + every read) is
-  the truth. The recipe snapshot on a set is immutable; retry reuses an item's stored
-  effective params. Nothing in the package may know what an axis *means*
+  the truth. The recipe snapshot on a set is immutable. Existing batches can finish or cancel;
+  new authoring and retries are retired.
 - `backend/app/finishing.py` + `backend/app/validators/` - named finishing processors behind
   the `finish_steps` registry control (type `finishing`; `registry()` attaches the processor
   catalogue to it; runs after the unchanged `finish` preset; a failed step keeps the prior
@@ -276,33 +258,9 @@
   storage under `output/artifacts/<token>/`, MIME + SHA-256, a 7-day expiry swept at
   startup, downloaded through authenticated `/api/artifacts/{id}/file`. An artifact is
   not a gallery asset, and a frame never shifts index when an earlier one is missing
-- `backend/app/training/` + `routers/training.py` - character adapter (LoRA) training
-  (table `trainingrun`, migration `0026_training_runs`; guide `docs/training.md`). One
-  `adapter_train` job per run, under `GPU_LOCK` after `free_all` on the device that
-  trains. The run row is the state: every phase skips what its row and files say is
-  done, so a rerun of the job resumes (optimizer + step in `state.pt`) and never starts
-  over. `job.execute` is the phases, with where images and face embeddings come from
-  passed in. **`device: "remote"`** (`training/remote.py` here, `training/hosted.py` on
-  the host): the run row here stays the run; the host keeps its own run row keyed by
-  this run's token (`runs.HOSTED_PREFIX`, never listed), runs `execute` on uploaded
-  images with embeddings it makes itself (no vector ever travels; the tests walk every
-  payload), and its state is mirrored into the row here on every poll through
-  `remote.client.Exchange`. The chosen checkpoint is downloaded, the host run
-  released (files, uploads and the plan in its job params deleted; 6 h TTL otherwise),
-  and attaching happens here. State never moves between devices: `metrics.state_on`
-  names the holder and `job.move_state` clears and records a restart when it changes
-  or the host lost it. A new host job for a run takes over one still live
-  (`host.live_for`), so a dropped connection loses nothing within the lease.
-  `families.py` is the data row per trainable family (base repo pinned by revision, the
-  variant the adapter is applied to, measured memory/pace) plus a conditioning module
-  (`flux2.py`); trained on `FLUX.2-klein-base-4B`, applied to the distilled klein.
-  Checkpoints are chosen by held-out face likeness of probes rendered through
-  `local_image.generate`, against a no-adapter baseline, **never by loss**; an adapter
-  that does not beat the baseline on fresh confirmation seeds is not attached. Start,
-  resume and delete are `service.start/resume/remove`, shared by the routes and the MCP
-  `training` tool. Run files live in `TRAINING_DIR`
-  and `models/loras/.training/` (hidden from the LoRA picker), the attached adapter in
-  `models/loras/trained/`: all personal data, all gitignored (a test checks).
+- `backend/app/training/` keeps archived run reads and explicit privacy cleanup
+  (migration 0026). No new training executor or provider capability exists.
+  See `docs/training.md` before retiring any legacy record.
   The intent compiler applies an attached adapter when identity is that character
   (`intents._apply_adapters`, facts from `adapters.attached` and
   `images.local_model_for`): only when the job's model fits it, never by switching
@@ -690,9 +648,5 @@ on a file inside it. The retained decisions and evidence live in
   each to the same path in `/app` so an image fingerprints itself from the same bytes as
   the checkout. Hashing the sources alone let a lock-only change keep its tag, which
   `worker-image.yml` then declined to rebuild as "already published".
-- **A pod started from the app runs this install's model slots.** The published image bakes
-  the shipped defaults; `RunpodProvisioner.start()` adds `host_config.deploy_env()` - the
-  same payload `make remote-gpu-config` bakes - to the pod's environment, which `Settings`
-  reads before the baked `.env`. Before this, `A100_IMAGE_MODEL_ALT` in a
-  `.env` configured nothing a pod ever saw, and the model picker it gates never appeared.
-  Revision pins exist only for the shipped defaults; a custom slot follows its repo's HEAD.
+- Configure the same model slots on manually operated clients and hosts.
+  Revision pins exist only for the shipped defaults.

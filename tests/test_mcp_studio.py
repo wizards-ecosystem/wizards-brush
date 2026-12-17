@@ -17,6 +17,7 @@ from typing import Any
 
 import anyio
 import pytest
+from archived_variants import seed_variant_set
 from mcp import Client
 from mcp.types import ImageContent
 from PIL import Image
@@ -317,6 +318,51 @@ def test_character_turn_previews_effective_execution_and_preserves_it_on_replay(
     again = _ok("turn", {"session_id": sid, "body": request, "wait": False, "full": True})
     assert read["compiled"] == again["compiled"] == made["compiled"]
     assert again["duplicate"] is True and enqueued == [job["id"]]
+
+
+def test_mcp_turn_rejects_stale_outfit_after_preview_and_allows_review(client, enqueued):
+    face, old_coat, new_coat = (_image((n, 40, 60)) for n in (30, 90, 170))
+    character = _set("character", "identity", [face], "dark curly hair")
+    outfit = _set("outfit", "outfit", [old_coat], "green wool coat")
+    sid = _ok("session", {"action": "start", "body": {"title": "Character re-entry"}})["id"]
+    parent = _ok("turn", {"session_id": sid, "wait": False, "body": {
+        "text": "standing at a cafe",
+        "intent": {"operation": "generate", "references": {
+            "identity": {"reference_set": character["id"]}}}}})
+    body = {"parent_id": parent["id"], "text": "seated reading at the same cafe",
+            "intent": {"operation": "generate", "references": {
+                "outfit": {"reference_set": outfit["id"]}}},
+            "request_id": f"review-{uuid.uuid4().hex}"}
+    preview = _ok("turn", {"body": {**body, "dry_run": True}})["compiled"]
+    assert [entry["asset_id"] for entry in preview["reference_plan"]] == [face, old_coat]
+    assert "green wool coat" in preview["model_prompt"]
+
+    references.update(outfit["id"], {
+        "roles": [{"role": "outfit", "entries": [{"asset_id": new_coat}]}],
+        "profile": {"prompt": "gray linen jacket"},
+    }, base_revision=1)
+    guarded = {**body, "expected_plan_hash": preview["execution_plan_hash"]}
+    http = client.post(f"/api/sessions/{sid}/turns", json={**guarded, "compile": True})
+    assert http.status_code == 409, http.text
+    stale = _problem(_call("turn", {"body": guarded, "wait": False}))
+    assert stale["code"] == "plan_stale" and stale["retryable"] is False
+    assert stale["field"] == "expected_plan_hash"
+    assert len(enqueued) == 1
+    assert _ok("session", {"action": "get", "session_id": sid})["head_turn_id"] == parent["id"]
+
+    fresh = stale["state"]["compiled"]
+    assert fresh["execution_plan_hash"] != preview["execution_plan_hash"]
+    assert [entry["asset_id"] for entry in fresh["reference_plan"]] == [face, new_coat]
+    assert "gray linen jacket" in fresh["model_prompt"]
+    rechecked = {**guarded, "expected_plan_hash": fresh["execution_plan_hash"]}
+    made = _ok("turn", {"body": rechecked, "wait": False, "full": True})
+    [job] = made["jobs"]
+    assert made["compiled"]["execution_plan_hash"] == fresh["execution_plan_hash"]
+    stored = db.get_job(job["id"])
+    assert stored is not None and stored.params["reference_plan"] == fresh["reference_plan"]
+    assert stored.params["model_prompt"] == fresh["model_prompt"]
+    again = _ok("turn", {"body": guarded, "wait": False, "full": True})
+    assert again["duplicate"] and again["id"] == made["id"] and len(enqueued) == 2
 
 
 def test_dry_turn_estimates_each_prepared_fanout_child(client, no_queue, monkeypatch):
@@ -835,27 +881,26 @@ def test_cancel_distinguishes_queued_running_and_settled(client, enqueued, local
 
 
 # ---- variant sets --------------------------------------------------------------------------
-def test_variant_sets_match_http(client, enqueued, local_ready, monkeypatch):
-    from backend.app.routers import images
+def test_variant_retirement_matches_http_and_keeps_existing_cancel(client):
+    from backend.app.models import VariantItem, VariantSet
 
-    monkeypatch.setattr(images, "require_local_gpu", lambda: None)
-    monkeypatch.setattr(images, "require_model_access", lambda params: None)
-    saved = _ok("presets", {"action": "save", "body": _definition()})
-    recipe = {"seed": {"mode": "per_variant", "value": 9}, "stages": [{
-        "preset": {"id": saved["id"]}, "prompt": "a {{animal}}",
-        "axes": [{"name": "animal", "values": ["fox", "owl"]}]}]}
-    preview = _ok("variant_set", {"action": "preview", "body": {"recipe": recipe}})
-    http = client.post("/api/variant-sets/preview", json={"recipe": recipe}).json()
-    assert preview["items"] == http["items"]
-    assert preview["presets"][0]["preset"]["revision"] == 1
-    assert _call("variant_set", {"action": "preview", "body": {"recipe": {"stages": []}}}
-                 ).is_error
-    made = _ok("variant_set", {"action": "create", "body": {
-        "recipe": recipe, "name": "mcp set", "request_id": f"vs-{uuid.uuid4().hex}"}})
-    assert made["created"] is True and len(enqueued) == 2
-    status = _ok("variant_set", {"action": "status", "variant_set": made["id"]})
-    assert status["settled"] is False
-    assert _ok("variant_set", {"action": "cancel", "variant_set": made["id"]})["canceled"] == 2
+    for action, path in (("preview", "/api/variant-sets/preview"), ("create", "/api/variant-sets")):
+        reply = client.post(path, json={"recipe": {"stages": []}})
+        assert reply.status_code == 410
+        refusal = _problem(_call("variant_set", {"action": action, "body": {"recipe": {"stages": []}}}))
+        assert reply.json()["code"] == refusal["code"] == "variant_authoring_retired"
+
+    with db.session() as session:
+        row = VariantSet(name="Existing batch", group_id="vset-mcp-retirement")
+        session.add(row)
+        session.flush()
+        sid = row.id
+        session.add(VariantItem(set_id=sid, state="pending", parent_item_id=987654))
+        session.commit()
+    status = _ok("variant_set", {"action": "status", "variant_set": sid, "items": True})
+    assert not status["settled"] and status["set"]["items"][0]["state"] == "pending"
+    assert _ok("variant_set", {"action": "cancel", "variant_set": sid})["canceled"] == 1
+    assert _ok("variant_set", {"action": "status", "variant_set": sid})["settled"]
 
 
 def test_a_wait_that_is_not_a_number_of_seconds_is_refused(client, no_queue):
@@ -989,7 +1034,7 @@ def _library(monkeypatch) -> dict[str, Any]:
         "definition": {"roles": [{"role": "identity",
                                   "entries": [{"asset_id": i} for i in portraits]}]}}})
     preset = _ok("presets", {"action": "save", "body": _definition()})
-    batch = {"recipe": {"stages": [{"preset": {"id": preset["id"]}, "prompt": "a {{animal}}",
+    batch = {"recipe": {"stages": [{"operation": "image_local", "prompt": "a {{animal}}",
                                     "axes": [{"name": "animal", "values": ["fox"]}]}]}}
     asset = _soft_face_asset()
     document = {"schema_version": 1, "width": 8, "height": 8, "color_space": "srgb",
@@ -1003,8 +1048,7 @@ def _library(monkeypatch) -> dict[str, Any]:
         "recipe": _ok("recipes", {"action": "save", "body": {
             "name": f"Read cup {uuid.uuid4().hex[:6]}", "kind": "image_local",
             "params": {"prompt": "a cup"}, "expose": ["prompt"]}}),
-        "variant_set": _ok("variant_set", {"action": "create", "body": {
-            **batch, "name": "read set", "request_id": f"read-{uuid.uuid4().hex}"}}),
+        "variant_set": {"id": seed_variant_set(batch["recipe"], name="read set").id},
         "canvas": _ok("canvas", {"action": "create", "body": {"name": "read poster",
                                                               "document": document}}),
     }
@@ -1071,11 +1115,9 @@ def test_every_list_is_bounded_and_names_its_next_page(client, enqueued, local_r
         _ok("canvas", {"action": "create", "body": {"name": "paged", "document": {
             "schema_version": 1, "width": 8, "height": 8, "color_space": "srgb",
             "background": "transparent", "layers": []}}})
-    preset = _ok("presets", {"action": "save", "body": _definition()})
-    made = _ok("variant_set", {"action": "create", "body": {
-        "name": "paged", "request_id": f"paged-{uuid.uuid4().hex}",
-        "recipe": {"stages": [{"preset": {"id": preset["id"]}, "prompt": "a {{animal}}",
-                               "axes": [{"name": "animal", "values": ["fox", "owl"]}]}]}}})
+    made = seed_variant_set({"stages": [{"operation": "image_local",
+                                        "prompt": "a {{animal}}",
+                                        "axes": [{"name": "animal", "values": ["fox", "owl"]}]}]})
 
     def rows(answer: dict[str, Any], key: str) -> list[Any]:
         return answer["set"]["items"] if key == "items" else answer[key]
@@ -1086,7 +1128,7 @@ def test_every_list_is_bounded_and_names_its_next_page(client, enqueued, local_r
         ("presets", {"action": "list"}, "presets"),
         ("recipes", {"action": "list"}, "recipes"),
         ("canvas", {"action": "list"}, "canvases"),
-        ("variant_set", {"action": "status", "variant_set": made["id"], "items": True}, "items"),
+        ("variant_set", {"action": "status", "variant_set": made.id, "items": True}, "items"),
     ]
     for name, args, key in lists:
         first = _ok(name, {**args, "body": {"limit": 1}})

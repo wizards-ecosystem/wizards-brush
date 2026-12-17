@@ -26,38 +26,6 @@ from ..presets import ASPECT_OPTIONS, CAMERA_OPTIONS, QUALITY_TIERS
 from . import variants
 from .schedulers import OPTIONS as SAMPLER_OPTIONS
 
-# How expensive it is to change a parameter's value, as a relative weight.
-#
-# 10 is a full model reload; 0 is free; negatives are cheaper than free because
-# changing them does not even invalidate a cached conditioning. The scale comes
-# from SwarmUI, which uses the same numbers for the same purpose.
-#
-# The grid generator sorts its axes by this, descending, so the expensive axis
-# becomes the OUTER loop. On a 4x4 grid with model_variant on an axis that is the
-# difference between 4 model loads and 16.
-CHANGE_WEIGHT: dict[str, int] = {
-    "model_variant": 10,   # drops the resident pipeline; 60-120s
-    "speed_mode": 8,       # swaps the Lightning LoRA in or out
-    "loras": 6,            # adapters are re-applied against shared components
-    "quality": 1,          # step count only
-    "aspect": 1,           # changes latent shape, may re-trigger allocation
-    "steps": 0,
-    "strength": 0,
-    "guidance": -3,        # a scalar in the sampling loop
-    "prompt_sr": -5,       # re-encode the prompt, nothing more
-    "seed": -5,
-}
-
-# The one axis vocabulary for backend validation and the generic frontend.
-# `prompt_sr` is virtual (it has no control row); `seed` is included even though
-# the editor adds it first as a convenience. LoRAs are deliberately absent: a
-# grid axis is scalar, while that control is a structured stack.
-GRID_SWEEPABLE = frozenset({
-    "steps", "guidance", "strength", "quality", "aspect",
-    "model_variant", "speed_mode", "seed",
-})
-
-
 # Names a generator used to be known by, or is commonly called elsewhere.
 #
 # Distinct from the back-compat maps we already keep. `GEN_TO_SPEC` and
@@ -88,12 +56,6 @@ SEARCH_ALIASES: dict[str, tuple[str, ...]] = {
 def search_aliases(kind: str) -> list[str]:
     """Alternative names a generator can be found by. Never fails."""
     return list(SEARCH_ALIASES.get(kind, ()))
-
-
-def change_weight(param: str) -> int:
-    """Relative cost of changing `param`. Unknown params are treated as free,
-    which keeps them where they are rather than promoting them speculatively."""
-    return CHANGE_WEIGHT.get(param, 0)
 
 
 # Reusable control fragments -------------------------------------------------
@@ -769,11 +731,7 @@ def _with_executor(entry: dict) -> dict:
 
 
 def _with_aliases(entry: dict, processors: list[dict] | None = None) -> dict:
-    controls = [
-        ({**control, "sweepable": True}
-         if control.get("name") in GRID_SWEEPABLE else control)
-        for control in entry.get("controls", [])
-    ]
+    controls = entry.get("controls", [])
     # A finishing list renders from the processors this install can run, so the
     # form offers exactly what app/finishing.py will accept.
     if processors is not None:
@@ -904,8 +862,7 @@ def _entries() -> list[dict]:
             ],
             "controls": [
                 _PROMPT, _NEGATIVE, _AUTO_NEG_VIDEO, _quality(), _CAMERA,
-                _video_frames(video_extras), _GUID_VIDEO,
-                _FPS, _SEED,
+                _RES, _video_frames(video_extras), _GUID_VIDEO, _FPS, _SEED,
                 *video_extras, *_POST_VIDEO, _PROMPT_SYNTAX, _STEPS_VIDEO, _SEED_MODE,
             ],
         },

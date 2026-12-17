@@ -1,19 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { api } from "../api/client";
-import type { Asset, Job, VariantItem, VariantSetDetail as SetDetail } from "../api/types";
+import type { Asset, Job, VariantSetDetail as SetDetail } from "../api/types";
 import { AssetModal } from "../components/AssetModal";
 import { Icon } from "../components/icons";
 import { SpriteExportDialog } from "../components/SpriteExportDialog";
-import {
-  Button,
-  ConfirmDialog,
-  EmptyState,
-  NameDialog,
-  PageHeader,
-  SegmentedControl,
-  Spinner,
-} from "../components/ui";
+import { Button, ConfirmDialog, EmptyState, PageHeader, SegmentedControl, Spinner } from "../components/ui";
+import { jsonDataUrl } from "../lib/jsonDownload";
 import { ITEM_STATE_LABEL, liveState, settledFraction, stateTone } from "../lib/variantSets";
 import { useJobsById } from "../store/selectors";
 import { useStore } from "../store/useStore";
@@ -59,7 +52,6 @@ function Stat({ label, value, tone = "text-ink" }: { label: string; value: numbe
  *  rest, export what succeeded. */
 export function VariantSetDetail() {
   const { id } = useParams();
-  const navigate = useNavigate();
   const setId = Number(id);
   const revision = useStore((s) => s.variantRevision);
   const toast = useStore((s) => s.toast);
@@ -71,8 +63,6 @@ export function VariantSetDetail() {
   const [busy, setBusy] = useState("");
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [spriteOpen, setSpriteOpen] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [savingRecipe, setSavingRecipe] = useState(false);
   const [expanded, setExpanded] = useState<number | null>(null);
   // How many rows of the current stage+filter are shown; a new view starts at one page.
   const [paging, setPaging] = useState({ view: "", count: PAGE });
@@ -138,7 +128,6 @@ export function VariantSetDetail() {
   const shownCount = paging.view === view ? paging.count : PAGE;
   const visible = rows.slice(0, shownCount);
   const derived = shownStage > 0;
-  const hasLaterStages = shownStage < lastStage;
 
   if (error && !detail) {
     return (
@@ -165,7 +154,6 @@ export function VariantSetDetail() {
   }
 
   const c = detail.counts;
-  const failed = (c.failed || 0) + (c.invalid || 0);
   const act = async (label: string, fn: () => Promise<unknown>, done: string) => {
     setBusy(label);
     try {
@@ -174,30 +162,6 @@ export function VariantSetDetail() {
       load();
     } catch (e) {
       toast(`${label} failed: ${String(e).replace(/^Error: /, "")}`, "error");
-    } finally {
-      setBusy("");
-    }
-  };
-
-  const rerun = (item: VariantItem, reseed: boolean, cascade = false) =>
-    act(
-      "Rerun",
-      () => api.rerunVariantItem(setId, item.id, { reseed, cascade }),
-      `Rerunning ${item.key || "variant"}${reseed ? " with a new seed" : ""}${cascade ? " and what was made from it" : ""}`,
-    );
-  const saveAsRecipe = (name: string) => {
-    const recipe = detail.recipe;
-    if (!recipe) return;
-    return act("Save", () => api.saveVariantRecipe({ name, recipe }), "Recipe saved");
-  };
-  const deleteSet = async () => {
-    setBusy("Delete");
-    try {
-      await api.deleteVariantSet(setId);
-      toast("Variant set deleted; its images stay in the gallery", "success");
-      navigate(paths.collections);
-    } catch (e) {
-      toast(`Delete failed: ${String(e).replace(/^Error: /, "")}`, "error");
     } finally {
       setBusy("");
     }
@@ -217,28 +181,6 @@ export function VariantSetDetail() {
         }
         actions={
           <>
-            {failed > 0 && (
-              <Button
-                icon="refresh"
-                loading={busy === "Retry"}
-                onClick={() =>
-                  act("Retry", () => api.retryVariantSet(setId), `Retrying ${failed} variant(s)`)
-                }
-              >
-                Retry failed · {failed}
-              </Button>
-            )}
-            {(c.canceled || 0) > 0 && (
-              <Button
-                icon="play"
-                loading={busy === "Resume"}
-                onClick={() =>
-                  act("Resume", () => api.retryVariantSet(setId, true), "Resuming canceled variants")
-                }
-              >
-                Resume canceled · {c.canceled}
-              </Button>
-            )}
             {detail.status === "active" && (
               <Button variant="danger" icon="close" onClick={() => setConfirmCancel(true)}>
                 Cancel remaining
@@ -302,39 +244,11 @@ export function VariantSetDetail() {
             <span />
           )}
           <div className="flex flex-wrap gap-1" role="group" aria-label="Set actions">
-            <Button
-              size="sm"
-              variant="quiet"
-              icon="copy"
-              disabled={!detail.recipe}
-              onClick={() => navigate(`${paths.newVariantSet}?from_set=${setId}`)}
-              title="Open this set's recipe in the editor to run it again, changed or not"
-            >
-              Duplicate as new set
-            </Button>
-            <Button
-              size="sm"
-              variant="quiet"
-              icon="bookmark"
-              disabled={!detail.recipe}
-              onClick={() => setSavingRecipe(true)}
-            >
-              Save as recipe
-            </Button>
-            <Button
-              size="sm"
-              variant="quiet"
-              icon="trash"
-              disabled={detail.status === "active"}
-              title={
-                detail.status === "active"
-                  ? "Cancel the set before deleting it"
-                  : "Remove the set record; its images stay in the library"
-              }
-              onClick={() => setConfirmDelete(true)}
-            >
-              Delete set
-            </Button>
+            {detail.recipe && (
+              <a href={jsonDataUrl(detail.recipe)} download="brush-variant-recipe.json" className="btn">
+                Download recipe
+              </a>
+            )}
           </div>
         </div>
       </section>
@@ -380,7 +294,6 @@ export function VariantSetDetail() {
               <th className="px-3 py-2">State</th>
               <th className="px-3 py-2">Validation</th>
               <th className="px-3 py-2">Name</th>
-              <th className="px-3 py-2 text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-edge/70">
@@ -389,7 +302,6 @@ export function VariantSetDetail() {
               const job = item.job_id != null ? jobs[item.job_id] : undefined;
               const state = liveState(item.state, job?.status ?? item.job_status);
               const progress = job?.progress ?? item.progress ?? 0;
-              const inFlight = state === "queued" || state === "running" || state === "pending";
               return (
                 <tr key={item.id} className="align-top" data-testid="variant-row">
                   <td className="px-3 py-2">
@@ -486,39 +398,6 @@ export function VariantSetDetail() {
                   >
                     {item.output_name}
                   </td>
-                  <td className="px-3 py-2 text-right">
-                    <div className="flex justify-end gap-1">
-                      <Button
-                        size="sm"
-                        variant="quiet"
-                        disabled={inFlight || state === "blocked" || !!busy}
-                        onClick={() => rerun(item, false)}
-                        title="Run this variant again with the same settings"
-                      >
-                        Rerun
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="quiet"
-                        disabled={inFlight || state === "blocked" || !!busy}
-                        onClick={() => rerun(item, true)}
-                        title="Run this variant again with a fresh seed"
-                      >
-                        New seed
-                      </Button>
-                      {hasLaterStages && (
-                        <Button
-                          size="sm"
-                          variant="quiet"
-                          disabled={inFlight || state === "blocked" || !!busy}
-                          onClick={() => rerun(item, false, true)}
-                          title="Run this variant again, then everything later stages made from it"
-                        >
-                          + later stages
-                        </Button>
-                      )}
-                    </div>
-                  </td>
                 </tr>
               );
             })}
@@ -536,28 +415,10 @@ export function VariantSetDetail() {
       )}
 
       {open && <AssetModal asset={open} onClose={() => setOpen(null)} list={outputs} onNavigate={setOpen} />}
-      {savingRecipe && (
-        <NameDialog
-          title="Save this set's recipe as…"
-          placeholder="recipe name"
-          initial={detail.name}
-          onSubmit={saveAsRecipe}
-          onClose={() => setSavingRecipe(false)}
-        />
-      )}
-      {confirmDelete && (
-        <ConfirmDialog
-          title="Delete this variant set?"
-          message="The set record and its tracking go. Every image it made stays in the gallery, and its jobs stay in the queue history."
-          confirmLabel="Delete set"
-          onConfirm={deleteSet}
-          onClose={() => setConfirmDelete(false)}
-        />
-      )}
       {confirmCancel && (
         <ConfirmDialog
           title="Cancel the remaining variants?"
-          message="Queued and waiting variants stop now; one that is running stops at its next step. Finished variants keep their results, and canceled ones can be resumed later."
+          message="Queued and waiting variants stop now; one that is running stops at its next step. Finished variants keep their results. Canceling cannot be undone in this version."
           confirmLabel="Cancel remaining"
           onConfirm={() => act("Cancel", () => api.cancelVariantSet(setId), "Remaining variants canceled")}
           onClose={() => setConfirmCancel(false)}

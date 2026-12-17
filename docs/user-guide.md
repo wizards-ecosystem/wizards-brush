@@ -1,41 +1,37 @@
 # User guide
 
-The Wizard's Brush is organized around a simple loop: choose a process, queue
-work, inspect the result, and reuse what worked. The Simple form shows the safe
-core controls; Full controls exposes the model-specific surface.
-
-## Finding your way
-
-The rail on the left (the bar at the bottom on a phone) has four places:
-
-- **Create** is where images are made. It opens on a conversation (below); its
-  tabs hold the preset-first **Studio**, **All processes** (every classic generator form, with X/Y grids, wildcards
-  and prompt history), **Tools** and **Canvas**.
-- **Library** holds everything you have made. Its **Trash** tab shows deleted
-  items, which you can restore or purge.
-- **Characters** holds the people and creatures you return to: their ordered
-  reference pictures, a description, their outfits, and a reference health
-  check that says which pictures agree with each other. Styles and scenes
-  live there too, and general reference sets have their own page under it.
-- **Collections** holds variant sets, saved recipes and Studio presets.
-
-Below them, **Activity** shows running and queued work with progress and
-cancel, and links to the full queue. **Models and hardware** shows whether the
-local GPU is ready and the Remote GPU is connected; its tabs are Overview,
-Queue, Models, Connection and Diagnosis. The gear opens **Settings**: file
-metadata, wildcards, saved prompt presets, API access, shortcuts and about.
-Old addresses such as `/gallery` or `/variants/12` still work and open the new
-place.
+The Wizard's Brush starts with one task: make or edit an image on this
+computer using a model configured for Brush. It does not make you create a
+preset, configure a graph or start a conversation.
 
 ## Make a first image
 
-1. Open **Create -> All processes** and choose **New image** under **From a
-   description**. The **Studio** tab of Create does the same from a preset,
-   and a conversation (below) does it from a sentence.
-2. Write what should be visible, including subject, setting, light, and medium.
-3. Keep the default size and quality for the first run.
-4. Submit the job, then follow its stage and preview in **Activity**.
-5. Open the result in **Library** to compare, favorite, tag, export, or reuse it.
+1. Open **Studio**. Pick a local model and describe the image.
+2. To edit instead, upload one reference image or choose it from **Library**.
+   Select a model that supports edits and describe the change. Brush does not
+   choose a different model for you.
+3. Choose **Generate**. For a model that isn't yet installed, the button
+   says **Download model and generate** instead. No model downloads as you
+   choose or preview it. A configured remote worker does not take over.
+4. Download the result, or find it later in **Library**. Activity still
+   links to jobs that are running or waiting.
+
+## Where previous work lives
+
+- **Workspaces** opens the previous conversation, preset, batch, character,
+  canvas, tool and hardware screens. Existing work remains where it was
+  saved. For daily image creation you don't need any of them.
+- The previous **Preset Studio** runs saved revisions and preserves prior draft
+  overrides. Use **Export this request** to save the exact draft as JSON.
+  Manage preset definitions through **Studio presets**; the old inline
+  adapter/finishing authoring and dashboard widgets are no longer duplicated
+  in this runner.
+- **Library** holds the original image files, including earlier work.
+  Use its existing download and bulk export controls. Trash still lets
+  you restore items you previously deleted.
+- Old bookmarks and hand-offs still work. Links such as
+  `/?session=5&turn=2` open the same conversation and turn; all existing
+  API and MCP routes are unchanged.
 
 A seed makes a workflow repeatable only when the model and effective settings
 also match. Reuse from the asset inspector restores the recorded values; values
@@ -59,6 +55,11 @@ every turn you made, and you can reopen it months later and carry on.
 - **Planned prompt.** In an existing conversation, expand the plan below the
   box to see the model, the description with any profile instructions, and the
   reference images in order. For multiple jobs the preview shows the first.
+  If the plan changes between preview and Send, nothing is queued. Brush shows
+  the updated plan so you can check it before sending again.
+  A saved character can carry selected views from an agent's earlier turn.
+  Reselecting the saved character uses the saved defaults at the revision
+  listed when you opened the picker.
   Brush shows problems beside the control they concern.
 - **Edit and variations.** Every image has **Select**, **Edit this** and
   **More like this**. Editing changes that image as your words say. More like
@@ -141,126 +142,15 @@ queueing. Ctrl / ⌘ + Enter runs while the form is focused, and does nothing
 while the form is busy or a gallery dialog is open. **Delete recipe** removes
 the definition; jobs already queued stay in the queue.
 
-## Variant sets
+## Existing variant sets
 
-A variant set takes approved source material, varies it along named axes, and
-tracks every combination as its own job: one object in several materials, one
-layout in several locales, one scene under several lighting setups. Open it from
-**Collections**. X/Y Grid is unchanged and remains the tool for a
-parameter study of one prompt; "variant" here is unrelated to the model picker.
-
-### Recipes and sets
-
-- A **recipe** is a reusable definition: the operation, axes, templates,
-  settings, finishing, validation and output names. Save one from the editor
-  with **Save as recipe**, and start new sets from it under **Saved recipes ->
-  Use**. Editing a recipe never changes a set already made from it. This is
-  not the **Recipes** page, which runs one saved generation or edit.
-- A **set** is one execution: a frozen snapshot of the recipe plus one item per
-  combination, each with its own state, job, output and validation.
-- On a set's page, **Duplicate as new set** opens its recipe in the editor to
-  run again, changed or not; **Save as recipe** keeps it for later; **Delete
-  set** removes the set record once it is no longer running. Its images and
-  jobs stay in the library either way.
-
-### Axes and the count
-
-An axis has a name (letters, digits and `_`, starting with a letter) and a list
-of values. A stage's count is the product of its axes' value counts: axes of 3,
-2, 4 and 2 values make 3 x 2 x 4 x 2 = 48 variants. A stage with no axes runs
-once; an axis with no values makes the count 0. The editor shows the count as
-you type.
-
-Every set is checked against `VARIANT_MAX_COMBINATIONS` (default 1000), counted
-across every stage, before anything is queued. A set over the limit is refused
-with its count; combinations are never silently dropped. Values that differ only
-by case, spacing or punctuation (`Dark grey`, `dark-grey`) are one value to a set
-and are refused, because their variants could not be told apart by name.
-
-### Templates
-
-Write the instruction once, for example
-`Render the object in {{finish}} {{color}} {{material}}, {{lighting}}`, and
-click an axis chip to insert its placeholder. **Describe each value** maps a
-value to longer text: with `soft -> soft even neutral studio illumination`,
-`{{lighting}}` renders the description and `{{lighting.value}}` renders `soft`.
-
-Templates are checked before anything runs. An unknown name, an axis that only
-a later stage defines, and a stray `{{` are errors. Substitution happens once:
-a description is inserted as written and never expanded again. The prompt
-engine's own `{a|b}` choices and `__wildcard__` files keep their usual meaning.
-
-### A one-stage reference-driven edit
-
-1. **Collections -> New variant set**, then choose **Image Edit**.
-2. **From gallery** picks a reference image (up to three); **Upload** brings
-   one in from this computer, keeping its transparency. Every variant uses the
-   same references; only the instruction and settings vary.
-3. Add axes and values, and write the instruction template.
-4. Adjust the operation's own settings: the same registry controls its
-   generator page offers, including its Finishing preset.
-5. Optionally add finishing steps, validation checks, an output-name template,
-   and a new collection for the results.
-6. Check the preview (every rendered instruction and output name), then
-   **Create set**.
-
-Img2img and outpaint take one source image; text-to-image takes none; ControlNet
-appears when it is enabled. Inpaint takes one source plus a mask: **Select the
-subject** or **Select the background** makes one in a click (the background
-matte below, run on this machine), or paint it over the source. Masks are kept
-as reusable gallery assets.
-
-### Staged derivation
-
-**Add a derived stage** runs another operation on every output of the stage
-before it, with its own axes, template and settings, and access to the earlier
-stages' axes. A variant's key accumulates across stages
-(`material=wood,angle=front`). A derived Image Edit stage can also send up to
-two fixed **reference images** after its source, the same for every variant of
-that stage. A derived variant waits until its source succeeds. If the source fails, is invalid or is canceled, the variant is
-**blocked** and does not run; retrying the source unblocks it. Stages are an
-ordered list, not a graph.
-
-### Seeds
-
-**Shared seed** gives every variant the same seed, so variants differ only in
-what their axes change. **Seed per variant** derives each variant's seed from the
-base seed and its key, so it stays stable when values are added or reordered. A
-base seed of -1 is resolved once, when the set is created, and recorded.
-
-### Finishing
-
-The operation's own Finishing preset runs as usual. A set can add an ordered
-list of steps that run inside each variant's job, after the preset, in the
-order shown; move a step up or down to change it. The same list is available to
-any single image generation under **Full controls -> Advanced controls ->
-Finishing steps**.
-
-- **Remove background** writes a real PNG alpha channel at the original size
-  using BiRefNet-lite (MIT; a 224 MB weight downloaded on first use). Pixels
-  are never composited onto a checkerboard or a colour. It needs an image with
-  a clear subject: a scene without one can come back almost entirely
-  transparent, which a maximum-transparency check catches.
-- **Resize to an exact size**: contain (with transparent or colour padding),
-  cover, or stretch.
-- **Upscale** (Real-ESRGAN, 2x or 4x) and **Restore faces** (GFPGAN), which
-  carry transparency across.
-
-A step that the installation cannot run is named with the reason instead of
-being offered.
-
-A step that cannot run keeps the image from before it and records a warning on
-the asset, and the set marks that variant **invalid**: what was asked for did
-not happen.
-
-### Validation
-
-Each finished file can be checked for: a readable file, PNG format, an exact
-size, alpha required or forbidden, transparent corners, a minimum and maximum
-transparent percentage, and a safe margin around the visible content. Margins
-are measured from real transparency; on an opaque image the check reports a
-warning rather than a guess. A failed check marks the variant **invalid**; a
-warning keeps it successful. Every result and its details are shown per variant.
+Open **Workspaces → Batches, recipes and presets** to browse existing runs.
+Download a set's frozen recipe as JSON or export its rendered output archive.
+The old new-set link opens a recovery page where you can download the exact
+unsaved browser draft. It does not alter that draft or queue work.
+The [Variant Sets API](api.md#variant-sets) remains available, and
+[Brush 0.5.0](https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.5.0)
+still has the previous visual authoring interface.
 
 ### Progress, retry and rerun
 

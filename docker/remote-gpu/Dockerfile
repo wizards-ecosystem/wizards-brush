@@ -106,11 +106,7 @@ RUN python -c "import backend.app.main, diffusers, transformers, peft, accelerat
         assert build_id() and get_version() != UNKNOWN, (build_id(), get_version()); \
         print('build', build_id(), 'version', get_version())"
 
-# Every mutable path lives under /app/data: weights, caches, the database and
-# the host's uploads and outputs. The app keeps its mutable paths inside its own
-# folder, so persistent storage is mounted there (the Runpod provisioner mounts a
-# network volume at /app/data); without one, every start downloads the weights
-# again into a layer that is discarded on stop.
+# Mount persistent storage at /app/data to retain weights between runs.
 ENV SESSION_HOST=true \
     HOST=0.0.0.0 \
     PORT=8000 \

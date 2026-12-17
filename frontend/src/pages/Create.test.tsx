@@ -159,7 +159,7 @@ function renderAt(entry: string | { pathname: string; search?: string; state: un
   return render(
     <MemoryRouter initialEntries={[entry]}>
       <Routes>
-        <Route path="/" element={<Create />} />
+        <Route path="/create/conversations" element={<Create />} />
       </Routes>
       <Where />
     </MemoryRouter>,
@@ -214,21 +214,21 @@ describe("starting a conversation", () => {
   it("invites a first description and offers saved characters as one-click starts", async () => {
     mocks.sessions.mockResolvedValue({ sessions: [], next_offset: null });
     mocks.session.mockResolvedValue(read([], null, "Wren"));
-    renderAt("/");
+    renderAt("/create/conversations");
 
     expect(await screen.findByText("Describe an image to begin")).toBeInTheDocument();
     await userEvent.click(await screen.findByRole("button", { name: "Wren" }));
 
     await waitFor(() => expect(mocks.createSession).toHaveBeenCalledWith("Wren"));
     expect(await within(composer()).findByRole("button", { name: /Character: Wren/ })).toBeInTheDocument();
-    expect(screen.getByTestId("where")).toHaveTextContent("/?session=5");
+    expect(screen.getByTestId("where")).toHaveTextContent("/create/conversations?session=5");
   });
 
   it("shows a character's portrait on its start card when no representative is chosen", async () => {
     mocks.sessions.mockResolvedValue({ sessions: [], next_offset: null });
     mocks.referenceSets.mockResolvedValue([{ ...wren, representatives: [], portrait_asset_id: 7 }]);
     useStore.setState({ assets: [photo(7)] });
-    renderAt("/");
+    renderAt("/create/conversations");
 
     const card = await screen.findByRole("button", { name: "Wren" });
     expect(card.querySelector("img")).toHaveAttribute("src", "/thumbs/7.png");
@@ -237,7 +237,7 @@ describe("starting a conversation", () => {
   it("takes the Characters hand-off once: a new conversation with the character and outfit bound", async () => {
     serve([], null);
     renderAt({
-      pathname: "/",
+      pathname: "/create/conversations",
       state: characterHandoffState(
         { id: 1, revision: 1, name: "Wren" },
         { id: 2, revision: 1, name: "Rain cape" },
@@ -245,7 +245,9 @@ describe("starting a conversation", () => {
     });
 
     await waitFor(() => expect(mocks.createSession).toHaveBeenCalledWith("Wren in Rain cape"));
-    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/?session=5"));
+    await waitFor(() =>
+      expect(screen.getByTestId("where")).toHaveTextContent("/create/conversations?session=5"),
+    );
     expect(screen.getByTestId("where")).toHaveAttribute("data-state", "null");
     expect(await within(composer()).findByRole("button", { name: /Character: Wren/ })).toBeInTheDocument();
     expect(within(composer()).getByRole("button", { name: /Outfit: Rain cape/ })).toBeInTheDocument();
@@ -302,7 +304,7 @@ describe("a turn", () => {
       },
     });
     serve([turn], 1);
-    renderAt("/?session=5");
+    renderAt("/create/conversations?session=5");
 
     const article = await screen.findByRole("article", { name: /A woman reading/ });
     expect(await within(article).findByRole("button", { name: "Open image 1" })).toBeInTheDocument();
@@ -332,7 +334,7 @@ describe("a turn", () => {
     });
     serve([failed], 1);
     mocks.createTurn.mockResolvedValue(view(2));
-    renderAt("/?session=5");
+    renderAt("/create/conversations?session=5");
 
     const problems = await screen.findByTestId("turn-problems");
     expect(problems).toHaveTextContent("Interrupted when the app restarted.");
@@ -348,7 +350,7 @@ describe("acting on an image", () => {
     const turn = view(1, { outputs: [photo(6)] });
     serve([turn], 1);
     mocks.setTurnSelection.mockResolvedValue({ ...turn, selected: [6] });
-    renderAt("/?session=5");
+    renderAt("/create/conversations?session=5");
     const article = await screen.findByRole("article", { name: /turn 1/ });
 
     const select = await within(article).findByRole("button", { name: "Select" });
@@ -397,7 +399,7 @@ describe("acting on an image", () => {
     mocks.dryRunTurn.mockRejectedValue(
       refused(400, "intent.references.outfit", "The outfit set has no pictures."),
     );
-    renderAt("/?session=5");
+    renderAt("/create/conversations?session=5");
     await screen.findByRole("article", { name: /turn 1/ });
 
     await userEvent.type(textbox(), "in the rain");
@@ -420,7 +422,7 @@ describe("acting on an image", () => {
     mocks.dryRunTurn.mockRejectedValue(
       refused(400, "state.references", "The edit model takes at most 3 images and this request needs 5."),
     );
-    renderAt("/?session=5");
+    renderAt("/create/conversations?session=5");
     await screen.findByRole("article", { name: /turn 1/ });
 
     await userEvent.type(textbox(), "in the rain");
@@ -444,7 +446,7 @@ describe("acting on an image", () => {
         unused: [],
       },
     });
-    renderAt("/?session=5");
+    renderAt("/create/conversations?session=5");
     await screen.findByRole("article", { name: /turn 1/ });
     await userEvent.type(textbox(), "six more");
     expect(
@@ -454,6 +456,82 @@ describe("acting on an image", () => {
         { timeout: 3000 },
       ),
     ).toBeInTheDocument();
+  });
+
+  it("rebinds the saved character to the visible revision and replaces an inherited subset", async () => {
+    const parent = view(1, {
+      state: {
+        ...carried,
+        references: {
+          ...carried.references,
+          identity: { reference_set: 1, revision: 1, asset_ids: [1] },
+        },
+      },
+    });
+    serve([parent], 1);
+    mocks.referenceSets.mockImplementation((_archived: boolean, kind?: string) =>
+      Promise.resolve(kind === "character" ? [{ ...wren, head_revision: 2 }] : [wren, cape]),
+    );
+    mocks.createTurn.mockResolvedValue(view(2, { parent_id: 1 }));
+    renderAt("/create/conversations?session=5");
+
+    await userEvent.click(
+      await within(composer()).findByRole("button", { name: /^Character: Wren.*Replace$/ }),
+    );
+    await userEvent.click(await within(screen.getByRole("dialog")).findByRole("button", { name: "Wren" }));
+    await userEvent.type(textbox(), "Seated reading at the same cafe");
+    await userEvent.click(within(composer()).getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(mocks.createTurn.mock.calls[0][1].intent.references).toEqual({
+        identity: { reference_set: 1, revision: 2 },
+      }),
+    );
+  });
+
+  it("does not send a revised plan until the person sees it and chooses Send again", async () => {
+    const compiled = (hash: string, model_prompt: string) => ({
+      jobs: [{ kind: "image_edit_local", params: {}, inputs: {} }],
+      backend: "local",
+      backend_reason: "",
+      model_prompt,
+      decisions: [],
+      unused: [],
+      execution_plan_hash: hash,
+    });
+    serve([view(1)], 1);
+    mocks.dryRunTurn.mockResolvedValue({
+      dry_run: true,
+      state: carried,
+      compiled: compiled("old-plan", "Use the green wool coat."),
+    });
+    mocks.createTurn
+      .mockRejectedValueOnce(
+        Object.assign(new Error("The rendering plan changed. Nothing was queued."), {
+          status: 409,
+          code: "plan_stale",
+          field: "expected_plan_hash",
+          state: { compiled: compiled("new-plan", "Use the gray linen jacket.") },
+        }),
+      )
+      .mockResolvedValueOnce(view(2, { parent_id: 1 }));
+    renderAt("/create/conversations?session=5");
+    await screen.findByRole("article", { name: /turn 1/ });
+
+    fireEvent.change(textbox(), { target: { value: "Seated reading at the same cafe" } });
+    const plan = within(composer()).getByTestId("plan-line");
+    await userEvent.click(await within(plan).findByText("Planned prompt"));
+    expect(await within(plan).findByText("Use the green wool coat.")).toBeVisible();
+    await userEvent.click(within(composer()).getByRole("button", { name: "Send" }));
+
+    expect(await within(plan).findByRole("alert")).toHaveTextContent("Nothing was queued");
+    expect(within(plan).getByText("Use the gray linen jacket.")).toBeVisible();
+    expect(mocks.createTurn).toHaveBeenCalledTimes(1);
+    expect(mocks.createTurn.mock.calls[0][1].expected_plan_hash).toBe("old-plan");
+    expect(textbox()).toHaveValue("Seated reading at the same cafe");
+
+    await userEvent.click(within(composer()).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(mocks.createTurn).toHaveBeenCalledTimes(2));
+    expect(mocks.createTurn.mock.calls[1][1].expected_plan_hash).toBe("new-plan");
   });
 
   it("previews the first planned prompt, resolved model and reference order only for the current draft", async () => {
@@ -479,7 +557,7 @@ describe("acting on an image", () => {
         unused: [],
       },
     });
-    renderAt("/?session=5");
+    renderAt("/create/conversations?session=5");
     await screen.findByRole("article", { name: /turn 1/ });
     fireEvent.change(textbox(), { target: { value: "At {dusk|dawn}" } });
     const plan = within(within(composer()).getByTestId("plan-line"));
@@ -510,7 +588,7 @@ describe("branches", () => {
 
   it("switches to a sibling's branch by moving the head", async () => {
     serve(tree(), 3);
-    renderAt("/?session=5");
+    renderAt("/create/conversations?session=5");
     const newest = await screen.findByRole("article", { name: /newer idea/ });
     expect(within(newest).getByText("2 of 2")).toBeInTheDocument();
     expect(screen.queryByRole("article", { name: /older idea/ })).not.toBeInTheDocument();
@@ -522,7 +600,7 @@ describe("branches", () => {
   it("continues from an earlier turn", async () => {
     serve(tree(), 3);
     mocks.createTurn.mockResolvedValue(view(4, { parent_id: 1 }));
-    renderAt("/?session=5");
+    renderAt("/create/conversations?session=5");
     const first = await screen.findByRole("article", { name: /turn 1/ });
     await userEvent.click(within(first).getByRole("button", { name: "Continue from here" }));
     expect(within(composer()).getByText(/Continuing from an earlier turn: turn 1/)).toBeInTheDocument();
@@ -539,7 +617,7 @@ describe("branches", () => {
   it("opens a deep link at the turn it names", async () => {
     serve(tree(), 3);
     mocks.createTurn.mockResolvedValue(view(4, { parent_id: 2 }));
-    renderAt("/?session=5&turn=2");
+    renderAt("/create/conversations?session=5&turn=2");
     expect(await screen.findByRole("article", { name: /older idea/ })).toBeInTheDocument();
     expect(screen.queryByRole("article", { name: /newer idea/ })).not.toBeInTheDocument();
     await userEvent.type(textbox(), "go on{Enter}");
@@ -552,7 +630,7 @@ describe("conditions", () => {
   it("says when nothing can run, and where to set something up", async () => {
     serve([view(1)], 1);
     mocks.targets.mockResolvedValue({ local: { models: [] }, remote: { connected: false, models: [] } });
-    renderAt("/?session=5");
+    renderAt("/create/conversations?session=5");
     expect(
       await screen.findByText(/No image model is set up on this computer, and no Remote GPU is connected/),
     ).toBeInTheDocument();
@@ -565,7 +643,7 @@ describe("conditions", () => {
 
   it("says when the app is not answering, and keeps the draft", async () => {
     mocks.sessions.mockRejectedValue(new Error("Can't reach the backend"));
-    renderAt("/");
+    renderAt("/create/conversations");
     expect(await screen.findByText("The app is not answering")).toBeInTheDocument();
     await userEvent.type(textbox(), "a fox");
     mocks.sessions.mockResolvedValue({ sessions: [], next_offset: null });
@@ -577,7 +655,7 @@ describe("conditions", () => {
   it("keeps the request id when a send fails on the network, so the retry cannot duplicate", async () => {
     serve([view(1)], 1);
     mocks.createTurn.mockRejectedValueOnce(new Error("Failed to fetch")).mockResolvedValueOnce(view(2));
-    renderAt("/?session=5");
+    renderAt("/create/conversations?session=5");
     await screen.findByRole("article", { name: /turn 1/ });
     await userEvent.type(textbox(), "again{Enter}");
     expect(await screen.findByText(/nothing was sent/)).toBeInTheDocument();
@@ -593,7 +671,7 @@ describe("conditions", () => {
     mocks.createTurn
       .mockRejectedValueOnce(refused(500, "", "Internal Server Error"))
       .mockResolvedValueOnce(view(2));
-    renderAt("/?session=5");
+    renderAt("/create/conversations?session=5");
     await screen.findByRole("article", { name: /turn 1/ });
     await userEvent.type(textbox(), "again{Enter}");
     expect(await screen.findByText(/press Send to finish it/)).toBeInTheDocument();
@@ -621,7 +699,7 @@ describe("conditions", () => {
       await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("session=6"));
     };
 
-    renderAt("/?session=5");
+    renderAt("/create/conversations?session=5");
     await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
     await waitFor(() => expect(answers).toHaveLength(1));
     await switchAway();
@@ -640,7 +718,7 @@ describe("conditions", () => {
 
   it("lists conversations, renames inline and archives", async () => {
     serve([view(1)], 1);
-    renderAt("/?session=5");
+    renderAt("/create/conversations?session=5");
     const nav = (await screen.findAllByRole("navigation", { name: "Conversations" }))[0];
     expect(await within(nav).findByRole("button", { name: /^Wren in Rain cape/ })).toHaveAttribute(
       "aria-current",
@@ -659,11 +737,11 @@ describe("conditions", () => {
 
   it("keeps the draft of each conversation across navigation", async () => {
     serve([view(1)], 1);
-    const first = renderAt("/?session=5");
+    const first = renderAt("/create/conversations?session=5");
     await screen.findByRole("article", { name: /turn 1/ });
     await userEvent.type(textbox(), "half a thought");
     first.unmount();
-    renderAt("/?session=5");
+    renderAt("/create/conversations?session=5");
     await screen.findByRole("article", { name: /turn 1/ });
     expect(textbox()).toHaveValue("half a thought");
   });
