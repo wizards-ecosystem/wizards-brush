@@ -135,7 +135,7 @@ restart: reconcile_orphans -> resume_queued -> variant_sets.reconcile_all
   are never reused, because deleted sets leave jobs and assets whose provenance
   names them.
 - Children are created by `routers.common.submit_group`, the fan-out primitive
-  X/Y grids and combinatorial prompts also use, with params built by the
+  combinatorial prompts also use, with params built by the
   generate routes' own builders (`routers.images.build_params`). They carry the
   set's `vset-<uuid>` group id and a request id per item attempt scoped by it,
   so a submission cut short resolves to the same job, never a second one.
@@ -159,15 +159,14 @@ export and the set export.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/variant-sets/capabilities` | Operations, finishing processors, validators, cap, limits |
-| `GET/POST /api/variant-recipes`, `GET/PUT/DELETE /api/variant-recipes/{id}`, `POST .../{id}/clone` | Recipe CRUD |
-| `POST /api/variant-sets/preview` | Count, rendered items, collisions and warnings; creates nothing |
-| `POST /api/variant-sets`, `GET /api/variant-sets`, `GET/DELETE /api/variant-sets/{id}` | Create (idempotent on `request_id`), list, detail with the recipe snapshot, delete |
-| `GET /api/variant-sets/{id}/wait` | Long-poll until the set settles |
-| `GET /api/variant-sets/{id}/items[/{item_id}]` | Items with live job state; `limit`/`offset` paging |
-| `POST /api/variant-sets/{id}/retry`, `.../items/{item_id}/rerun`, `.../cancel` | Retry failed, rerun one, cancel remaining |
-| `GET /api/variant-sets/{id}/manifest`, `POST /api/variant-sets/{id}/export` | Manifest, ZIP export |
-| `POST /api/variant-sets/masks` | Store a mask as a reusable asset |
+| `GET /api/variant-sets/capabilities` | Legacy capabilities; `authoring: false` |
+| `GET /api/variant-recipes[/{id}]` | Read saved definitions |
+| `GET /api/variant-sets[/{id}]` | Read saved runs and their frozen recipe snapshots |
+| `GET /api/variant-sets/{id}/wait` | Long-poll an existing batch until it settles |
+| `GET /api/variant-sets/{id}/items[/{item_id}]` | Items with live job state and paging |
+| `POST /api/variant-sets/{id}/cancel` | Cancel remaining work in an existing batch |
+| `GET /api/variant-sets/{id}/manifest`, `POST /api/variant-sets/{id}/export` | Manifest and ZIP |
+| Former authoring, preview, retry and rerun routes | HTTP 410; saved data remains |
 
 ## Extension points
 

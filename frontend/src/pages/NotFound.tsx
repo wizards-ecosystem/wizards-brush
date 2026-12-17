@@ -11,7 +11,7 @@ export function NotFound() {
         title="This bench does not exist"
         description="The address points outside the current Wizard's Brush workspace."
         action={
-          <Link className="btn" to={paths.create}>
+          <Link className="btn" to={paths.home}>
             Return to Create <Icon name="arrow-right" size={15} />
           </Link>
         }

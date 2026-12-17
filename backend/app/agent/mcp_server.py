@@ -380,11 +380,9 @@ async def capabilities(
 @_tool("Turn", "additive")
 async def turn(
     body: Annotated[dict[str, Any], Field(description=(
-        "{parent_id, text, intent: {operation, target, mask, count, keep, references, "
-        "prompt}, state, jobs, compile, dry_run, request_id}. The model is sent intent.prompt; "
-        "without it, the whole text (variations reuse the target's prompt); compiled.prompt."
-        "source says which. compile defaults to true when jobs is empty. mask: an asset id or "
-        "{box | ellipse | polygon} in fractions."))],
+        "{parent_id, text, intent, state, jobs, compile, dry_run, expected_plan_hash, request_id}. "
+        "See capabilities for intent. Compile defaults on without jobs. "
+        "Use a preview's compiled.execution_plan_hash as expected_plan_hash to reject drift."))],
     ctx: Context,
     session_id: Annotated[int | None, Field(description=(
         "Omit: parent_id's session, else a new one."))] = None,
@@ -667,7 +665,7 @@ async def references(
                                          include_archived=include_archived, full=full))
 
 
-@_tool("Train a character adapter", "destructive")
+@_tool("Archived training runs", "destructive")
 async def training(
     action: Literal["plan", "start", "list", "get", "cancel", "resume", "delete"],
     character: Annotated[int | None, Field(description="A character's reference set id.")]
@@ -676,9 +674,7 @@ async def training(
     body: Body = None,
     request_id: str | None = None,
 ) -> CallToolResult:
-    """Train a character's LoRA: tens of minutes; holds the GPU. plan {settings, revision,
-    device: local|remote} queues nothing; start {settings, captions, device}; list; get;
-    cancel; resume {device} from its checkpoint; delete {detach}. Likeness is an estimate."""
+    """List or inspect archived runs, or delete one explicitly with {detach}. Training is retired."""
     return _result(await core.training(action, character, run_id, body, request_id))
 
 
@@ -721,9 +717,8 @@ async def variant_set(
     timeout: Annotated[float, _seconds("status: seconds to wait, at most 60.")] = 0,
     items: bool = False,
 ) -> CallToolResult:
-    """Batches: named axes x one template over shared sources. preview and create take
-    {recipe | recipe_id, sources, name, request_id}; retry {include_canceled}; rerun_item
-    {reseed, cascade}."""
+    """Read the status of a historical batch or cancel a batch still running.
+    New batches, previews, retries and reruns have been retired."""
     return _result(await core.variant_set(action, variant_set, item, body, timeout=timeout,
                                           items=items))
 

@@ -67,7 +67,7 @@ export function preparedRunReducer(state: PreparedRunState, action: PreparedRunA
         submit: { ...initialPreparedRun.submit },
       };
     case "newSeed":
-      return { ...state, revision: state.revision + 1, pinnedSeed: null };
+      return { ...state, revision: state.revision + 1, pinnedSeed: null, submit: initialPreparedRun.submit };
     case "previewStart":
       if (action.revision !== state.revision) return state;
       return { ...state, preview: { ...state.preview, status: "loading", error: null } };
@@ -82,7 +82,7 @@ export function preparedRunReducer(state: PreparedRunState, action: PreparedRunA
       if (action.revision !== state.revision) return state;
       return {
         ...state,
-        preview: { ...state.preview, status: "error", forRevision: action.revision, error: action.error },
+        preview: { status: "error", forRevision: action.revision, plan: null, error: action.error },
       };
     case "capabilities":
       return action.revision === state.capabilityRevision

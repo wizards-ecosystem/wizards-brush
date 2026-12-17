@@ -480,6 +480,45 @@ def test_a_dry_run_stores_and_queues_nothing(client, no_queue, cast):
     assert _ok(client.get(f"/api/sessions/{sid}"))["head_turn_id"] is None
 
 
+def test_reviewed_inpaint_hash_uses_the_shape_not_a_temporary_asset(client, no_queue):
+    sid = _session(client)
+    target = _image()
+    body = {"compile": True, "text": "make the jacket green",
+            "intent": {"operation": "inpaint", "target": target, "mask": {
+                "box": [0.1, 0.2, 0.8, 0.9]}}}
+    preview = _ok(_post(client, sid, **body, dry_run=True))["compiled"]
+    previous = preview["execution_plan_hash"]
+    masks = db.search_assets(generator="mask")[1]
+    changed = {**body, "intent": {"operation": "inpaint", "target": target,
+                                  "mask": {"box": [0.2, 0.3, 0.7, 0.8]}}}
+    refused = _post(client, sid, **changed, expected_plan_hash=previous)
+    assert refused.status_code == 409 and refused.json()["code"] == "plan_stale"
+    assert refused.json()["state"]["compiled"]["mask_shape"]["asset_id"] is None
+    assert db.search_assets(generator="mask")[1] == masks
+    assert _ok(client.get(f"/api/sessions/{sid}"))["head_turn_id"] is None
+
+    accepted = _ok(_post(client, sid, **body, expected_plan_hash=previous))
+    assert accepted["compiled"]["execution_plan_hash"] == previous
+    mask = db.get_asset(accepted["compiled"]["mask_shape"]["asset_id"])
+    assert mask is not None and mask.generator == "mask"
+    job = db.get_job(accepted["jobs"][0]["id"])
+    assert job is not None and job.params["mask_path"] == mask.path
+
+
+def test_reviewed_turn_distinguishes_seed_or_composed_prompt_settings(client, no_queue):
+    sid = _session(client)
+    body = {"compile": True, "text": "a red jacket", "intent": {"operation": "generate"},
+            "state": {"settings": {"seed": 0}}}
+    before = _ok(_post(client, sid, **body, dry_run=True))["compiled"]["execution_plan_hash"]
+    changed = {**body, "state": {"settings": {"seed": 1}}}
+    assert _post(client, sid, **changed, expected_plan_hash=before).status_code == 409
+    revised = {**body, "text": "a blue jacket"}
+    assert _post(client, sid, **revised, expected_plan_hash=before).status_code == 409
+    assert _ok(client.get(f"/api/sessions/{sid}"))["head_turn_id"] is None
+    made = _ok(_post(client, sid, **body, expected_plan_hash=before))
+    assert made["compiled"]["execution_plan_hash"] == before
+
+
 def test_the_compiled_turn_counts_the_images_its_jobs_make(client, no_queue):
     sid = _session(client)
     turn = _ok(_post(client, sid, compile=True, text="a {red|blue} cup",

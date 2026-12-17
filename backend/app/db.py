@@ -27,6 +27,7 @@ from .models import (
     ExecutionPlan,
     FaceEmbedding,
     Job,
+    JobKind,
     JobStatus,
     PromptHistory,
     Recipe,
@@ -164,7 +165,8 @@ def reconcile_orphans() -> int:
     """
     n = 0
     with session() as s:
-        for j in s.exec(select(Job).where(Job.status == JobStatus.running.value)):
+        for j in s.exec(select(Job).where(Job.status == JobStatus.running.value,
+                                          Job.kind != JobKind.adapter_train.value)):
             asset_ids = list(s.exec(
                 select(Asset.id).where(Asset.job_id == j.id).order_by(Asset.id)  # type: ignore[arg-type]
             ))
@@ -193,7 +195,7 @@ def remote_orphans() -> list[tuple[int, str | None, str | None]]:
     """Remote identities for running rows that restart reconciliation will cancel."""
     with session() as s:
         rows = s.exec(select(Job).where(
-            Job.status == JobStatus.running.value,
+            Job.status == JobStatus.running.value, Job.kind != JobKind.adapter_train.value,
             (Job.remote_token.is_not(None) | Job.remote_client_id.is_not(None)),  # type: ignore[union-attr]
         ))
         return [(int(j.id), j.remote_token, j.remote_client_id)

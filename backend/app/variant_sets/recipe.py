@@ -60,13 +60,7 @@ class NamingSpec(BaseModel):
 
 
 class StagePreset(BaseModel):
-    """A studio preset a stage runs, pinned to one revision.
-
-    The set expands it once, at creation, into the stage's operation, params,
-    prompt template, finishing and validation (see `variant_sets.presets`);
-    the snapshot keeps both the pin and that expansion, so editing the preset
-    later never changes a set halfway through.
-    """
+    """Preset provenance persisted alongside the resolved stage."""
 
     model_config = ConfigDict(extra="forbid")
 

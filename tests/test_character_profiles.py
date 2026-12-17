@@ -13,6 +13,7 @@ import textwrap
 import uuid
 
 import pytest
+from archived_variants import seed_variant_set
 from PIL import Image
 from sqlalchemy import event
 from sqlmodel import select
@@ -22,8 +23,6 @@ from backend.app.config import settings
 from backend.app.generators import identity
 from backend.app.models import FaceEmbedding
 from backend.app.studio.contracts import digest
-from backend.app.variant_sets import service
-from backend.app.variant_sets.recipe import RecipeSpec
 
 DIM = 8
 
@@ -457,27 +456,25 @@ def test_face_identity_can_judge_against_a_character(client, faces):
     assert unavailable.status == "fail" and not unavailable.available
 
 
-def test_a_spec_names_a_character_strictly_and_a_set_pins_it(client, faces):
+def test_an_archived_set_keeps_its_strict_character_revision(client, faces, no_queue):
     with pytest.raises(ValueError):
         validators.ValidationSpec.model_validate(
             {"face_identity_character": {"id": 1, "path": "/x"}})
-    made, _ = _character(client, faces, [_axis(0)])
-    client.put(f"/api/reference-sets/{made['id']}", json={
-        "definition": {"roles": _roles(identity=[_image()])}, "base_revision": 1})
-    spec = RecipeSpec.model_validate({"stages": [
-        {"operation": "image_edit", "validation": {"face_identity_character": {"id": made["id"]}}},
-        {"operation": "image_edit"}]})
-    pinned = service.pin_characters(spec)
-    assert pinned.stages[0].validation.face_identity_character.revision == 2
-    assert pinned.stages[1].validation.face_identity_character is None
-    plain = client.post("/api/reference-sets", json={
-        "name": f"g {uuid.uuid4().hex[:6]}",
-        "definition": {"roles": _roles(identity=[_image()])}}).json()
-    with pytest.raises(service.VariantSetError) as refused:
-        service.pin_characters(RecipeSpec.model_validate({"stages": [
-            {"operation": "image_edit",
-             "validation": {"face_identity_character": {"id": plain["id"]}}}]}))
-    assert refused.value.status == 400
+    made, _ = _character(client, faces, [_axis(0)], {"identity_min": 0.8})
+    saved = seed_variant_set({"stages": [
+        {"operation": "image_local", "prompt": "a portrait",
+         "validation": {"face_identity_character": {"id": made["id"], "revision": 1}}},
+        {"operation": "img2img", "prompt": "warmer light"},
+    ]}, drain=False)
+    update = client.put(f"/api/reference-sets/{made['id']}", json={
+        "definition": {"roles": _roles(identity=[_face(faces, _axis(5))])}, "base_revision": 1})
+    assert update.status_code == 200 and update.json()["revision"] == 2
+    snapshot = client.get(f"/api/variant-sets/{saved.id}").json()["recipe"]
+    check = snapshot["stages"][0]["validation"]
+    assert check["face_identity_character"] == {"id": made["id"], "revision": 1}
+    verdict, checks = validators.run(_output(faces, _axis(0)), check)
+    identity_check = next(result for result in checks if result.validator == "face_identity")
+    assert verdict == "passed" and identity_check.details["revision"] == 1
 
 
 def test_the_source_face_check_is_unchanged_without_a_character(monkeypatch, tmp_path):

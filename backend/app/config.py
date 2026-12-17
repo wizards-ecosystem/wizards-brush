@@ -16,7 +16,7 @@ import threading
 import time
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import AliasChoices, Field, ValidationError, field_validator
 from pydantic_core import PydanticUndefined
@@ -58,6 +58,9 @@ def _restrict_quietly(path: Path) -> None:
 
     with contextlib.suppress(OSError):
         restrict(path)
+
+
+WAN_SHORT_CLIP_MODEL = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
 
 
 class Settings(BaseSettings):
@@ -115,7 +118,8 @@ class Settings(BaseSettings):
     qwen_edit_model: str = Field(default="Qwen/Qwen-Image-Edit-2511", alias="QWEN_EDIT_MODEL")
     # Video on the A100. TI2V-5B is the best that doesn't tank the remote workflow
     # (A14B is 126 GB/model — impractical to download per session).
-    video_model: str = Field(default="Wan-AI/Wan2.2-TI2V-5B-Diffusers", alias="VIDEO_MODEL")
+    video_model: str = Field(default=WAN_SHORT_CLIP_MODEL, alias="VIDEO_MODEL")
+    enable_local_video: bool = Field(default=False, alias="ENABLE_LOCAL_VIDEO")
     # Optional second video engine on the A100 (empty = disabled). Its Tencent
     # community license has geographic and use restrictions, so it must never
     # be enabled by a jurisdiction-agnostic public default.
@@ -205,52 +209,6 @@ class Settings(BaseSettings):
         default="change-me-to-anything", alias="REMOTE_GPU_SHARED_SECRET",
         validation_alias=AliasChoices("REMOTE_GPU_SHARED_SECRET", "COLAB_SHARED_SECRET"),
     )
-
-    # Who may create remote GPU hardware on your behalf. "manual" is the default
-    # and the historical behaviour: you run the worker and paste its URL, and the
-    # app cannot spend anything. Any other value opts in to provisioning, which
-    # is the only way this app ever creates a billable resource.
-    remote_gpu_provisioner: str = Field(default="manual", alias="REMOTE_GPU_PROVISIONER")
-
-    # ---- runpod provisioner (read only when it is selected) ----
-    # This key can create billable resources. It never leaves this machine and is
-    # never sent to the worker; only the shared secret goes over the wire.
-    runpod_api_key: str = Field(default="", alias="RUNPOD_API_KEY")
-    # Optional: a worker image of your own. Empty runs the image each release
-    # publishes to GHCR, tagged with this checkout's worker build id.
-    runpod_image: str = Field(default="", alias="RUNPOD_IMAGE")
-    runpod_gpu_type: str = Field(default="NVIDIA A100-SXM4-80GB", alias="RUNPOD_GPU_TYPE")
-    runpod_cloud: str = Field(default="SECURE", alias="RUNPOD_CLOUD")
-    # The host driver's CUDA floor. The published image's torch is a cu128 build,
-    # which an older host cannot run; without the floor a pod can land on one and
-    # bill while every job fails to import torch. Empty removes the constraint
-    # (for an image built against another CUDA line).
-    runpod_min_cuda: str = Field(default="12.8", alias="RUNPOD_MIN_CUDA")
-    runpod_container_disk_gb: int = Field(default=120, ge=10, le=4096,
-                                          alias="RUNPOD_CONTAINER_DISK_GB")
-    # Optional: weights persist across sessions instead of re-downloading, at the
-    # cost of pinning every pod to that volume's data centre.
-    runpod_network_volume_id: str = Field(default="", alias="RUNPOD_NETWORK_VOLUME_ID")
-    runpod_data_center_ids: str = Field(default="", alias="RUNPOD_DATA_CENTER_IDS")
-    runpod_worker_port: int = Field(default=8000, ge=1, le=65535, alias="RUNPOD_WORKER_PORT")
-
-    # ---- colab provisioner (read only when it is selected) ----
-    # The Colab CLI holds its own sign-in, so there is no secret here. Under WSL
-    # this may be the Windows `colab.exe`; its paths are translated for it.
-    colab_cli: str = Field(default="colab", alias="COLAB_CLI")
-    colab_gpu: str = Field(default="L4", alias="COLAB_GPU")
-    colab_high_mem: bool = Field(default=False, alias="COLAB_HIGH_MEM")
-    colab_quant: Literal["4bit", "none"] = Field(default="4bit", alias="COLAB_QUANT")
-    colab_session: str = Field(default="brush", pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$",
-                               alias="COLAB_SESSION")
-    # A session burns compute units while it exists. The app stops the one it
-    # started after this long with no remote job queued or running; 0 turns it off.
-    colab_idle_stop_minutes: float = Field(default=30.0, ge=0, alias="COLAB_IDLE_STOP_MINUTES")
-    # Terminate rented hardware when the app shuts down cleanly. On by default:
-    # the common mistake is leaving a GPU running overnight, not losing a cached
-    # model. Turn it off to keep a pod, and its warm cache, across a restart -
-    # then nothing stops it but the Stop button.
-    remote_gpu_stop_on_exit: bool = Field(default=True, alias="REMOTE_GPU_STOP_ON_EXIT")
 
     # app
     # Optional bearer token for /api/* — empty disables auth (single-user LAN default).

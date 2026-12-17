@@ -59,7 +59,7 @@ async def put_file(sha256: str, request: Request) -> dict[str, Any]:
     return {"sha256": sha256, "created": created}
 
 
-@router.post("/jobs", responses=error_responses(400, 409))
+@router.post("/jobs", responses=error_responses(400, 409, 410))
 async def create(body: HostJobCreate) -> dict[str, Any]:
     from .. import db, operations
 
@@ -68,9 +68,6 @@ async def create(body: HostJobCreate) -> dict[str, Any]:
         assert existing.id is not None
         host.touch(existing.id)
         return {"job_id": existing.id, "duplicate": True}
-    if (live := await asyncio.to_thread(host.live_for, body.kind, body.params)) is not None:
-        host.touch(live)
-        return {"job_id": live, "duplicate": True}
     params = await asyncio.to_thread(host.admit, body.kind, body.params, body.files,
                                      body.loras, body.model)
     handler = operations.handler(body.kind)
@@ -150,7 +147,7 @@ async def training_adapter(key: str) -> FileResponse:
     return FileResponse(path, media_type="application/octet-stream")
 
 
-@router.post("/training/{key}/release", responses=error_responses(400))
+@router.post("/training/{key}/release", responses=error_responses(400, 409))
 async def training_release(key: str) -> dict[str, Any]:
     """The client is done with a training run: delete its state, references and
     probes here."""

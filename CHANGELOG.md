@@ -6,6 +6,36 @@ contributors know which user-facing changes need release notes.
 
 ## Unreleased
 
+### Changed
+
+- Studio uses one composer for one image or short clip, with a format picker,
+  model-aware controls, optional reference or first frame, and saved playback.
+- Saved presets keep exact-revision execution and draft export. Prior workspaces
+  remain separate from the default Studio.
+
+### Removed
+
+- New Variant Sets, recipe authoring, X/Y sweeps and batch retries/reruns.
+  Existing batches can finish or be canceled. Historical recipes, drafts,
+  grids, assets and exports remain available.
+- New character adapter training and resumption. Saved adapters still apply;
+  archived runs and their files are preserved without automatic restart.
+- Built-in RunPod and Colab rental management. Manually configured session
+  hosts still work.
+
+### Added
+
+- Compiled HTTP and MCP turns can require their reviewed execution plan. If
+  the model, prompt, references or other prepared settings change before
+  queuing, Brush refuses the submit and returns the updated plan for review.
+  Create uses this check when it has a current preview.
+
+### Fixed
+
+- Replacing a saved reference in Create preserves changes to its revision
+  and selected image order. Reselecting the set resets inherited subsets to
+  the selected revision's default views.
+
 ## [0.5.0] - 2026-12-15
 
 ### Added

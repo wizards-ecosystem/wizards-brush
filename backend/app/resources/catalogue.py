@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import log
-from ..config import settings
+from ..config import WAN_SHORT_CLIP_MODEL, settings
 from ..studio.contracts import resource_id
 from . import store
 
@@ -114,6 +114,8 @@ def configured_slots() -> list[Slot]:
                        ("video_ltx", settings.ltx_video_model)):
         if (repo or "").strip():
             slots.append(Slot("remote", role.split("_")[0], role, repo.strip()))
+    if settings.enable_local_video and settings.video_model == WAN_SHORT_CLIP_MODEL:
+        slots.append(Slot("local", "video", "video", settings.video_model))
     return slots
 
 

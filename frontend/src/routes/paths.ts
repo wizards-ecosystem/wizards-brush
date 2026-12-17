@@ -1,7 +1,9 @@
 /** Every in-app URL, built in one place so a moved page is one edit. */
 export const paths = {
-  create: "/",
+  home: "/",
+  create: "/create/conversations",
   studio: "/create/studio",
+  workspaces: "/workspaces",
   processes: "/create/processes",
   process: (id: string) => `/create/process/${id}`,
   tools: "/create/tools",

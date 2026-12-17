@@ -31,6 +31,7 @@ export function usePreparedRun(request: PlanRequest | null, { debounceMs = 300 }
   const [state, dispatch] = useReducer(preparedRunReducer, initialPreparedRun);
   const capability = useStore((s) => s.system?.capability_revision ?? null);
   const key = request ? JSON.stringify(request) : "";
+  const draftMatches = key === (state.request ? JSON.stringify(state.request) : "");
   const requestId = useRef<string | null>(null);
 
   useEffect(() => {
@@ -75,7 +76,7 @@ export function usePreparedRun(request: PlanRequest | null, { debounceMs = 300 }
   const submit = useCallback(async () => {
     const plan = state.preview.plan;
     const body = effectiveRequest(state);
-    if (!plan || !body || !canSubmit(state)) return null;
+    if (!draftMatches || !plan || !body || !canSubmit(state)) return null;
     // One id per submission attempt of this request: a retry after a dropped
     // response returns the same job instead of queuing a second one.
     requestId.current ??= newRequestId();
@@ -89,9 +90,9 @@ export function usePreparedRun(request: PlanRequest | null, { debounceMs = 300 }
       dispatch({ type: "submitError", error: asProblem(error) });
       return null;
     }
-  }, [state]);
+  }, [draftMatches, state]);
 
   const newSeed = useCallback(() => dispatch({ type: "newSeed" }), []);
 
-  return { state, submit, newSeed, stale: staleReason(state), canSubmit: canSubmit(state) };
+  return { state, submit, newSeed, stale: staleReason(state), canSubmit: draftMatches && canSubmit(state) };
 }

@@ -149,13 +149,10 @@ async def lifespan(app: FastAPI):
     # Before anything touches the database: refuse to start if another instance
     # already holds it. Two processes would run two job lanes over one queue.
     acquire_process_lock()
+    if problem := remote_gpu_router.legacy_session_problem(settings.runtime_overrides_path):
+        release_process_lock()
+        raise RuntimeError(problem)
     init_db()
-    try:
-        from .variant_sets.shipped import ensure_shipped
-
-        ensure_shipped()
-    except Exception as e:  # noqa: BLE001 — missing recipes must not stop startup
-        logger.warning("shipped variant recipes skipped: %s", e)
     try:
         from .resources.imports import recover_on_startup
 
@@ -216,10 +213,6 @@ async def lifespan(app: FastAPI):
 
         threading.Thread(target=session_host.run_sweeper, args=(host_sweeper,),
                          daemon=True).start()
-    # Rented hardware bills whether or not this process is alive, so say plainly
-    # what the last run left behind. A previous process may have been killed in a
-    # way that ran no shutdown code at all.
-    _adopt_remote_session()
     # The mounted MCP app's lifespan does not run, so its session manager has
     # to be entered here. A manager can be entered once; open_sessions builds
     # a new one for each process start, including each test module.
@@ -228,67 +221,7 @@ async def lifespan(app: FastAPI):
             yield
         finally:
             host_sweeper.set()
-            _release_remote_session()
             release_process_lock()
-
-
-def _adopt_remote_session() -> None:
-    """Report rented hardware a previous process left running.
-
-    Not a failure path: a pod outliving the app is normal when the app was
-    killed rather than stopped. The point is that it is *said out loud* at
-    startup, because the alternative is discovering it on a bill.
-    """
-    try:
-        from . import provisioners
-
-        provisioner = provisioners.get_provisioner()
-        session = provisioner.adopt()
-    except Exception as exc:  # noqa: BLE001 — never block startup on an optional feature
-        logger.warning("could not check for a leftover Remote GPU session: %s", exc)
-        return
-    if session is None:
-        return
-    cost = session.cost_estimate_usd()
-    spend = f", about ${cost:.2f} so far" if cost is not None else ""
-    if session.unresolved_stop:
-        logger.warning(
-            "stopping %s %s was not confirmed before the last exit (%s); it may still be "
-            "billing%s. Retry Stop from Settings: it checks with the provider first.",
-            provisioner.label, session.id, session.stop_error or session.state, spend,
-        )
-        return
-    logger.warning(
-        "a Remote GPU session from a previous run is still up: %s %s (%.0f min%s). "
-        "Stop it from Settings, or it keeps billing.",
-        provisioner.label, session.id, session.elapsed_s() / 60.0, spend,
-    )
-
-
-def _release_remote_session() -> None:
-    """Terminate rented hardware on a clean shutdown.
-
-    This is best-effort by nature. A SIGKILL, an OOM kill or a lost machine runs
-    none of this, which is exactly why the worker carries its own idle switch —
-    this path is the fast, tidy case, not the guarantee.
-    """
-    if not settings.remote_gpu_stop_on_exit:
-        return
-    try:
-        from . import provisioners
-
-        provisioner = provisioners.get_provisioner()
-        if provisioner.id == "manual":
-            return
-        if provisioner.status() is None:
-            return
-        logger.info("terminating the rented Remote GPU session")
-        provisioner.stop()
-    except Exception as exc:  # noqa: BLE001 — shutdown must complete regardless
-        logger.error(
-            "could not terminate the rented Remote GPU session (%s). "
-            "It may still be billing — check your provider's console.", exc,
-        )
 
 
 _API_DESCRIPTION = """\
@@ -304,8 +237,8 @@ this server's address, so API tools can import it as-is.
 **The short path.** `GET /api/jobs/kinds` lists what can run and each kind's settings
 schema. Bring inputs in with `POST /api/assets/import`, queue work with
 `POST /api/jobs`, block on `GET /api/jobs/{id}/wait`, then fetch outputs with
-`GET /api/assets/{id}/file`. Variant Sets fan one source out into every combination
-of named axes: `POST /api/variant-sets`, then `GET /api/variant-sets/{id}/wait`.
+`GET /api/assets/{id}/file`. Existing Variant Sets can be read, canceled or exported,
+but new batch authoring has been retired.
 
 Every submission accepts a `request_id`; resubmitting it returns the original work
 instead of queuing it twice, so a client can retry blindly after a network error.
@@ -315,7 +248,7 @@ Agents use the same API through MCP at `/api/mcp`; see `docs/agents.md`.
 
 _API_TAGS = [
     {"name": "jobs", "description": "Queue any generator or tool, follow it, wait for it."},
-    {"name": "variant-sets", "description": "Durable fan-outs over named axes, with "
+    {"name": "variant-sets", "description": "Archived fan-outs over named axes, with "
                                             "finishing, validation and export."},
     {"name": "presets", "description": "Studio presets: curated and custom creative setups, "
                                        "by immutable revision."},

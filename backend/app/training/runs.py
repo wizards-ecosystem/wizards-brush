@@ -27,34 +27,6 @@ ACTIVE = frozenset(PHASES[:-1])
 HOSTED_PREFIX = "client-run:"
 
 
-class TransitionError(RuntimeError):
-    pass
-
-
-def check_transition(current: str, to: str) -> None:
-    """Forward through the phases, to an ending from any unfinished state, and
-    back to `preparing` from anything but done."""
-    if current == "done":
-        raise TransitionError("a finished run does not change")
-    if to in ENDINGS or to == "preparing":
-        return
-    if current in ENDINGS or to not in PHASES or PHASES.index(to) <= PHASES.index(current):
-        raise TransitionError(f"a run cannot go from {current} to {to}")
-
-
-def _now() -> datetime:
-    return datetime.now(UTC)
-
-
-def create(**fields: Any) -> TrainingRun:
-    with db.session() as s:
-        row = TrainingRun(**fields)
-        s.add(row)
-        s.commit()
-        s.refresh(row)
-        return row
-
-
 def get(run_id: int) -> TrainingRun | None:
     with db.session() as s:
         return s.get(TrainingRun, run_id)
@@ -85,63 +57,14 @@ def listing(set_id: int | None = None) -> list[TrainingRun]:
         return list(s.exec(query))
 
 
-def update(run_id: int, **fields: Any) -> TrainingRun:
+def merge_metrics(run_id: int, **values: Any) -> None:
     with db.session() as s:
         row = s.get(TrainingRun, run_id)
-        if row is None:
-            raise TransitionError(f"training run {run_id} vanished")
-        for name, value in fields.items():
-            if name.endswith("_json") and not isinstance(value, str):
-                value = json.dumps(value)
-            setattr(row, name, value)
-        row.updated_at = _now()
-        s.add(row)
-        s.commit()
-        s.refresh(row)
-        return row
-
-
-def advance(run_id: int, to: str, **fields: Any) -> TrainingRun:
-    row = get(run_id)
-    if row is None:
-        raise TransitionError(f"training run {run_id} vanished")
-    if row.status != to:
-        check_transition(row.status, to)
-    stamps: dict[str, Any] = {}
-    if to == "preparing" and row.started_at is None:
-        stamps["started_at"] = _now()
-    if to in ("done", *ENDINGS):
-        stamps["finished_at"] = _now()
-    elif to == "preparing":
-        stamps["finished_at"] = None
-    return update(run_id, status=to, **stamps, **fields)
-
-
-def record_checkpoint(run_id: int, step: int, loss: float) -> TrainingRun:
-    row = get(run_id)
-    if row is None:
-        raise TransitionError(f"training run {run_id} vanished")
-    kept = [c for c in row.checkpoints if c.get("step") != step]
-    kept.append({"step": step, "loss": loss, "saved_at": _now().isoformat()})
-    return update(run_id, checkpoints_json=sorted(kept, key=lambda c: c["step"]))
-
-
-def merge_metrics(run_id: int, **values: Any) -> TrainingRun:
-    row = get(run_id)
-    if row is None:
-        raise TransitionError(f"training run {run_id} vanished")
-    return update(run_id, metrics_json={**row.metrics, **values})
-
-
-def busy_for_set(set_id: int) -> TrainingRun | None:
-    """A run of this set whose job is queued or running."""
-    for row in listing(set_id):
-        if row.status in ACTIVE and row.job_id is not None:
-            job = db.get_job(row.job_id)
-            if job is not None and job.status in (JobStatus.queued.value,
-                                                  JobStatus.running.value):
-                return row
-    return None
+        if row is not None:
+            row.metrics_json = json.dumps({**row.metrics, **values})
+            row.updated_at = datetime.now(UTC)
+            s.add(row)
+            s.commit()
 
 
 def effective_status(row: TrainingRun) -> str:

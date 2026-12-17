@@ -52,7 +52,7 @@ function BackendCard({ backend }: { backend: BackendInfo }) {
   const localWithoutGpu = backend.kind === "local" && backend.health.vram_gb === 0;
   const usable = backend.health.connected && !localWithoutGpu;
   const trouble = backend.health.build_stale
-    ? "The session host is an older build than this app. Start a new pod on the current image (Stop, then Start GPU) before generating."
+    ? "The session host is an older build than this app. Restart your manually managed host on the current image before generating."
     : localWithoutGpu
       ? "No CUDA GPU was detected. Local diffusion is unavailable; connect Remote GPU or check the NVIDIA driver."
       : !backend.health.connected

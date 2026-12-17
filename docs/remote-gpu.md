@@ -35,20 +35,29 @@ free disk, queue depth, the kinds it runs and whether it runs another build.
 
 The host must resolve each model slot the way the client does: a job whose
 model differs is refused with 409 rather than run on another model. Configure
-the same slots in both `.env` files, or let a provisioner pass this install's
-slots to the host ([Runpod](runpod.md), [Colab](colab.md)).
+the same slots in both `.env` files.
 
-## Letting the app start the host
+## Retired cloud rentals
 
-`REMOTE_GPU_PROVISIONER` lets the app start, connect to and stop a session host
-for you, only when you press Start:
+Brush no longer starts, stops or forgets a RunPod or Colab rental. Existing
+remote jobs and the authenticated manual session-host protocol remain supported.
+The old rental mutation endpoints return HTTP 410.
 
-- `runpod` rents a pod that runs the published image ([Runpod](runpod.md)).
-- `colab` creates a session on your Colab account with the Colab CLI, uploads
-  this install's files, installs them, and connects through an SSH port forward
-  on loopback ([Colab](colab.md)). A Colab runtime allows one SSH connection at
-  a time, so the forward occupies it; nothing in the app assumes a second SSH
-  channel to the same session.
+Before upgrading from [v0.5.0](https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.5.0):
+
+1. Preserve the original checkout and [backup the library](distribution.md).
+2. Check your provider account for any running or billable runtime, even when
+   Brush does not report one. Stop it with the original v0.5.0 app or through
+   the provider. Do not start a session to test the upgrade.
+3. Once the provider confirms the runtime has stopped, reconcile the record
+   in v0.5.0. A saved rental record, or an unreadable runtime settings file,
+   prevents startup before Brush resumes or rewrites the database. The new
+   version never discards the record or changes the provider state.
+
+For recovery, use the archived [RunPod](https://github.com/wizards-ecosystem/wizards-brush/blob/v0.5.0/docs/runpod.md)
+or [Colab](https://github.com/wizards-ecosystem/wizards-brush/blob/v0.5.0/docs/colab.md)
+instructions with v0.5.0. Do not remove the rental record just to bypass the check.
+On rollback, do not run both servers against the same library.
 
 ## The container image
 
@@ -134,9 +143,8 @@ resident at a time, and loading one releases the component store's models.
 
 ## Operational notes
 
-- **Idle stop only on Colab.** A Runpod pod is stopped by Stop or the
-  clean-shutdown hook; a Colab session the app started is also stopped after
-  `COLAB_IDLE_STOP_MINUTES` with no remote job.
+- **Manual hosts stay running until you stop them.** Closing Brush or canceling
+  a job does not stop a manually run host or its associated charges.
 - **The `colab_a100` generator id keeps its name.** It is written into every
   remote asset ever made. The labels say "Remote GPU" instead.
 - HunyuanVideo is disabled in the public starter configuration. Its Tencent

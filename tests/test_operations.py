@@ -14,7 +14,7 @@ from backend.app.variant_sets import operations as set_operations
 def test_every_kind_has_one_executor_and_every_surface_agrees(client, monkeypatch):
     monkeypatch.setattr(generator_registry.settings, "enable_controlnet", True)
     rows = operations.EXECUTORS
-    assert sorted(e.kind for e in rows) == sorted(k.value for k in JobKind)
+    assert sorted(e.kind for e in rows) == sorted(k.value for k in JobKind if k != JobKind.adapter_train)
     assert len({e.kind for e in rows}) == len(rows)
 
     for row in rows:
@@ -23,7 +23,7 @@ def test_every_kind_has_one_executor_and_every_surface_agrees(client, monkeypatc
         assert (row.profile is not None) == (row.category == "image"), row.kind
 
     generators = [e for e in rows if e.generates]
-    assert {e.category for e in rows if not e.generates} == {"tool", "training"}
+    assert {e.category for e in rows if not e.generates} == {"tool"}
     pairs = [(e.operation, e.backend) for e in generators]
     assert len(set(pairs)) == len(pairs)
     assert {e.operation for e in generators} == set(get_args(contracts.Operation))

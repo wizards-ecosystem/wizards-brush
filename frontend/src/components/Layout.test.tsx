@@ -76,17 +76,16 @@ describe("Shell navigation", () => {
     renderAt("/create/tools");
     for (const shell of ["rail", "mobile"]) {
       const current = document.querySelectorAll(`[data-shell="${shell}"] [aria-current="page"]`);
-      expect(Array.from(current).map((el) => el.getAttribute("data-nav-key"))).toEqual(["create"]);
+      expect(Array.from(current).map((el) => el.getAttribute("data-nav-key"))).toEqual(["workspaces"]);
     }
   });
 
-  it("shows hardware status on the Models and hardware entry", () => {
+  it("keeps legacy work out of the primary links and marks it under Workspaces", () => {
     renderAt("/system/queue");
-    const [entry] = screen.getAllByRole("link", { name: /^Models and hardware/ });
-    expect(entry).toHaveAccessibleName(
-      "Models and hardware: local GPU ready, Remote GPU not connected, 1 running",
-    );
+    const [entry] = screen.getAllByRole("link", { name: "Workspaces" });
     expect(entry).toHaveAttribute("aria-current", "page");
+    for (const label of ["Characters", "Collections", "Models and hardware"])
+      expect(screen.queryByRole("link", { name: label })).not.toBeInTheDocument();
   });
 
   it("offers a skip link to the main content", () => {

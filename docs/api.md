@@ -129,8 +129,8 @@ See [network security](network-security.md) for LAN, TLS and CORS details.
   `POST /api/variant-sets` accept a `request_id`: 16 to 128 characters from
   `A-Z a-z 0-9 _ -`. Sending the same id again returns the original submission
   (`"duplicate": true`, or `"created": false` for a set) instead of queuing it
-  twice, so a client can retry blindly after a dropped connection. The body of
-  the repeat is not compared, because the key alone identifies the submission.
+  twice. For prepared plans, retry using the same request, including the same
+  input asset ids. Reusing a key with a different prepared request returns 409.
 - **Deletes are soft.** A deleted asset moves to the trash. It is no longer
   served or accepted as an input, and it can be restored until the trash is
   emptied.
@@ -166,7 +166,7 @@ curl -s "$BASE/api/jobs/97/wait?timeout=30"
 curl -s -o edited.png $BASE/api/assets/42/file
 ```
 
-The same round trip in Python, plus a Variant Set and a ZIP export:
+The Python example previews a local edit before submitting and exports that one result as a ZIP:
 
 ```bash
 python scripts/api_example.py photo.png --out api-example-output
@@ -221,7 +221,7 @@ the kinds and settings available on yours.
 | `region_mask` | local | 1 image | SCHP / BiSeNet mask for hair, face, clothes, mouth or eyes (`region`, or `click_x` / `click_y`) |
 | `interpolate` | local | 1 video | Multiply the frame rate (`factor`, `method`) |
 | `extend_video` | remote | 1 video | Continue a clip from its last frame |
-| `adapter_train` | local | a character reference set | Train a character adapter, here or on the session host. Not taken by `POST /api/jobs` and not listed by `/api/jobs/kinds`: [training routes](#training-a-character-adapter) create it |
+
 
 A kind offers in `model_variant` only the models whose family can run it. The
 family comes from the `_class_name` in the model's `model_index.json`, and
@@ -879,7 +879,11 @@ any provider: a capability report for this machine and one for the Remote GPU
 whether each is installed, adapter support, finishing processors, runtime
 versions, the observation time), the routing `policy`, and a
 `capability_revision`. `/api/system` carries the same revision; when it
-changes, the controls a client shows may have changed.
+changes, the controls a client shows may have changed. A local model entry's
+`operations` lists the operations that particular configured model supports,
+not what the hardware can necessarily run right now. The local Studio uses
+these flags and sends explicit `target: "local"`. The same family check
+governs the planner; unsupported requests do not swap models.
 
 `PUT /api/targets/policy` changes the policy:
 
@@ -1068,99 +1072,16 @@ The first read of an image detects and embeds its face on the CPU and can take
 seconds; the result is cached in the local database per asset. The embeddings
 themselves are never returned by any route, exported or written into images.
 
-### Training a character adapter
+### Archived training
 
-A character set can train a LoRA adapter for FLUX.2 klein 4B on this
-machine's GPU or on the connected session host. The adapter is trained on the undistilled
-`FLUX.2-klein-base-4B` (fetched once, about 7.8 GB) and applied to the
-distilled klein model the app generates with. See [training](training.md) for
-what a run does and what it costs.
+`GET /api/training-runs` and `GET /api/training-runs/{id}` read the original
+run, settings, checkpoint estimates and adapter identity. The list can
+filter by `reference_set`. `DELETE /api/training-runs/{id}` removes its data;
+an attached adapter requires `detach=true`. Run planning, start and resume
+return HTTP 410 `training_retired`.
 
-```http
-POST /api/reference-sets/7/training/plan
-{"settings": {"steps": 1000, "rank": 32, "resolution": 768}, "captions": false}
-# → {"ready": true, "problems": [], "trigger": "zqcourier", "dataset": {"counts":
-#    {"references": 14, "train": 10, "holdout": 3, "rejected": 1, "upscaled": 0},
-#    "items": [{"asset_id": 41, "role": "train", "framing": "close_up",
-#    "crop": [0, 96, 1024, 1024], "bucket": [768, 768]}, ...]},
-#    "fit": {"fits": true, "peak_vram_gb": ...}, "estimate_minutes": ..., ...}
-
-POST /api/reference-sets/7/training
-{"settings": {"steps": 1000}, "captions": {"41": "A woman in a red coat on a bridge."},
- "request_id": "a2f1c9d6e0b84c3f"}
-# → the run view: {"id": 3, "status": "queued", "job": {"id": 120, ...}, ...}
-
-GET /api/training-runs/3
-POST /api/training-runs/3/resume
-{"device": "remote"}
-DELETE /api/training-runs/3?detach=false
-```
-
-`plan` is a dry run and writes nothing. It reads the set's `identity` entries
-and reports, per asset, whether it trains, is held out for evaluation (never
-trained on) or is rejected, with the reason: no face, more than one face, a
-near duplicate of an earlier entry, a face that disagrees with the rest of the
-set, or too small (an image that would need enlarging more than 2x for the
-chosen resolution). About a fifth of the rest is held out across the framings
-present, and references whose faces are near-identical (one photograph
-re-exported or cropped) stay together on one side. Training needs at least 8
-references to train and 2 to hold out. `"captions": true`
-also writes the captions now (Florence-2 on the CPU, seconds per image);
-otherwise the run writes them before training. Captions describe clothing,
-setting and light, drop hair, eye, skin and age words, and name the person
-with the trigger. `problems` names anything that stops a run, and a setting
-that does not fit the card is refused with settings that would.
-
-`settings` is strict: `steps` (50-6000), `rank` (8, 16, 32, 64),
-`learning_rate`, `resolution` (512, 768, 1024), `checkpoint_every`, `seed`,
-`trigger` (lower-case letters and digits; derived from the set name when
-empty) and `holdout_share` (0.1-0.4). Every value is stored on the run.
-
-Creating a run freezes the plan (asset ids, content hashes, crops, captions,
-split; no file paths) and queues one `adapter_train` job on the local lane,
-answered `409 busy` while another run of the same set is queued or running.
-Progress, the probe previews and cancel are that job's: `POST
-/api/jobs/{job_id}/cancel` stops it at the next step and keeps the last
-checkpoint. `POST /api/training-runs/{id}/resume` (or a rerun of the job)
-continues from what the run saved; a run whose references changed since it
-was planned fails and must be planned again.
-
-`device` on `plan`, create and resume is `local` (default) or `remote`. A
-remote run trains on the connected session host: `plan` judges that host's
-card and does not need the klein model downloaded here, create and resume are
-`503 remote_offline` (field `device`) while no host can take it, and resume
-without a body continues on the device of the run's last job. The host gets
-the train and held-out images (uploaded by content), the plan's decisions
-about them and the settings, never a face embedding; the run row here mirrors
-its phase, checkpoints, captions and evaluation while the job's progress is
-the host's, and the chosen adapter is downloaded and attached here as a local
-run's is. The run view's `device` says where its last job ran, and
-`metrics.restarts` lists every time training started again from step 0
-because its state was on another device or the host no longer had it. See
-[training](training.md#on-a-session-host).
-
-A run's `status` is its phase (`queued`, `preparing`, `caching`, `training`,
-`evaluating`, `attaching`, `done`), `failed`, `canceled`, or `interrupted`
-when an unfinished run has no live job (after a restart). `evaluation` holds
-every probe score, labelled `automated estimate`: the held-out face likeness
-of the model without the adapter (`baseline`), of each checkpoint at scale 1,
-and of the chosen checkpoint at 0.75, 1 and 1.25. A checkpoint whose probes
-stop following their prompts (framing or variety) or mostly reproduce one
-training photo is not chosen, and loss is never used to choose. The choice is
-then confirmed on fresh seeds against the baseline (`evaluation.confirmation`:
-paired `gain`, `t`, `passes`). When it passes, the adapter is copied into the
-LoRA library (`trained/`), registered as a resource, and added to the
-profile's `adapters` with its family, trigger and measured scale as a new
-revision of the set; otherwise the run fails and nothing is attached. The job
-holds the local GPU for the whole run, so other local jobs wait.
-
-A finished run keeps only its attached adapter; its crops, caches, probes and
-checkpoints are deleted. `DELETE /api/training-runs/{id}` removes a run with
-its files and adapter, answering `409 attached` (naming the character) while
-the adapter is on a profile unless `detach=true`. Purging a reference photo
-removes the working files of the runs planned from it; such a run answers
-`409 files_removed` to resume.
-`GET /api/training-runs?reference_set=7` lists a set's runs.
+Worker adapter downloads and explicit release are still supported. See
+[training retirement and recovery](training.md).
 
 ## Canvas
 
@@ -1287,6 +1208,21 @@ plus `compiled`, which is stored on the turn: reading the turn later, or
 resending its `request_id`, returns the same `compiled` without compiling
 again. Add `"dry_run": true` to see what would happen: nothing is stored or
 queued, and the answer is `{"dry_run": true, "state": ..., "compiled": ...}`.
+
+To require that the reviewed setup is the one queued, submit the original
+body without `dry_run`, adding `expected_plan_hash` from the preview's
+`compiled.execution_plan_hash`. If the fresh compilation would queue something
+different (for example, a newer outfit revision, ordered inputs, a different
+prompt, model, or prepared settings), the response is 409 `plan_stale` with
+the updated `state.compiled` and no turn or job recorded. Review it before
+submitting again. The same `request_id` still returns a turn previously
+recorded for that id, even after its inputs change. Old clients can omit
+`expected_plan_hash`.
+
+This checks what is queued on this install. It does not reserve the machine,
+lock in random seeds, verify external replacements of input files, or
+guarantee that the job can still run when dispatched. Pin a seed and choose a
+non-random seed mode when reproducibility matters.
 
 `compiled` holds:
 
@@ -1834,7 +1770,7 @@ tag:
 | `tools` | Library maintenance (`/api/tools/enrich-all`); tools are job kinds |
 | `evaluations` | Evaluations and corrections of assets |
 | `references` | Reference sets |
-| `training` | Character adapter training runs |
+| `training` | Archived character adapter records (read and explicit purge) |
 | `artifacts` | Export outputs (sprite sheets, atlases) |
 | `canvas` | Canvas projects |
 | `sessions` | Sessions and their turns |
@@ -1845,4 +1781,5 @@ tag:
 routes (`/api/generate/image/...`, `/api/generate/video/...` and the per-tool
 `/api/tools/...` routes) were removed: import the file with
 `POST /api/assets/import`, then name its id in `inputs`. The CHANGELOG maps
-each removed route to its kind. `/api/generate/grid` remains for X/Y grids.
+each removed route to its kind. `POST /api/generate/grid` returns HTTP 410;
+`GET /api/grids/{group_id}` still reads historical results.

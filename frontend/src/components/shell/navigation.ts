@@ -1,16 +1,14 @@
 import { paths } from "../../routes/paths";
 import type { IconName } from "../icons";
 
-export type DestinationKey = "create" | "library" | "characters" | "collections" | "system" | "settings";
+export type DestinationKey = "studio" | "library" | "workspaces" | "settings";
 
 export interface Destination {
   key: DestinationKey;
   to: string;
   label: string;
   icon: IconName;
-  /** `main` heads the rail and the mobile bar; `status` sits at the rail's foot
-   *  and carries live status; `gear` is reached from a gear button. */
-  placement: "main" | "status" | "gear";
+  placement: "main" | "gear";
   /** URL prefixes this destination owns besides `to`. */
   owns: string[];
 }
@@ -18,31 +16,15 @@ export interface Destination {
 /** The one navigation definition. The desktop rail and the mobile navigation
  *  both render this list, so they cannot disagree about where things are. */
 export const NAVIGATION: readonly Destination[] = [
-  { key: "create", to: paths.create, label: "Create", icon: "make", placement: "main", owns: ["/create"] },
+  { key: "studio", to: paths.home, label: "Studio", icon: "make", placement: "main", owns: [] },
   { key: "library", to: paths.library, label: "Library", icon: "gallery", placement: "main", owns: [] },
   {
-    key: "characters",
-    to: paths.characters,
-    label: "Characters",
-    icon: "character",
-    placement: "main",
-    owns: [],
-  },
-  {
-    key: "collections",
-    to: paths.collections,
-    label: "Collections",
+    key: "workspaces",
+    to: paths.workspaces,
+    label: "Workspaces",
     icon: "layers",
     placement: "main",
-    owns: [],
-  },
-  {
-    key: "system",
-    to: paths.system,
-    label: "Models and hardware",
-    icon: "gpu",
-    placement: "status",
-    owns: [],
+    owns: ["/create", paths.characters, paths.collections, paths.system],
   },
   { key: "settings", to: paths.settings, label: "Settings", icon: "settings", placement: "gear", owns: [] },
 ];
@@ -72,8 +54,8 @@ export function isTabCurrent(tab: SectionTab, pathname: string): boolean {
 }
 
 export const CREATE_TABS: readonly SectionTab[] = [
-  { to: paths.create, label: "Create", end: true },
-  { to: paths.studio, label: "Studio" },
+  { to: paths.create, label: "Conversations", end: true },
+  { to: paths.studio, label: "Preset Studio" },
   { to: paths.processes, label: "All processes", owns: ["/create/process", "/create/grid"] },
   { to: paths.tools, label: "Tools" },
   { to: paths.canvas, label: "Canvas" },

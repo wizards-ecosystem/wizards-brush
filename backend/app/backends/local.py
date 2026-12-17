@@ -9,7 +9,7 @@ from __future__ import annotations
 import sys
 from typing import Any
 
-from ..config import settings
+from ..config import WAN_SHORT_CLIP_MODEL, settings
 from .base import Backend, BackendKind, Health, ModelInfo
 
 
@@ -233,8 +233,14 @@ def _cache_status(model: str) -> tuple[str, float | None]:
     names = {p.name for p in files}
     has_config = bool(names & {"config.json", "model_index.json"})
     has_weights = any(p.suffix.lower() in {".safetensors", ".bin"} for p in files)
-    status = "ready" if has_config and has_weights else "partial"
-    return status, round(size / 1024 ** 3, 2) if size else None
+    ready = has_config and has_weights
+    if ready and model == WAN_SHORT_CLIP_MODEL:
+        from ..generators.pipelines import _complete
+        from ..model_sources import revision_for
+
+        pinned = revision_for(model)
+        ready = bool(pinned and _complete(root / "snapshots" / pinned))
+    return ("ready" if ready else "partial"), round(size / 1024 ** 3, 2) if size else None
 
 
 def _cached(model: str) -> bool:

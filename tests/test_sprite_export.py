@@ -7,6 +7,7 @@ import io
 import json
 import zipfile
 
+from archived_variants import seed_variant_set
 from PIL import Image
 from test_variant_sets import (  # type: ignore[import-not-found]  # noqa: F401
     FAIL_REMOTE,
@@ -24,8 +25,7 @@ from backend.app.config import settings
 
 
 def _finished_set(client, source, *, fail_last=False) -> int:
-    set_id = client.post("/api/variant-sets", json={
-        "name": "Tone study", "recipe": _two_by_two(source.id)}).json()["id"]
+    set_id = seed_variant_set(_two_by_two(source.id), name="Tone study").id
     items = _items(set_id)
     if fail_last:
         db.update_job(items[3].job_id, params={**db.get_job(items[3].job_id).params,

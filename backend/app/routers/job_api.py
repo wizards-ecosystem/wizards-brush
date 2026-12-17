@@ -958,6 +958,10 @@ def _contract(kind: str) -> tuple[dict[str, dict[str, Any]], Inputs] | None:
 
 
 def _require_known(kind: str) -> JobKindInfo:
+    from .. import training
+
+    if kind == training.KIND:
+        raise training.retired()
     catalogue = _catalogue()
     info = catalogue.get(kind)
     if info is None:
@@ -1104,7 +1108,11 @@ async def read_plan(plan_id: int) -> PlanRead:
 async def replay(job_id: int, body: ReplayBody) -> JobSubmission | PreparedPlan:
     """Run a preset job again. `exact` reproduces its plan or refuses;
     `latest` makes a new plan from the same request and today's preset."""
+    from .. import training
     from ..studio import submission
+
+    if (legacy := db.get_job(job_id)) is not None and legacy.kind == training.KIND:
+        raise training.retired()
 
     if body.mode == "exact":
         if body.dry_run:

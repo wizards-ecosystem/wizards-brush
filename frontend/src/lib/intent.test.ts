@@ -137,6 +137,25 @@ describe("assembleTurn", () => {
     expect(request.intent.target).toBeUndefined();
   });
 
+  it("preserves a changed selection order and an explicit reset to the saved defaults", () => {
+    const before: SessionState = {
+      references: { identity: { reference_set: 1, revision: 1, asset_ids: [13, 12] } },
+      settings: {},
+    };
+    const reordered = { reference_set: 1, revision: 1, asset_ids: [12, 13] };
+    expect(assembleTurn(composer({ references: { identity: reordered } }), before).intent.references).toEqual(
+      { identity: reordered },
+    );
+    expect(
+      assembleTurn(composer({ references: { identity: before.references.identity } }), before).intent
+        .references,
+    ).toEqual({});
+    expect(
+      assembleTurn(composer({ references: { identity: { reference_set: 1, revision: 1 } } }), before).intent
+        .references,
+    ).toEqual({ identity: { reference_set: 1, revision: 1 } });
+  });
+
   it("clamps the count to 1-8", () => {
     expect(assembleTurn(composer({ count: 12 }), carried).intent.count).toBe(8);
     expect(assembleTurn(composer({ count: 0 }), carried).intent.count).toBe(1);

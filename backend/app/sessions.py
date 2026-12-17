@@ -31,7 +31,7 @@ import json
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -43,6 +43,9 @@ from .edit_references import SetRef
 from .mask_shapes import MaskShape, Resolved
 from .models import Asset, AssetRead, Job, JobRead, JobStatus, Turn, WorkSession
 from .problems import RequestError, as_request_error
+
+if TYPE_CHECKING:
+    from .intents import Compiled
 
 logger = log.get("sessions")
 
@@ -671,7 +674,7 @@ def _local_model(kind: str, params: Mapping[str, Any]) -> dict[str, Any] | None:
 
 
 async def _compile(intent: Intent, change: StateChange, carried: State, parent: Turn | None,
-                   text: str) -> tuple[Any, list[TurnJob]]:
+                   text: str) -> tuple[Compiled, list[TurnJob]]:
     from . import intents
     from .routers import job_api
 
@@ -713,25 +716,46 @@ def _blamed(error: RequestError, compiled: Any) -> RequestError:
                         retryable=error.retryable, state=error.state)
 
 
-def _compiled_view(compiled: Any, planned: list[dict[str, Any]]) -> dict[str, Any]:
+def _compiled_view(compiled: Compiled, planned: list[dict[str, Any]], *, parent_id: int | None,
+                   carried: State, shape: dict[str, Any] | None) -> dict[str, Any]:
     from . import operations
     from .redaction import redact
     from .remote.host import resolved_model
+    from .studio.contracts import digest
 
-    view: dict[str, Any] = compiled.view()
+    view = compiled.view()
     first = (planned[0].get("children") or [{}])[0] if planned else {}
     if "reference_plan" in first:
         view["reference_plan"] = first["reference_plan"]
         view["model_prompt"] = first.get("model_prompt", "")
     if "reference_skipped" in first:
         view["reference_skipped"] = first["reference_skipped"]
-    children = [child for job in planned for child in job.get("children") or []]
-    view["execution"] = [
-        redact({"kind": job["kind"], "device": operations.device(job["kind"], child),
-                "model": resolved_model(job["kind"], child), "params": child})
-        for job in planned for child in job.get("children") or []]
-    view["job_count"] = len(children)
-    view["images"] = sum(max(1, int(child.get("batch") or 1)) for child in children)
+
+    execution = []
+    material = []
+    for request, job in zip(compiled.jobs, planned, strict=True):
+        seed = request["params"].get("seed")
+        fixed_seed = isinstance(seed, int | float) and seed >= 0
+        kind = job["kind"]
+        for child in job["children"]:
+            entry = {"kind": kind, "device": operations.device(kind, child),
+                     "model": resolved_model(kind, child), "params": child}
+            execution.append(redact(entry))
+            stable = dict(child)
+            if not fixed_seed:
+                stable.pop("seed", None)
+            if shape is not None:
+                stable.pop("mask_path", None)
+            material.append({**entry, "params": stable})
+    view["execution"] = execution
+    view["job_count"] = len(execution)
+    view["images"] = sum(max(1, int(job["params"].get("batch") or 1)) for job in execution)
+    view["execution_plan_hash"] = digest({
+        "parent_id": parent_id,
+        "references": carried.model_dump(mode="json")["references"],
+        "shape": {k: v for k, v in shape.items() if k != "asset_id"} if shape else None,
+        "execution": material,
+    }, domain="wizards-brush/turn-execution/v1")
     return view
 
 
@@ -762,7 +786,8 @@ def _show_shape(view: dict[str, Any], shape: dict[str, Any]) -> None:
 async def create_turn(session_id: int, *, parent_id: int | None, text: str, intent: Intent,
                       state: StateChange | None, jobs: Sequence[TurnJob],
                       request_id: str | None, client: str = "", compile: bool = False,
-                      dry_run: bool = False) -> dict[str, Any]:
+                      dry_run: bool = False,
+                      expected_plan_hash: str | None = None) -> dict[str, Any]:
     """Record a turn, make it the session's head, and queue its jobs.
 
     Everything is judged before anything is written: the parent, the intent's
@@ -778,6 +803,8 @@ async def create_turn(session_id: int, *, parent_id: int | None, text: str, inte
                    "compile", code="ambiguous_request")
     if dry_run and not compile:
         raise _bad("dry_run previews a compiled turn; send compile: true with it", "dry_run")
+    if expected_plan_hash is not None and (not compile or dry_run):
+        raise _bad("expected_plan_hash is only for submitting a compiled turn", "expected_plan_hash")
     try:
         rid = normalize_request_id(request_id)
     except HTTPException as error:
@@ -796,11 +823,11 @@ async def create_turn(session_id: int, *, parent_id: int | None, text: str, inte
     if intent.target is not None and db.get_asset(intent.target) is None:
         raise RequestError(404, f"intent.target: asset {intent.target} does not exist or is in "
                                 "the trash", code="not_found", field="intent.target")
+    change = state or StateChange()
+    carried = derive_state(_parent_state(parent), intent, change)
     shaped = _shaped_mask(intent, persist=not dry_run)
     if shaped.account is not None:
         intent = intent.model_copy(update={"mask": shaped.asset_id or intent.target})
-    change = state or StateChange()
-    carried = derive_state(_parent_state(parent), intent, change)
     compiled_view: dict[str, Any] | None = None
     if compile:
         try:
@@ -809,15 +836,26 @@ async def create_turn(session_id: int, *, parent_id: int | None, text: str, inte
                 planned, handlers = await prepare_jobs(jobs)
             except RequestError as error:
                 raise _blamed(error, compiled) from None
+            compiled_view = _compiled_view(compiled, planned, parent_id=parent_id,
+                                           carried=carried, shape=shaped.account)
+            stale = (expected_plan_hash is not None
+                     and expected_plan_hash != compiled_view["execution_plan_hash"])
+            if shaped.account is not None:
+                mask_view = dict(shaped.account)
+                if dry_run or stale:
+                    mask_view["asset_id"] = None
+                    _show_shape(compiled_view, mask_view["shape"])
+                compiled_view["mask_shape"] = mask_view
+            if stale:
+                raise RequestError(
+                    409, "The rendering plan changed. Nothing was queued. Review the updated plan.",
+                    code="plan_stale", field="expected_plan_hash", retryable=False,
+                    state={"compiled": compiled_view},
+                    suggestions=["Review state.compiled and pass its execution_plan_hash to submit."])
         except BaseException:
             if shaped.account is not None and shaped.asset_id is not None:
                 mask_shapes.discard(shaped.asset_id)
             raise
-        compiled_view = _compiled_view(compiled, planned)
-        if shaped.account is not None:
-            compiled_view["mask_shape"] = shaped.account
-            if dry_run:
-                _show_shape(compiled_view, shaped.account["shape"])
         if dry_run:
             return {"dry_run": True, "state": carried.model_dump(mode="json"),
                     "compiled": compiled_view}

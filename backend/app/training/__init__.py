@@ -1,5 +1,11 @@
-"""Character adapter training: dataset plans, runs, the trainer and checkpoint choice.
+from ..problems import RequestError
 
-Everything a run writes stays under the project's own gitignored model folders;
-see `storage`. Torch is imported only inside the trainer and probe functions.
-"""
+KIND = "adapter_train"
+
+
+def retired() -> RequestError:
+    return RequestError(
+        410, "Built-in character adapter training has been retired.",
+        code="training_retired", retryable=False,
+        suggestions=["Use Brush v0.5.0 for training. Existing adapters and records remain available."],
+    )

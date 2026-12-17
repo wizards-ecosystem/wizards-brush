@@ -171,7 +171,7 @@ _BAD: dict[str, tuple[dict[str, Any], str]] = {
     "annotate_assets": ({"asset_ids": [1], "rating": 9}, "out_of_range"),
     "evaluate": ({"asset_id": 1, "action": "correct"}, "missing_input"),
     "references": ({"action": "get"}, "missing_input"),
-    "training": ({"action": "plan"}, "missing_input"),
+    "training": ({"action": "get"}, "missing_input"),
     "presets": ({"action": "get", "preset": "custom/does-not-exist"}, "unknown_preset"),
     "recipes": ({"action": "save", "body": {"name": "x"}}, "invalid_request"),
     "variant_set": ({"action": "status"}, "missing_input"),

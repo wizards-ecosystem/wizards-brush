@@ -1,32 +1,20 @@
-"""Variant Sets and recipes over HTTP.
-
-Recipes are saved definitions (configuration only); sets are executions. Every
-body is a closed schema (unknown keys are refused, sizes are bounded) and every
-recipe is compiled against the live registry before anything is stored, so a
-malformed or out-of-policy request is a 400/409 here rather than a failing job
-later — and nothing a set persists could not have been sent by an ordinary
-generate request.
-"""
 from __future__ import annotations
 
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, UploadFile
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import db, finishing, validators
 from ..config import settings
-from ..models import AssetKind
 from ..queue import lane_for, on_job_terminal
 from ..redaction import redact
 from ..spritesheet import ExportProfile as SpriteProfile
 from ..variant_sets import expansion, operations, requests, service, store
-from ..variant_sets.recipe import RecipeError, RecipeSpec, compile_recipe
-from ..variant_sets.requests import CreateSetBody, PreviewBody
 from ..variant_sets.schemas import ItemView, RecipeView, SetDetail, SetView, SetWait
-from .common import MAX_UPLOAD_BYTES, error_responses, load_uploaded_image
+from .common import error_responses
 
 router = APIRouter(tags=["variant-sets"])
 
@@ -34,38 +22,8 @@ router = APIRouter(tags=["variant-sets"])
 on_job_terminal(service.LISTENER, service.on_job_terminal)
 
 
-class RecipeBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    name: str = Field(min_length=1, max_length=service.MAX_NAME_CHARS)
-    description: str = Field(default="", max_length=2000)
-    recipe: RecipeSpec
-
-
-class RetryBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    include_canceled: bool = False
-
-
-class RetryResult(BaseModel):
-    retried: int = Field(description="Items reset for another attempt.")
-    submitted: int = Field(description="Jobs queued now; later-stage items wait for parents.")
-
-
 class CancelResult(BaseModel):
     canceled: int = Field(description="Variants stopped: waiting ones canceled, running ones told to stop.")
-
-
-class OkResult(BaseModel):
-    ok: bool = True
-
-
-class RerunBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    reseed: bool = False
-    cascade: bool = False
 
 
 # ---- capabilities --------------------------------------------------------------------------
@@ -76,6 +34,7 @@ async def capabilities() -> dict[str, Any]:
     and the combination cap."""
     specs = operations.registry_specs()
     return {
+        "authoring": False,
         "operations": [{
             "kind": op.kind, "title": specs[op.kind].get("title", op.kind),
             "min_sources": op.min_sources, "max_sources": op.max_sources, "mask": op.mask,
@@ -98,43 +57,9 @@ def _recipe_view(row: Any) -> dict[str, Any]:
             "recipe": row.config, "created_at": row.created_at, "updated_at": row.updated_at}
 
 
-def _validate_definition(spec: RecipeSpec, context: Any = None) -> dict[str, Any]:
-    """A recipe is checked on save like a set, except that its sources may be
-    left for the set to supply."""
-    from ..variant_sets import presets
-
-    specs = operations.registry_specs()
-    try:
-        expanded, _reports = presets.expand(spec, specs=specs, context=context)
-        probe = expanded if expanded.sources else _with_placeholder_sources(expanded)
-        compiled = compile_recipe(probe, specs=specs)
-    except RecipeError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from None
-    if any(stage.preset is not None for stage in spec.stages):
-        # A saved recipe keeps its preset stages as written: a stage without a
-        # revision follows the preset, and each set pins what it ran.
-        return spec.model_dump(mode="json")
-    snapshot = compiled.snapshot()
-    snapshot["sources"] = list(spec.sources)
-    return snapshot
-
-
-def _with_placeholder_sources(spec: RecipeSpec) -> RecipeSpec:
-    op = operations.OPERATIONS.get(spec.stages[0].operation)
-    need = op.min_sources if op is not None else 0
-    return spec.model_copy(update={"sources": [0] * need})
-
-
 @router.get("/variant-recipes", response_model=list[RecipeView])
 async def list_recipes() -> list[dict[str, Any]]:
     return [_recipe_view(r) for r in store.list_recipes()]
-
-
-@router.post("/variant-recipes", response_model=RecipeView, responses=error_responses(400))
-async def create_recipe(body: RecipeBody) -> dict[str, Any]:
-    row = store.save_recipe(body.name.strip(), body.description, _validate_definition(
-        body.recipe, await requests.preset_context(body.recipe)))
-    return _recipe_view(row)
 
 
 @router.get("/variant-recipes/{recipe_id}", response_model=RecipeView,
@@ -146,57 +71,7 @@ async def get_recipe(recipe_id: int) -> dict[str, Any]:
     return _recipe_view(row)
 
 
-@router.put("/variant-recipes/{recipe_id}", response_model=RecipeView,
-            responses=error_responses(400, 404))
-async def update_recipe(recipe_id: int, body: RecipeBody) -> dict[str, Any]:
-    """Edit a definition. Sets made from it keep their own snapshot, so their
-    meaning never changes."""
-    row = store.save_recipe(body.name.strip(), body.description,
-                            _validate_definition(
-                                body.recipe, await requests.preset_context(body.recipe)),
-                            recipe_id=recipe_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="recipe not found")
-    return _recipe_view(row)
-
-
-@router.post("/variant-recipes/{recipe_id}/clone", response_model=RecipeView,
-             responses=error_responses(404))
-async def clone_recipe(recipe_id: int) -> dict[str, Any]:
-    row = store.get_recipe(recipe_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="recipe not found")
-    name = f"{row.name} (copy)"[:service.MAX_NAME_CHARS]
-    return _recipe_view(store.save_recipe(name, row.description, row.config))
-
-
-@router.delete("/variant-recipes/{recipe_id}", response_model=OkResult,
-               responses=error_responses(404))
-async def delete_recipe(recipe_id: int) -> dict[str, Any]:
-    if not store.delete_recipe(recipe_id):
-        raise HTTPException(status_code=404, detail="recipe not found")
-    return {"ok": True}
-
-
 # ---- sets ---------------------------------------------------------------------------------------
-@router.post("/variant-sets/preview", responses=error_responses(400, 404, 409))
-async def preview_set(body: PreviewBody) -> dict[str, Any]:
-    """Every combination, its effective prompt and its output name, without
-    creating anything. Naming collisions are reported, not raised, so the form
-    can show them."""
-    return await requests.preview(body)
-
-
-@router.post("/variant-sets", response_model=SetDetail, response_model_exclude_unset=True,
-             responses=error_responses(400, 404, 409, 503))
-async def create_set(body: CreateSetBody) -> dict[str, Any]:
-    """Create a set and queue its first stage.
-
-    Idempotent on `request_id`: resubmitting it returns the original set with
-    `created: false` instead of queuing it again. A set whose stages need an
-    offline Remote GPU is refused, except a resubmitted `request_id`.
-    """
-    return await requests.create(body)
 
 
 @router.get("/variant-sets", response_model=list[SetView])
@@ -226,9 +101,8 @@ async def wait_set(
 ) -> dict[str, Any]:
     """Long-poll: return once the set is no longer active, or at `timeout`.
 
-    A set settles as `complete`, `incomplete` (some variants failed, were
-    invalid or blocked; `POST .../retry` runs them again) or `canceled`.
-    `settled: false` means it is still running; wait again.
+    A set settles as `complete`, `incomplete` or `canceled`.
+    `settled: false` means existing work is still active.
     """
     return await requests.wait(set_id, timeout, items=items)
 
@@ -261,27 +135,6 @@ async def get_item(set_id: int, item_id: int) -> dict[str, Any]:
     return view
 
 
-@router.post("/variant-sets/{set_id}/retry", response_model=RetryResult,
-             responses=error_responses(404, 409))
-async def retry(set_id: int, body: RetryBody | None = None) -> dict[str, Any]:
-    try:
-        return await service.retry(set_id, include_canceled=bool(body and body.include_canceled))
-    except service.VariantSetError as error:
-        raise requests.http_error(error) from None
-
-
-@router.post("/variant-sets/{set_id}/items/{item_id}/rerun", response_model=ItemView,
-             response_model_exclude_unset=True, responses=error_responses(404, 409))
-async def rerun_item(set_id: int, item_id: int, body: RerunBody | None = None) -> dict[str, Any]:
-    options = body or RerunBody()
-    try:
-        item = await service.rerun_item(set_id, item_id, reseed=options.reseed,
-                                        cascade=options.cascade)
-    except service.VariantSetError as error:
-        raise requests.http_error(error) from None
-    return service.item_views([item])[0]
-
-
 @router.post("/variant-sets/{set_id}/cancel", response_model=CancelResult,
              responses=error_responses(404))
 async def cancel(set_id: int) -> dict[str, Any]:
@@ -289,55 +142,6 @@ async def cancel(set_id: int) -> dict[str, Any]:
         return await service.cancel(set_id)
     except service.VariantSetError as error:
         raise requests.http_error(error) from None
-
-
-@router.delete("/variant-sets/{set_id}", response_model=OkResult,
-               responses=error_responses(404, 409))
-async def delete_set(set_id: int) -> dict[str, Any]:
-    """Remove the set record. Its jobs and images stay in the library."""
-    try:
-        service.delete(set_id)
-    except service.VariantSetError as error:
-        raise requests.http_error(error) from None
-    return {"ok": True}
-
-
-# ---- masks ----------------------------------------------------------------------------------------
-@router.post("/variant-sets/masks", responses=error_responses(400))
-async def upload_mask(mask: UploadFile) -> dict[str, Any]:
-    """Store a mask as a library asset so recipes can name it durably.
-
-    Masks are ordinary image assets with the generator `mask` (white = change,
-    black = keep), which is what lets a future segmentation tool produce
-    reusable masks without a new table: it only has to save one.
-    """
-    from ..utils.io import save_image
-
-    data = await mask.read(MAX_UPLOAD_BYTES + 1)
-    if not data:
-        raise HTTPException(status_code=400, detail="empty mask")
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=400, detail="mask too large")
-
-    def _store() -> int:
-        try:
-            image = load_uploaded_image(data).convert("L")
-        except ValueError as error:
-            raise HTTPException(status_code=400, detail=str(error)) from None
-        if image.getbbox() is None:
-            raise HTTPException(status_code=400, detail="the mask is empty: paint what should change")
-        settings.ensure_dirs()
-        saved = save_image(image, "mask")   # no generation metadata: a mask is not generated
-        asset = db.add_asset(AssetKind.image.value, saved.path, thumb=saved.thumb,
-                             width=saved.width, height=saved.height, generator="mask",
-                             meta={"mask": {"source": "upload"}},
-                             content_hash=saved.content_hash, size_bytes=saved.size_bytes,
-                             mime_type="image/png")
-        assert asset.id is not None
-        return int(asset.id)
-
-    asset_id = await asyncio.to_thread(_store)
-    return {"asset_id": asset_id}
 
 
 # ---- export ---------------------------------------------------------------------------------------
@@ -430,3 +234,17 @@ async def export_set(set_id: int, body: ExportBody | None = None) -> FileRespons
     filename = f"{slug(plan.row.name) or 'variant-set'}-{plan.row.id}.zip"
     return FileResponse(tmp, media_type="application/zip", filename=filename,
                         background=BackgroundTask(lambda: Path(tmp).unlink(missing_ok=True)))
+
+
+@router.post("/variant-sets/preview", responses=error_responses(410))
+@router.post("/variant-sets", responses=error_responses(410))
+@router.post("/variant-sets/masks", responses=error_responses(410))
+@router.post("/variant-sets/{set_id}/retry", responses=error_responses(410))
+@router.post("/variant-sets/{set_id}/items/{item_id}/rerun", responses=error_responses(410))
+@router.delete("/variant-sets/{set_id}", responses=error_responses(410))
+@router.post("/variant-recipes", responses=error_responses(410))
+@router.put("/variant-recipes/{recipe_id}", responses=error_responses(410))
+@router.post("/variant-recipes/{recipe_id}/clone", responses=error_responses(410))
+@router.delete("/variant-recipes/{recipe_id}", responses=error_responses(410))
+async def retired() -> None:
+    raise service.retired()

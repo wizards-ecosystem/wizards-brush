@@ -47,7 +47,7 @@ _ERROR_TEXT = {
     401: "Missing or wrong `X-API-Token` (only when the server sets API_TOKEN).",
     404: "No such id, or the asset is in the trash.",
     409: "The current state does not allow it; `detail` says why.",
-    502: "A provider did not confirm the action; `state` says what is still recorded.",
+    410: "The operation has been retired; `detail` explains how to recover.",
     503: "Not possible on this machine right now, for example the Remote GPU is offline.",
 }
 

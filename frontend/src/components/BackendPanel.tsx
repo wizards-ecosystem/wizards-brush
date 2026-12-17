@@ -5,7 +5,6 @@ import { useRunningJobId } from "../store/selectors";
 import { useStore } from "../store/useStore";
 import { Icon } from "./icons";
 import { LiveProgressBar } from "./ProgressBar";
-import { RemoteGpuControl } from "./RemoteGpuControl";
 import { Button, StatusIndicator } from "./ui";
 
 /** Live compute telemetry presented as one workshop instrument strip. */
@@ -145,9 +144,6 @@ export function BackendPanel() {
               </div>
             )}
           </div>
-          {/* Renders nothing unless this install is configured to rent hardware,
-              so the self-hosted default sees no trace of it. */}
-          <RemoteGpuControl />
         </section>
       </div>
     </div>

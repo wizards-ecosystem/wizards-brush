@@ -525,8 +525,8 @@ def test_openapi_documents_the_errors_each_route_can_answer(client):
     assert "ErrorDetail" in json.dumps(create["503"])
     assert set(paths["/api/jobs/kinds"]["get"]["responses"]) >= {"200", "401"}
     assert "404" in paths["/api/assets/{asset_id}/file"]["get"]["responses"]
-    assert "503" in paths["/api/variant-sets"]["post"]["responses"]
-    assert "409" in paths["/api/variant-sets/{set_id}"]["delete"]["responses"]
+    assert "410" in paths["/api/variant-sets"]["post"]["responses"]
+    assert "410" in paths["/api/variant-sets/{set_id}"]["delete"]["responses"]
 
 
 def test_refine_ponytail_builds_a_hair_mask_not_a_full_frame(client, enqueued, source, monkeypatch):

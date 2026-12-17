@@ -148,7 +148,7 @@ describe("Diagnosis", () => {
 
     expect(await screen.findByText("56.2 / 79.3 GB in use")).toBeInTheDocument();
     // The single-file runner is gone; the remedy is a new pod on the current image.
-    expect(screen.getByText(/Stop, then Start GPU/)).toBeInTheDocument();
+    expect(screen.getByText(/Restart your manually managed host/)).toBeInTheDocument();
     expect(screen.queryByText(/remote_gpu_filled/)).not.toBeInTheDocument();
   });
 

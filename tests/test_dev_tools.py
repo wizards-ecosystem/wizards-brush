@@ -151,7 +151,7 @@ def test_scratch_app_hides_the_gpu_and_points_at_the_stand_in(tmp_path):
     env = scratch.app_env("bench", 9000, 9001, "abc", tmp_path)
     assert env["CUDA_VISIBLE_DEVICES"] == "" and env["PROBE_DEVICE"] == "true"
     assert env["WARM_UP"] == "false" and env["HF_HUB_OFFLINE"] == "1"
-    assert env["API_TOKEN"] == "" and env["REMOTE_GPU_PROVISIONER"] == "manual"
+    assert env["API_TOKEN"] == ""
     assert env["REMOTE_GPU_BASE_URL"] == "http://127.0.0.1:9001"
     assert env["REMOTE_GPU_SHARED_SECRET"] == "abc"
 

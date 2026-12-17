@@ -820,18 +820,12 @@ def test_lora_picker_is_basic_only_once_a_library_exists():
     assert (lora[0].get("tier") == "basic") == reg._has_loras()
 
 
-def test_grid_sweepability_is_emitted_from_one_backend_vocabulary():
-    from backend.app.generators.registry import GRID_SWEEPABLE, registry
+def test_the_generator_catalog_does_not_advertise_retired_sweeps():
+    from backend.app.generators.registry import registry
 
-    seen: set[str] = set()
-    for spec in registry():
-        for control in spec["controls"]:
-            if control.get("sweepable"):
-                seen.add(control["name"])
-                assert control["name"] in GRID_SWEEPABLE
-            elif control["name"] in GRID_SWEEPABLE:
-                raise AssertionError(f"{control['name']} lost its sweepable marker")
-    assert {"seed", "steps", "guidance", "aspect", "model_variant"} <= seen
+    specs = registry()
+    assert any(spec["kind"] == "image_local" for spec in specs)
+    assert not any(control.get("sweepable") for spec in specs for control in spec["controls"])
 
 
 def _fake_annotators(monkeypatch, tmp_path, *, cached: bool):

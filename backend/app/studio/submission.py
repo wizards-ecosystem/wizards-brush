@@ -109,9 +109,11 @@ def job_params(plan: dict[str, Any]) -> dict[str, Any]:
     routes attach them, so the job is indistinguishable from a form job.
     """
     from ..routers import images
+    from ..routers.job_api import with_device
 
     kind = str(plan["kind"])
     params = json.loads(json.dumps(plan["effective_params"]))
+    params = with_device(kind, params, (plan.get("target") or {}).get("resolved"))
     inputs = plan["inputs"]
     if "reference_plan" in params:
         params["image_paths"] = [_path(e["asset_id"]) for e in params["reference_plan"]]
@@ -193,8 +195,8 @@ async def submit_plan(body: Any, plan: dict[str, Any], request: Any) -> Any:
         raise _refuse_unready(plan)
     if plan["effective_params"].get("combinatorial"):
         raise RequestError(
-            400, "a combinatorial prompt fans out into several jobs; use a Variant Set, or the "
-                 "kind form of this request", code="invalid_request",
+            400, "a combinatorial prompt fans out into several jobs; submit one prompt here "
+                 "or use the legacy kind form", code="invalid_request",
             field="settings.combinatorial")
     kind = str(plan["kind"])
     handler = operations.handler(kind)
@@ -281,20 +283,33 @@ def admit_at_dispatch(job: Any) -> None:
 
 
 def _check_model(plan: dict[str, Any]) -> None:
-    from ..generators import variants
-    from ..resources.catalogue import model_resource_id
+    from ..generators import pipelines, variants
+    from ..resources.catalogue import configured_slots, model_resource_id
 
     variant = plan["model"].get("variant")
-    kind = plan["kind"]
-    if not operations.executor(kind).model_keyed or not variant:
+    target = plan["target"]["resolved"]
+    executor = operations.executor(plan["kind"])
+    if executor.category == "video":
+        repo = pipelines.video_model_for(plan["effective_params"]["engine"])
+        if not any(s.repo == repo and s.lane == target and s.variant == variant
+                   for s in configured_slots()):
+            repo = ""
+    elif executor.model_keyed and variant:
+        lane = "local" if target == "local" else "colab"
+        known = variants.exact(str(variant), lane)
+        repo = variants.repo_of(known) if known is not None else ""
+    else:
         return
-    lane = "local" if plan["target"]["resolved"] == "local" else "colab"
-    known = variants.exact(str(variant), lane)
-    repo = variants.repo_of(known) if known is not None else ""
     if not repo or model_resource_id(repo) != plan["model"]["resource"]:
         raise PlanStale(
             f"the {variant} slot no longer serves {plan['model']['resource']}",
             "Reconfigure the slot, or run the latest preset with the current model.")
+    if target == "local" and plan["effective_params"].get("cached_only"):
+        from ..backends.local import _cache_status
+
+        if _cache_status(repo)[0] != "ready":
+            raise PlanStale("the cached model became incomplete after this job was queued",
+                            "Preview again and explicitly accept the model download.")
 
 
 def _check_adapters(plan: dict[str, Any]) -> None:

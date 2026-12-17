@@ -111,7 +111,7 @@ export function AddReference({
                     <button
                       type="button"
                       className="flex w-full items-center gap-2 rounded-control border border-edge bg-panel2 p-1.5 text-left text-sm text-fg hover:border-fg-subtle"
-                      onClick={() => onBind(role, { reference_set: set.id })}
+                      onClick={() => onBind(role, { reference_set: set.id, revision: set.head_revision })}
                     >
                       <AssetThumb
                         id={set.portrait_asset_id ?? set.representatives[0] ?? null}
