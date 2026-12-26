@@ -6,6 +6,8 @@ contributors know which user-facing changes need release notes.
 
 ## Unreleased
 
+## [0.6.0] - 2026-12-27
+
 ### Changed
 
 - Studio uses one composer for one image or short clip, with a format picker,
@@ -59,6 +61,13 @@ contributors know which user-facing changes need release notes.
 - A reopened session lists missing references picked from a reference set.
 - A machine without a supported GPU says so instead of reporting a lost remote
   session.
+
+### Security
+
+- transformers moves to 5.25.1, which fixes GHSA-p9cj-vqc4-6qf6, with
+  huggingface_hub 2.8.0 and peft 0.22.0, which it requires. Optional compiled
+  kernels that this transformers release downloads by default stay off, and
+  signed download addresses stay out of the logs.
 
 ## [0.5.0] - 2026-12-15
 
@@ -1044,6 +1053,7 @@ shipped in 0.2.0.
 - Published the supported-version policy, trust boundaries, security
   invariants, reportability criteria, accepted risks, and known limitations.
 
+[0.6.0]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.6.0
 [0.5.0]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.5.0
 [0.4.1]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.4.1
 [0.4.0]: https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.4.0

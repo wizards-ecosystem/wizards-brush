@@ -1,6 +1,6 @@
 [project]
 name = "wizards-brush"
-version = "0.5.0"
+version = "0.6.0"
 description = "Local-first image and video studio with an optional user-operated remote GPU lane."
 readme = "README.md"
 license = "Apache-2.0"
@@ -9,7 +9,7 @@ authors = [{ name = "Isaac Limb" }]
 keywords = ["generative-ai", "image-generation", "video-generation", "diffusers", "local-first"]
 requires-python = ">=3.12,<3.13"
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: GPU :: NVIDIA CUDA",
     "License :: OSI Approved :: Apache Software License",
     "Operating System :: POSIX :: Linux",
