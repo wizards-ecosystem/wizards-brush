@@ -408,8 +408,9 @@ def _turns(s: Any, session_id: int) -> list[Turn]:
 def _reference_ids(state: dict[str, Any]) -> list[int]:
     out: list[int] = []
     for value in (state.get("references") or {}).values():
-        if isinstance(value, list):
-            out.extend(int(v) for v in value)
+        ids = value.get("asset_ids") if isinstance(value, dict) else value
+        if isinstance(ids, list):
+            out.extend(int(v) for v in ids)
     return out
 
 

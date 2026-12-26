@@ -27,7 +27,7 @@ from collections import OrderedDict
 from typing import Any
 
 from .. import db, log, operations
-from ..models import ExecutionPlan
+from ..models import ExecutionPlan, Job
 from ..problems import RequestError
 from . import contracts
 
@@ -61,7 +61,7 @@ def remember(plan: dict[str, Any]) -> None:
 
 
 def request_digest(request: Any) -> str:
-    """The canonical resolve input, seed included: what idempotency compares."""
+    """The canonical caller input, including a seed only when the caller supplied one."""
     return contracts.digest(request.model_dump(mode="json"), domain=REQUEST_DOMAIN)
 
 
@@ -159,25 +159,31 @@ def _backend_id(plan: dict[str, Any]) -> str | None:
     return None
 
 
-async def submit_plan(body: Any, plan: dict[str, Any], request: Any) -> Any:
-    from ..routers.common import _create_and_enqueue, _submission_response, normalize_request_id
+def _accepted_submission(job: Job, digest: str) -> Any:
+    from ..routers.common import _submission_response
     from ..routers.job_api import JobSubmission
 
-    request_id = normalize_request_id(body.request_id)
-    digest = request_digest(request)
-    if request_id:
-        existing = db.job_for_request(request_id)
-        if existing is not None:
-            if existing.request_digest == digest:
-                response = _submission_response(existing)
-                return JobSubmission(job_id=int(response["job_id"]),
-                                     job_ids=list(response.get("job_ids") or [response["job_id"]]),
-                                     group_id=response.get("group_id"), duplicate=True)
-            raise RequestError(
-                409, "this request_id was already used for a different request",
-                code="request_conflict", field="request_id", retryable=False,
-                suggestions=["Use a new request_id for a new request."],
-            )
+    if job.request_digest != digest:
+        raise RequestError(
+            409, "this request_id was already used for a different request",
+            code="request_conflict", field="request_id", retryable=False,
+            suggestions=["Use a new request_id for a new request."],
+        )
+    response = _submission_response(job)
+    return JobSubmission(job_id=response["job_id"], job_ids=response.get("job_ids") or [response["job_id"]],
+                         group_id=response.get("group_id"), duplicate=True)
+
+
+def prior_submission(request_id: str, digest: str) -> Any:
+    existing = db.job_for_request(request_id)
+    return _accepted_submission(existing, digest) if existing is not None else None
+
+
+async def submit_plan(body: Any, plan: dict[str, Any], request: Any, *,
+                      request_id: str | None, digest: str) -> Any:
+    from ..routers.common import _create_and_enqueue
+    from ..routers.job_api import JobSubmission
+
     expected = getattr(body, "expected_plan_hash", None)
     if expected and expected != plan["hashes"]["execution_plan_hash"]:
         before = _RECENT.get(expected)
@@ -217,11 +223,7 @@ async def submit_plan(body: Any, plan: dict[str, Any], request: Any) -> Any:
         request_digest=digest, backend_id=_backend_id(plan), model_key=_model_key(plan),
     )
     if not created:
-        # A concurrent retry won the request id. Its digest decides.
-        if job.request_digest != digest:
-            raise RequestError(409, "this request_id was already used for a different request",
-                               code="request_conflict", field="request_id", retryable=False)
-        return JobSubmission(job_id=int(job.id or 0), job_ids=[int(job.id or 0)], duplicate=True)
+        return _accepted_submission(job, digest)
     logger.info("job %s runs plan %s (%s)", job.id, job.plan_id, plan["hashes"]["creative_request_hash"])
     return JobSubmission(job_id=int(job.id or 0), job_ids=[int(job.id or 0)])
 

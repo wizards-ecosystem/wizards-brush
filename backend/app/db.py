@@ -297,6 +297,13 @@ def queued_jobs_for_lane(kinds: set[str] | None = None) -> list[Job]:
         return list(s.exec(q.order_by(desc(Job.priority), Job.id)))  # type: ignore[arg-type]
 
 
+def active_jobs() -> list[Job]:
+    with session() as s:
+        return list(s.exec(select(Job).where(
+            Job.status.in_((JobStatus.queued.value, JobStatus.running.value))  # type: ignore[attr-defined]
+        )))
+
+
 def max_queued_priority() -> int:
     with session() as s:
         rows = s.exec(select(Job.priority).where(Job.status == JobStatus.queued.value))

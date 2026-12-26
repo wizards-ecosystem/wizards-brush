@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+from functools import cache
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
-from .. import db, queue
-from ..models import JobRead, JobStatus
+from .. import db, eta, queue
+from ..models import Job, JobRead, JobStatus
 from ..queue import cancel as cancel_job
 from ..queue import hub
 from .common import error_responses
@@ -29,35 +30,33 @@ async def queue_eta() -> dict:
     Model swaps are folded in, because an estimate that ignores a 90-second
     reload is a promise that will be broken.
     """
-    from .. import eta
     from ..queue import LANES, lane_of
 
     resident = _resident_models()
+    history = cache(eta.rate_for)
+    by_lane: dict[str, list[Job]] = {lane: [] for lane in LANES}
+    for job in db.active_jobs():
+        by_lane[lane_of(job)].append(job)
     out: dict[str, dict] = {}
-    for lane in LANES:
-        jobs = [j for j in db.list_jobs(limit=200)
-                if lane_of(j) == lane
-                and j.status in (JobStatus.queued.value, JobStatus.running.value)]
+    for lane, jobs in by_lane.items():
         jobs.sort(key=lambda j: (j.status != JobStatus.running.value,
                                  -(j.priority or 0), j.id or 0))
-        total = eta.queue_total(jobs, resident=resident)
+        total = eta.queue_total(jobs, resident=resident, history=history)
         out[lane] = {
             "seconds": total.seconds,
             "human": eta.humanize(total.seconds),
             "confidence": total.confidence,
             "jobs": {
-                str(j.id): _job_estimate(j, resident)
+                str(j.id): _job_estimate(j, resident, history)
                 for j in jobs if j.id is not None
             },
         }
     return {"lanes": out}
 
 
-def _job_estimate(job, resident: tuple[str, ...]) -> dict:
-    from .. import eta
-
-    est = (eta.for_running(job) if job.status == JobStatus.running.value
-           else eta.for_queued(job, resident=resident))
+def _job_estimate(job: Job, resident: tuple[str, ...], history: eta.RateLookup) -> dict:
+    est = (eta.for_running(job, history=history) if job.status == JobStatus.running.value
+           else eta.for_queued(job, resident=resident, history=history))
     return {"seconds": est.seconds, "human": eta.humanize(est.seconds),
             "confidence": est.confidence, "includes_swap": est.includes_swap}
 

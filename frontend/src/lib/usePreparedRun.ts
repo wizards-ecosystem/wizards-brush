@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef } from "react";
 import { api, isAbort } from "../api/client";
 import type { PlanRequest } from "../api/types";
 import { useStore } from "../store/useStore";
@@ -33,7 +33,7 @@ export function usePreparedRun(request: PlanRequest | null, { debounceMs = 300 }
   const key = request ? JSON.stringify(request) : "";
   const requestId = useRef<string | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     dispatch({ type: "draft", request: key ? (JSON.parse(key) as PlanRequest) : null });
     requestId.current = null; // a new request is a new submission identity
   }, [key]);
@@ -78,20 +78,24 @@ export function usePreparedRun(request: PlanRequest | null, { debounceMs = 300 }
     if (!plan || !body || !canSubmit(state)) return null;
     // One id per submission attempt of this request: a retry after a dropped
     // response returns the same job instead of queuing a second one.
-    requestId.current ??= newRequestId();
+    const id = (requestId.current ??= newRequestId());
     dispatch({ type: "submitStart" });
     try {
-      const result = await api.submitPlan(body, plan.hashes.execution_plan_hash, requestId.current);
+      const result = await api.submitPlan(body, plan.hashes.execution_plan_hash, id);
+      if (requestId.current !== id) return result;
       dispatch({ type: "submitOk", jobIds: result.job_ids?.length ? result.job_ids : [result.job_id] });
       requestId.current = null;
       return result;
     } catch (error) {
-      dispatch({ type: "submitError", error: asProblem(error) });
+      if (requestId.current === id) dispatch({ type: "submitError", error: asProblem(error) });
       return null;
     }
   }, [state]);
 
-  const newSeed = useCallback(() => dispatch({ type: "newSeed" }), []);
+  const newSeed = useCallback(() => {
+    requestId.current = null;
+    dispatch({ type: "newSeed" });
+  }, []);
 
   return { state, submit, newSeed, stale: staleReason(state), canSubmit: canSubmit(state) };
 }

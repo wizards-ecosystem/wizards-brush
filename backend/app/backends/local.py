@@ -7,6 +7,7 @@ is a function call, and the lane already dispatches those.
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 from typing import Any
 
 from ..config import settings
@@ -210,31 +211,36 @@ def _free_gb() -> float | None:
         return None
 
 
-def _cache_status(model: str) -> tuple[str, float | None]:
-    """(ready/partial/absent, downloaded GB) without network or heavy imports.
+def _snapshot_has_model(snapshot: Path) -> bool:
+    if not any((snapshot / name).is_file() for name in ("model_index.json", "config.json")):
+        return False
+    return any(p.suffix.lower() in {".safetensors", ".bin"} and p.is_file()
+               for p in snapshot.rglob("*"))
 
-    A directory alone is not readiness: Hugging Face creates it before the
-    first blob arrives. Conversely, an old `.incomplete` beside a complete
-    snapshot does not make that snapshot partial. A loadable-looking snapshot
-    (config plus at least one weight) therefore wins.
-    """
+
+def _cache_status(model: str) -> tuple[str, float | None]:
+    """Inspect the chosen snapshot without network or device initialization."""
+    from ..model_sources import revision_for
+
     stem = "models--" + model.replace("/", "--")
     root = settings.hf_hub_path / stem
     if not root.exists():
         return "absent", None
     blobs = root / "blobs"
+    snapshots = root / "snapshots"
     size = 0
     try:
         size = sum(p.stat().st_size for p in blobs.iterdir()
                    if p.is_file() and not p.name.endswith(".incomplete")) if blobs.exists() else 0
-        files = [p for p in (root / "snapshots").rglob("*") if p.is_file()]
-    except OSError:
-        return "partial", round(size / 1024 ** 3, 2) if size else None
-    names = {p.name for p in files}
-    has_config = bool(names & {"config.json", "model_index.json"})
-    has_weights = any(p.suffix.lower() in {".safetensors", ".bin"} for p in files)
-    status = "ready" if has_config and has_weights else "partial"
-    return status, round(size / 1024 ** 3, 2) if size else None
+        revision = revision_for(model)
+        ref = root / "refs" / "main"
+        if revision is None and ref.is_file():
+            revision = ref.read_text(encoding="utf-8").strip()
+        ready = any(_snapshot_has_model(snapshot) for snapshot in snapshots.iterdir()
+                    if (revision is None or snapshot.name == revision) and snapshot.is_dir())
+    except (OSError, UnicodeError):
+        ready = False
+    return "ready" if ready else "partial", round(size / 1024 ** 3, 2) if size else None
 
 
 def _cached(model: str) -> bool:

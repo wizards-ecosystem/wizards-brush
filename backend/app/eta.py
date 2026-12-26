@@ -27,8 +27,9 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
+from datetime import UTC
 from typing import Literal
 
 from . import db
@@ -46,6 +47,9 @@ UNIT = 2 * (1024 * 1024) * math.sqrt(1024 * 1024) * 24    # a 2x1024² batch at 
 # "estimated" from comparable history; "estimating" means some history exists but
 # not enough to be honest about; "unknown" means none at all.
 Confidence = Literal["measured", "estimated", "estimating", "unknown"]
+
+
+RateLookup = Callable[[str], tuple[float | None, int]]
 
 
 @dataclass(frozen=True)
@@ -121,9 +125,10 @@ def for_params(kind: str, params: dict) -> Estimate:
     return Estimate(cost_of(params) * rate, "estimated")
 
 
-def for_queued(job: Job, *, resident: Collection[str] = ()) -> Estimate:
+def for_queued(job: Job, *, resident: Collection[str] = (),
+               history: RateLookup | None = None) -> Estimate:
     """How long `job` will take once it starts, including a swap if it needs one."""
-    rate, samples = rate_for(job.kind)
+    rate, samples = (history or rate_for)(job.kind)
     if rate is None:
         return Estimate(None, "unknown" if samples == 0 else "estimating")
     seconds = cost_of(job.params) * rate
@@ -133,22 +138,27 @@ def for_queued(job: Job, *, resident: Collection[str] = ()) -> Estimate:
     return Estimate(seconds, "estimated", includes_swap=needs_swap)
 
 
-def for_running(job: Job, *, now: float | None = None) -> Estimate:
+def for_running(job: Job, *, now: float | None = None,
+                history: RateLookup | None = None) -> Estimate:
     """Remaining time for a running job, from the rate it is actually achieving.
 
     Falls back to the historical estimate before enough progress has accrued to
     measure — at 0% there is nothing to extrapolate from.
     """
     if job.started_at is None or not job.progress:
-        return for_queued(job)
-    elapsed = (now or time.time()) - job.started_at.timestamp()
+        return for_queued(job, history=history)
+    start = job.started_at
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=UTC)
+    elapsed = (time.time() if now is None else now) - start.timestamp()
     if elapsed <= 0 or job.progress <= 0.02:
-        return for_queued(job)
+        return for_queued(job, history=history)
     total = elapsed / job.progress
     return Estimate(max(0.0, total - elapsed), "measured")
 
 
-def queue_total(jobs: list[Job], *, resident: Collection[str] = ()) -> Estimate:
+def queue_total(jobs: list[Job], *, resident: Collection[str] = (),
+                history: RateLookup | None = None) -> Estimate:
     """Total remaining time for a whole lane, in the order it will run.
 
     Walks the queue tracking which models would be resident at each point, so the
@@ -161,8 +171,8 @@ def queue_total(jobs: list[Job], *, resident: Collection[str] = ()) -> Estimate:
     known_any = False
     loaded = set(resident)
     for job in jobs:
-        est = (for_running(job) if job.status == JobStatus.running.value
-               else for_queued(job, resident=loaded))
+        est = (for_running(job, history=history) if job.status == JobStatus.running.value
+               else for_queued(job, resident=loaded, history=history))
         if est.seconds is not None:
             total += est.seconds
             known_any = True

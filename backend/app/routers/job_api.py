@@ -827,22 +827,28 @@ async def _plan_job(body: JobCreate) -> PreparedPlan | JobSubmission:
     import asyncio
     import secrets
 
+    from ..studio import submission
     from ..studio.resolver import resolve
 
-    # A random seed is chosen once, here at the preparation boundary, and
-    # returned: sending it back keeps the same request on every preview.
-    seed = body.seed if body.seed is not None else secrets.randbelow(2**32)
-    request = plan_request(body, seed)
-    origin: Literal["override", "runtime"] = "override" if body.seed is not None else "runtime"
-    from ..studio import submission
+    request = plan_request(body)
+    request_id = normalize_request_id(body.request_id) if not body.dry_run else None
+    digest = submission.request_digest(request)
+    if request_id is not None:
+        prior = submission.prior_submission(request_id, digest)
+        if prior is not None:
+            return prior
 
+    seed = request.seed if request.seed is not None else secrets.randbelow(2**32)
+    origin: Literal["override", "runtime"] = "override" if request.seed is not None else "runtime"
+    if request.seed is None:
+        request = request.model_copy(update={"seed": seed})
     context = await plan_context()
     plan = await asyncio.to_thread(resolve, request, context, seed_origin=origin)
     if body.dry_run:
         submission.remember(plan)
         return PreparedPlan(ready=plan["readiness"]["ready"],
                             submittable=plan["readiness"]["submittable"], seed=seed, plan=plan)
-    return await submission.submit_plan(body, plan, request)
+    return await submission.submit_plan(body, plan, request, request_id=request_id, digest=digest)
 
 
 async def require_runnable(kind: str, device: str | None = None) -> None:

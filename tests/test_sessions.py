@@ -315,6 +315,38 @@ def test_references_must_be_live_and_sets_are_pinned(client, enqueued):
 
 
 # ---- outputs, selection and the trash ---------------------------------------------------------
+def test_reopen_reports_only_explicit_reference_candidates_in_trash(client):
+    sid = _session(client)
+    first, second, unused, pose = (_image() for _ in range(4))
+    saved = references.create(f"Hero {uuid.uuid4().hex[:6]}", {
+        "roles": [{"role": "identity", "entries": [
+            {"asset_id": first}, {"asset_id": second}, {"asset_id": unused}]}]}, kind="character")
+    selected = {"reference_set": saved["id"], "revision": saved["revision"],
+                "asset_ids": [second, first]}
+    turn = _ok(_turn(client, sid, intent={"operation": "generate",
+                                          "references": {"identity": selected, "pose": [pose]}}))
+    child = _ok(_turn(client, sid, parent_id=turn["id"]))
+    whole = _ok(_turn(client, sid, parent_id=turn["id"],
+                      intent={"operation": "generate", "references": {
+                          "identity": {"reference_set": saved["id"], "revision": saved["revision"]}}}))
+
+    def missing(row):
+        return _ok(client.get(f"/api/sessions/{sid}/turns/{row['id']}"))["missing"]
+
+    assert db.delete_asset(unused)
+    assert missing(turn) == []
+    assert db.delete_asset(first)
+    assert missing(turn) == missing(child) == [first]
+    assert missing(whole) == []
+    assert db.delete_asset(second)
+    assert db.delete_asset(pose)
+    assert missing(turn) == [second, first, pose]
+    assert db.restore_assets([first]) == 1
+    assert missing(turn) == [second, pose]
+    assert db.restore_assets([second, pose]) == 2
+    assert missing(turn) == []
+
+
 def test_selection_outputs_and_trashed_placeholders(client, enqueued):
     sid = _session(client)
     source = _image()
