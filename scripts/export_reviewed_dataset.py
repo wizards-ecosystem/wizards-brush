@@ -10,8 +10,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import mkstemp
+from typing import TextIO
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -20,6 +25,18 @@ from sqlmodel import select
 
 from backend.app.db import session
 from backend.app.models import Asset, AssetKind
+
+
+@contextmanager
+def _manifest_writer(output: Path) -> Iterator[TextIO]:
+    fd, name = mkstemp(dir=output.parent, prefix=".reviewed-", suffix=".jsonl")
+    pending = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            yield stream
+        pending.replace(output)
+    finally:
+        pending.unlink(missing_ok=True)
 
 
 def main() -> int:
@@ -35,7 +52,7 @@ def main() -> int:
         ap.error("--output must stay inside the project")
     output.parent.mkdir(parents=True, exist_ok=True)
     kept = 0
-    with session() as s, output.open("w", encoding="utf-8") as fh:
+    with _manifest_writer(output) as fh, session() as s:
         rows = s.exec(select(Asset).where(Asset.kind == AssetKind.image.value,
                                           Asset.deleted_at.is_(None)))  # type: ignore[union-attr]
         for asset in rows:

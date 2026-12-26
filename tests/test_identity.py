@@ -398,6 +398,29 @@ def test_report_calibrates_against_impostors_and_marks_candidates():
     assert len(out["impostors"]["images"]) == 5
 
 
+def test_report_uses_unrounded_scores_and_cutoff_for_candidate_decisions():
+    a = math.sqrt((1 + 0.50004) / 2)
+    b = math.sqrt(1 - a * a)
+    refs = [_scanned("r1", (a, b)), _scanned("r2", (a, -b))]
+
+    def at(label, x):
+        return _scanned(label, (x, math.sqrt(1 - x * x)))
+
+    impostor = at("impostor", 0.50002)
+    candidates = [at("below", 0.49998), impostor, ev.FaceScan("missing", "no_face"),
+                  at("just above", 0.500045), at("above", 0.50006)]
+    out = ev.report(refs, candidates, [impostor], max_false_accept=0.0)
+    threshold = out["threshold"]
+    assert threshold["threshold"] == 0.5
+    assert (threshold["genuine"], threshold["impostors"]) == (2, 1)
+    assert (threshold["false_accept_rate"], threshold["false_reject_rate"]) == (0.0, 0.0)
+    by_label = {row["label"]: row for row in out["candidates"]["images"]}
+    assert "accepted" not in by_label["missing"]
+    assert [(by_label[label]["centroid_similarity"], by_label[label]["accepted"])
+            for label in ("below", "impostor", "just above", "above")] == [
+        (0.5, False), (0.5, False), (0.5, True), (0.5001, True)]
+
+
 def test_report_needs_two_references():
     out = ev.report([_scanned("r", _axis(0))], [_scanned("c", _axis(0))])
     assert out["references"]["summary"] is None and "candidates" not in out

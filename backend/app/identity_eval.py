@@ -237,6 +237,12 @@ def calibrate(genuine: Sequence[float], impostor: Sequence[float],
     minimising the larger of the two error rates (the equal-error point), then
     their sum.
     """
+    _, summary = _calibrate(genuine, impostor, max_false_accept=max_false_accept)
+    return summary
+
+
+def _calibrate(genuine: Sequence[float], impostor: Sequence[float], *,
+               max_false_accept: float | None) -> tuple[float, dict[str, Any]]:
     g = [float(s) for s in genuine]
     i = [float(s) for s in impostor]
     if not g or not i:
@@ -255,7 +261,7 @@ def calibrate(genuine: Sequence[float], impostor: Sequence[float],
     if best is None:
         raise ValueError("no threshold meets the false-accept bound")
     threshold, far, frr = best
-    return {
+    return threshold, {
         "threshold": round(threshold, 4) if math.isfinite(threshold) else None,
         "rule": (f"lowest threshold with false accept <= {max_false_accept:g}"
                  if max_false_accept is not None else "equal error (minimise the larger rate)"),
@@ -353,11 +359,11 @@ def report(references: Sequence[FaceScan], candidates: Sequence[FaceScan] = (),
         out["threshold"] = None
         out["threshold_note"] = "no impostor face could be scored"
         return out
-    out["threshold"] = calibrate(leave_one_out(ref_vectors), impostor_sims, max_false_accept=max_false_accept)
+    cutoff, out["threshold"] = _calibrate(leave_one_out(ref_vectors), impostor_sims,
+                                         max_false_accept=max_false_accept)
     out["threshold"]["genuine_source"] = "reference leave-one-out similarities"
-    threshold = out["threshold"]["threshold"]
-    if threshold is not None:
-        for entry in out["candidates"]["images"]:
-            if "centroid_similarity" in entry:
-                entry["accepted"] = entry["centroid_similarity"] >= threshold
+    if math.isfinite(cutoff):
+        for candidate, entry in zip(candidates, out["candidates"]["images"], strict=True):
+            if candidate.scored:
+                entry["accepted"] = dot(unit(candidate.embedding), center) >= cutoff
     return out
