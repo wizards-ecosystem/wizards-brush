@@ -74,9 +74,9 @@ def summarize(report: dict[str, Any], assets: dict[int, Asset]) -> dict[str, Any
     return {
         "suite": report.get("suite", "custom"),
         "source_created_at": report.get("created_at"),
-        "complete": not report.get("objective_failures") and bool(rows) and all(
-            row["images"] > 0 and row["graded"] == row["images"] for row in rows
-        ),
+        "complete": bool(rows) and all(
+            record.get("validation") for record in report["records"] if isinstance(record, dict)
+        ) and all(row["graded"] == row["images"] for row in rows),
         "ranking": rows,
     }
 

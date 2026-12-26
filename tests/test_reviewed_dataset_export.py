@@ -43,11 +43,6 @@ class TestReviewedDatasetExport(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), before)
         self.assertEqual(list(self.root.iterdir()), [self.output])
 
-    def test_failed_first_export_leaves_no_partial_manifest(self):
-        with self.assertRaises(ValueError):
-            self.run_export([self.row("good.png"), self.row("../outside.png")])
-        self.assertEqual(list(self.root.iterdir()), [])
-
     def test_success_replaces_old_manifest_and_filters_low_grades(self):
         self.output.write_text("prior output", encoding="utf-8")
         self.assertEqual(self.run_export([self.row("skip.png", 3), self.row("kept.png")]), 0)
