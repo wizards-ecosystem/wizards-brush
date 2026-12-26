@@ -1186,6 +1186,8 @@ Assets are only referenced: editing never changes a gallery file, and
 `DELETE /api/canvas/{id}` never deletes one. `PUT /api/canvas/{id}` takes
 `{document, base_revision}` and answers `409 revision_conflict` when another
 client saved first, so an autosave and an agent cannot overwrite each other.
+Repeating the save that wrote the head returns that head, so a lost reply is safe
+to retry.
 Every revision stays readable with `?revision=N`. A layer whose asset was
 trashed or purged stays as a placeholder and is listed under `missing`;
 restoring the asset from the trash brings it back.

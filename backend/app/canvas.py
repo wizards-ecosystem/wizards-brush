@@ -256,7 +256,8 @@ def save(project_id: int, raw: Any, *, base_revision: int, name: str | None = No
     """Write the next revision if the head is still `base_revision`.
 
     Saving the document the head already holds is not a new revision: an
-    autosave with nothing to save returns the head unchanged.
+    autosave with nothing to save, or a repeat of the save that wrote the
+    head, returns the head unchanged.
     """
     document = parse(raw)
     body = document.model_dump(mode="json")
@@ -266,12 +267,13 @@ def save(project_id: int, raw: Any, *, base_revision: int, name: str | None = No
         head = s.get(CanvasProject, project_id)
         if head is None:
             raise _missing(project_id)
-        if head.revision != base_revision:
-            raise _conflict(project_id, head.revision, base_revision, head.digest, hashed)
         current = _revision(s, project_id, head.revision)
         assert current is not None
-        if hashed == head.digest and (name is None or _clean_name(name) == head.name):
+        if (head.revision in (base_revision, base_revision + 1) and hashed == head.digest
+                and (name is None or _clean_name(name) == head.name)):
             return _view(head, current)
+        if head.revision != base_revision:
+            raise _conflict(project_id, head.revision, base_revision, head.digest, hashed)
         previous = Document.model_validate(current.document)
         _check_assets(document, previous, attached_layer=attached_layer)
         if name is not None:

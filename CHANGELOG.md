@@ -11,7 +11,10 @@ contributors know which user-facing changes need release notes.
 - A canvas save that fails is shown as failed, can be retried and blocks
   Flatten. It was reported as saved, and Flatten then used the older revision.
 - Leaving a canvas right after an edit saves that edit, and reopening the canvas
-  waits for it.
+  waits for it. Closing the tab with an unsaved edit asks first, and an edit
+  another save overtook is reported even after you leave.
+- Repeating a canvas save whose reply was lost returns the revision it wrote
+  instead of a conflict.
 - Canvas masks honor their own transparency when imported and when flattened. An
   unavailable mask no longer reveals the image it hides.
 - Multiply and Screen layers over a transparent canvas preview the colors that

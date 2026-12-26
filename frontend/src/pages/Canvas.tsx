@@ -25,7 +25,10 @@ const pendingSaves = new Map<number, Promise<CanvasRead>>();
 async function saveDocument(id: number, document: CanvasRead["document"], base: number) {
   const earlier = pendingSaves.get(id);
   const request = earlier
-    ? earlier.then((read) => api.saveCanvas(id, document, read.head_revision))
+    ? earlier.then(
+        (read) => api.saveCanvas(id, document, read.head_revision),
+        () => api.saveCanvas(id, document, base),
+      )
     : api.saveCanvas(id, document, base);
   pendingSaves.set(id, request);
   try {
@@ -218,6 +221,8 @@ function Editor({ project, onSaved }: { project: CanvasRead; onSaved: () => void
   const [saved, setSaved] = useState(project.document);
   const [saving, setSaving] = useState<CanvasRead["document"] | null>(null);
   const [failed, setFailed] = useState<CanvasRead["document"] | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState<CanvasRead["document"] | null>(null);
+  const left = useRef(false);
   const [conflict, setConflict] = useState<number | null>(null);
   const [missing, setMissing] = useState(new Set(project.missing));
   const [picking, setPicking] = useState<"layer" | "mask" | null>(null);
@@ -226,16 +231,17 @@ function Editor({ project, onSaved }: { project: CanvasRead; onSaved: () => void
   const ids = state.doc.layers.flatMap((l) => (l.mask_id ? [l.asset_id, l.mask_id] : [l.asset_id]));
   const assets = useAssets(ids);
   const layer = state.doc.layers.find((l) => l.id === state.selected) ?? null;
-  const dirty = state.doc !== saved;
+  const dirty = saving !== null || unconfirmed !== null || state.doc !== saved;
 
   // Autosave: the current document, debounced, from the revision it was based
   // on. A conflict stops autosave; nothing is overwritten.
   useEffect(() => {
     if (!dirty || conflict !== null || saving !== null || state.doc === failed) return;
     const timer = window.setTimeout(() => {
-      const doc = state.doc;
+      const doc = unconfirmed ?? state.doc;
       setSaving(doc);
       setFailed(null);
+      setUnconfirmed(null);
       saveDocument(project.id, doc, revision)
         .then((read) => {
           setRevision(read.head_revision);
@@ -244,35 +250,54 @@ function Editor({ project, onSaved }: { project: CanvasRead; onSaved: () => void
           onSaved();
         })
         .catch((error) => {
+          if (pendingSaves.has(project.id)) return;
           if (error instanceof ApiError && error.code === "revision_conflict") {
-            setConflict(Number(error.state?.current_revision ?? 0));
+            if (left.current) toast(`Your last canvas edit was not saved: ${error}`, "error");
+            else setConflict(Number(error.state?.current_revision ?? 0));
           } else {
             toast(`Could not save: ${error}`, "error");
-            setFailed(doc);
+            setFailed(state.doc);
+            if (!(error instanceof ApiError)) setUnconfirmed(doc);
           }
         })
         .finally(() => setSaving(null));
     }, AUTOSAVE_MS);
     return () => window.clearTimeout(timer);
-  }, [dirty, conflict, saving, failed, state.doc, revision, project.id, onSaved, toast]);
+  }, [dirty, conflict, saving, failed, unconfirmed, state.doc, revision, project.id, onSaved, toast]);
 
-  const unsavedOnLeave = useRef<{ doc: CanvasRead["document"]; base: number } | null>(null);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  const unsavedOnLeave = useRef<{
+    doc: CanvasRead["document"];
+    unconfirmed: CanvasRead["document"] | null;
+    base: number;
+  } | null>(null);
   useEffect(() => {
     unsavedOnLeave.current =
-      conflict === null && state.doc !== (saving ?? saved) ? { doc: state.doc, base: revision } : null;
-  }, [conflict, saving, saved, state.doc, revision]);
-  useEffect(
-    () => () => {
+      conflict === null && (unconfirmed !== null || state.doc !== (saving ?? saved))
+        ? { doc: state.doc, unconfirmed, base: revision }
+        : null;
+  }, [conflict, saving, saved, unconfirmed, state.doc, revision]);
+  useEffect(() => {
+    left.current = false;
+    return () => {
+      left.current = true;
       const last = unsavedOnLeave.current;
       unsavedOnLeave.current = null;
       if (!last) return;
+      if (last.unconfirmed && last.unconfirmed !== last.doc)
+        saveDocument(project.id, last.unconfirmed, last.base).catch(() => undefined);
       saveDocument(project.id, last.doc, last.base).then(onSaved, (error) => {
         const deleted = error instanceof ApiError && error.status === 404;
         if (!deleted) toast(`Your last canvas edit was not saved: ${error}`, "error");
       });
-    },
-    [project.id, onSaved, toast],
-  );
+    };
+  }, [project.id, onSaved, toast]);
 
   // Undo/redo shortcuts, scoped to this editor and not while typing.
   useEffect(() => {

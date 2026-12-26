@@ -68,6 +68,15 @@ def test_a_project_saves_revisions_and_keeps_every_one(client):
     assert again.json()["revision"] == 2
 
 
+def test_repeating_a_save_whose_reply_was_lost_returns_the_revision_it_wrote(client):
+    red = _asset()
+    made = _create(client, _doc(_layer("bg", red)))
+    moved = {"document": _doc(_layer("bg", red, opacity=0.5)), "base_revision": 1}
+    client.put(f"/api/canvas/{made['id']}", json=moved)
+    repeat = client.put(f"/api/canvas/{made['id']}", json=moved)
+    assert repeat.status_code == 200 and repeat.json()["head_revision"] == 2
+
+
 def test_a_save_from_an_old_revision_is_refused_not_applied(client):
     red = _asset()
     made = _create(client, _doc(_layer("bg", red)))

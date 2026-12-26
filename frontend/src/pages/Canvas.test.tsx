@@ -198,6 +198,24 @@ describe("Canvas", () => {
     expect(await screen.findByLabelText("X")).toHaveValue(12);
   });
 
+  it("reports an edit refused by a conflict after the canvas was left", async () => {
+    let refuse = () => {};
+    mocks.canvas.mockResolvedValue(project([layer("a", 1)]));
+    mocks.saveCanvas.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          refuse = () => reject(new mocks.ApiError("conflict", "revision_conflict", { current_revision: 5 }));
+        }),
+    );
+    renderAt("/canvas/3");
+    await screen.findByTestId("canvas-inspector");
+    fireEvent.change(screen.getByLabelText("X"), { target: { value: "12" } });
+    await waitFor(() => expect(mocks.saveCanvas).toHaveBeenCalled(), { timeout: 3000 });
+    fireEvent.click(screen.getByText("leave"));
+    await act(async () => refuse());
+    expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining("not saved"), "error");
+  });
+
   it("an unavailable mask hides its layer instead of revealing the whole image", async () => {
     mocks.canvas.mockResolvedValue(project([layer("masked", 1, { mask_id: 2 })], [2]));
     renderAt("/canvas/3");
