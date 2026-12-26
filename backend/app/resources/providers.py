@@ -96,7 +96,7 @@ class _RedactRequests(logging.Filter):
         return True
 
 
-for _name in ("httpx", "httpcore"):
+for _name in ("httpx", "httpcore", "httpx2", "httpcore2"):
     if not any(isinstance(f, _RedactRequests) for f in logging.getLogger(_name).filters):
         logging.getLogger(_name).addFilter(_RedactRequests())
 

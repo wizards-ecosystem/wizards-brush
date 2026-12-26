@@ -220,6 +220,7 @@ def setup_hf_env() -> None:
     # Local-first means model fetches only.  Do not let the hub library add
     # telemetry to an explicitly requested download.
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+    os.environ["USE_HUB_KERNELS"] = "NO"
     if settings.hf_token:
         os.environ["HF_TOKEN"] = settings.hf_token
         os.environ.setdefault("HUGGING_FACE_HUB_TOKEN", settings.hf_token)

@@ -227,6 +227,12 @@ def test_a_hub_file_imports_through_intake_with_its_provenance(client, provider,
         assert HF_TOKEN not in text and "SIGNED" not in text
 
 
+def test_hub_client_request_logs_drop_signed_queries(caplog):
+    caplog.set_level(logging.INFO)
+    logging.getLogger("httpx2").info("HTTP Request: GET %s", "https://cdn.example-storage.com/a?sig=SIGNED")
+    assert "SIGNED" not in caplog.text and "cdn.example-storage.com/a" in caplog.text
+
+
 def test_a_checksum_mismatch_discards_the_file(client, provider):
     hf_repo(provider, "org/ink", {"ink.safetensors": lora(4)}, wrong_sha=True)
     task = client.post("/api/resource-imports", json={"link": "hf:org/ink", "kind": "adapter"}).json()

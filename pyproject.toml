@@ -52,9 +52,9 @@ dependencies = [
     "torch==2.11.0",
     "torchvision==0.26.0",
     "diffusers>=0.42.1",
-    "transformers>=4.56,<6",
+    "transformers>=5.25,<6",
     "accelerate>=1.10",
-    "peft>=0.17",            # LoRA loading for diffusers pipelines
+    "peft>=0.22",            # LoRA loading for diffusers pipelines
     "safetensors>=0.6",
     "sentencepiece>=0.2",
     # 5.29.6 fixes PYSEC-2026-1805. MediaPipe's legacy wheel declares

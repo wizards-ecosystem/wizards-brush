@@ -563,6 +563,11 @@ on a file inside it. The retained decisions and evidence live in
   `scripts/image_requirements.py` writes `OFF_INDEX` packages as their locked wheel URL
   and hash (found 2026-12-13, when the image build failed on it). If that file stops
   downloading, hands in the detailer and `controlnet_aux` need another source.
+  The same gap makes `uv lock` fail to resolve: relock in a scratch copy with
+  mediapipe's locked wheel as a `[tool.uv.sources]` URL, then put its registry entry back.
+- **transformers downloads compiled kernels from the Hub by default since 5.25**
+  (`kernels` is now a hard dependency). They are unpinned native code, so
+  `setup_hf_env` sets `USE_HUB_KERNELS=NO`.
 - **controlnet_aux cannot pin weights.** 0.0.10's `from_pretrained` takes no `revision`
   (passing one made depth and pose a `TypeError` in every release to 0.3.1), so
   `control_pre.annotator_dir` fetches `ANNOTATOR_FILES[mode]` at
