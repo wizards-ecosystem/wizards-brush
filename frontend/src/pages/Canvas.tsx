@@ -19,6 +19,7 @@ import { useStore } from "../store/useStore";
 import { paths } from "../routes/paths";
 
 const AUTOSAVE_MS = 800;
+const CHECKERBOARD = "repeating-conic-gradient(#2a2a2a 0% 25%, #1f1f1f 0% 50%) 0 / 16px 16px";
 const pendingSaves = new Map<number, Promise<CanvasRead>>();
 
 async function saveDocument(id: number, document: CanvasRead["document"], base: number) {
@@ -88,95 +89,95 @@ function Stage({
   };
 
   return (
-    <div
-      ref={stageRef}
-      className="relative w-full overflow-hidden border border-edge"
-      style={{
-        aspectRatio: `${doc.width} / ${doc.height}`,
-        background:
-          doc.background === "transparent"
-            ? "repeating-conic-gradient(#2a2a2a 0% 25%, #1f1f1f 0% 50%) 0 / 16px 16px"
-            : doc.background,
-      }}
-      data-testid="canvas-stage"
-      onPointerDown={(event) => {
-        if (event.target === stageRef.current) onSelect(null);
-      }}
-      onPointerMove={(event) => {
-        const active = drag.current;
-        if (!active || event.pointerId !== active.pointerId) return;
-        const p = point(event);
-        onDrag(active.id, Math.round(p.x - active.dx), Math.round(p.y - active.dy), active.moved);
-        active.moved = true;
-      }}
-      onPointerUp={endDrag}
-      onPointerCancel={endDrag}
-      onPointerLeave={endDrag}
-    >
-      {doc.layers.map((layer, index) => {
-        if (!layer.visible) return null;
-        const asset = assets[layer.asset_id];
-        const mask = layer.mask_id ? assets[layer.mask_id] : null;
-        const missingId = [layer.asset_id, layer.mask_id].find((id) => id != null && missing.has(id));
-        const w = (asset?.width ?? 64) * layer.transform.scale_x;
-        const h = (asset?.height ?? 64) * layer.transform.scale_y;
-        const maskUrl = mask?.url;
-        return (
-          <div
-            key={layer.id}
-            role="button"
-            tabIndex={0}
-            aria-label={`Layer ${layer.name || layer.id}`}
-            className={`absolute touch-none select-none ${selected === layer.id ? "outline outline-2 outline-accent" : ""}`}
-            style={{
-              left: `${(layer.transform.x / doc.width) * 100}%`,
-              top: `${(layer.transform.y / doc.height) * 100}%`,
-              width: `${(w / doc.width) * 100}%`,
-              height: `${(h / doc.height) * 100}%`,
-              transform: `rotate(${layer.transform.rotation}deg)`,
-              opacity: layer.opacity,
-              mixBlendMode: layer.blend_mode === "normal" ? undefined : layer.blend_mode,
-              zIndex: index + 1,
-            }}
-            onPointerDown={(event) => {
-              event.stopPropagation();
-              if (drag.current || event.button !== 0) return;
-              onSelect(layer.id);
-              const p = point(event);
-              drag.current = {
-                pointerId: event.pointerId,
-                id: layer.id,
-                dx: p.x - layer.transform.x,
-                dy: p.y - layer.transform.y,
-                moved: false,
-              };
-              (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
-            }}
-          >
-            {missingId != null || !asset || (layer.mask_id != null && !maskUrl) ? (
-              <div className="flex size-full items-center justify-center border border-dashed border-danger/70 bg-danger/10 text-[10px] text-danger">
-                {missingId != null ? `missing #${missingId}` : "…"}
-              </div>
-            ) : (
-              <img
-                src={asset.url}
-                alt=""
-                draggable={false}
-                className="pointer-events-none size-full"
-                style={
-                  maskUrl
-                    ? {
-                        maskImage: `url(${maskUrl})`,
-                        maskMode: "luminance",
-                        maskSize: "100% 100%",
-                      }
-                    : undefined
-                }
-              />
-            )}
-          </div>
-        );
-      })}
+    <div style={doc.background === "transparent" ? { background: CHECKERBOARD } : undefined}>
+      <div
+        ref={stageRef}
+        className="relative w-full overflow-hidden border border-edge"
+        style={{
+          aspectRatio: `${doc.width} / ${doc.height}`,
+          background: doc.background,
+          isolation: "isolate",
+        }}
+        data-testid="canvas-stage"
+        onPointerDown={(event) => {
+          if (event.target === stageRef.current) onSelect(null);
+        }}
+        onPointerMove={(event) => {
+          const active = drag.current;
+          if (!active || event.pointerId !== active.pointerId) return;
+          const p = point(event);
+          onDrag(active.id, Math.round(p.x - active.dx), Math.round(p.y - active.dy), active.moved);
+          active.moved = true;
+        }}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onPointerLeave={endDrag}
+      >
+        {doc.layers.map((layer, index) => {
+          if (!layer.visible) return null;
+          const asset = assets[layer.asset_id];
+          const mask = layer.mask_id ? assets[layer.mask_id] : null;
+          const missingId = [layer.asset_id, layer.mask_id].find((id) => id != null && missing.has(id));
+          const w = (asset?.width ?? 64) * layer.transform.scale_x;
+          const h = (asset?.height ?? 64) * layer.transform.scale_y;
+          const maskUrl = mask?.url;
+          return (
+            <div
+              key={layer.id}
+              role="button"
+              tabIndex={0}
+              aria-label={`Layer ${layer.name || layer.id}`}
+              className={`absolute touch-none select-none ${selected === layer.id ? "outline outline-2 outline-accent" : ""}`}
+              style={{
+                left: `${(layer.transform.x / doc.width) * 100}%`,
+                top: `${(layer.transform.y / doc.height) * 100}%`,
+                width: `${(w / doc.width) * 100}%`,
+                height: `${(h / doc.height) * 100}%`,
+                transform: `rotate(${layer.transform.rotation}deg)`,
+                opacity: layer.opacity,
+                mixBlendMode: layer.blend_mode === "normal" ? undefined : layer.blend_mode,
+                zIndex: index + 1,
+              }}
+              onPointerDown={(event) => {
+                event.stopPropagation();
+                if (drag.current || event.button !== 0) return;
+                onSelect(layer.id);
+                const p = point(event);
+                drag.current = {
+                  pointerId: event.pointerId,
+                  id: layer.id,
+                  dx: p.x - layer.transform.x,
+                  dy: p.y - layer.transform.y,
+                  moved: false,
+                };
+                (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+              }}
+            >
+              {missingId != null || !asset || (layer.mask_id != null && !maskUrl) ? (
+                <div className="flex size-full items-center justify-center border border-dashed border-danger/70 bg-danger/10 text-[10px] text-danger">
+                  {missingId != null ? `missing #${missingId}` : "…"}
+                </div>
+              ) : (
+                <img
+                  src={asset.url}
+                  alt=""
+                  draggable={false}
+                  className="pointer-events-none size-full"
+                  style={
+                    maskUrl
+                      ? {
+                          maskImage: `url(${maskUrl})`,
+                          maskMode: "luminance",
+                          maskSize: "100% 100%",
+                        }
+                      : undefined
+                  }
+                />
+              )}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

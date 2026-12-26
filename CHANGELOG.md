@@ -14,6 +14,8 @@ contributors know which user-facing changes need release notes.
   waits for it.
 - Canvas masks honor their own transparency when imported and when flattened. An
   unavailable mask no longer reveals the image it hides.
+- Multiply and Screen layers over a transparent canvas preview the colors that
+  Flatten writes. They were blended with the checkerboard.
 - 16-bit grayscale imports keep their tones and transparent key.
 - Gallery exports never overwrite a file, a sidecar or the manifest when names
   collide, and an interrupted download leaves no temporary archive behind.
@@ -23,6 +25,8 @@ contributors know which user-facing changes need release notes.
 - A cached model counts as ready only when one snapshot, the one that will be
   loaded, holds its config and weights.
 - A reopened session lists missing references picked from a reference set.
+- A machine without a supported GPU says so instead of reporting a lost remote
+  session.
 
 ## [0.5.0] - 2026-12-15
 
