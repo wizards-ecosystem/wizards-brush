@@ -25,6 +25,7 @@ from ..loras import sanitize as sanitize_loras
 from ..models import JobKind
 from ..outpaint import DEFAULT_PCT, DIRECTIONS, MAX_PCT, MIN_PCT, OUTPAINT_STRENGTH
 from ..presets import QUALITY_STEPS, TRANSPARENT_BG_INVARIANT, quality_steps
+from ..problems import RequestError
 from ..prompt_engine import count_variants, expand_all, resolve_negative, with_photoreal_negative
 from ..queue import ProgressCb
 from ..utils.seeds import resolve_seed
@@ -48,7 +49,9 @@ def require_local_gpu() -> None:
     from ..backends.local import unavailable_reason
 
     if reason := unavailable_reason():
-        raise HTTPException(status_code=503, detail=reason)
+        raise RequestError(503, reason, code="unavailable", field="kind",
+                           suggestions=["Send params.device = \"remote\" to use a connected "
+                                        "session host."])
 
 
 def _resolved_variant(p: dict, device: str) -> str:

@@ -460,6 +460,17 @@ def test_the_api_guide_covers_every_kind():
         assert f"`{kind}`" in guide, f"docs/api.md does not mention {kind}"
 
 
+def test_a_machine_without_a_gpu_is_not_reported_as_a_lost_session(monkeypatch):
+    from backend.app.backends import local
+    from backend.app.problems import RequestError
+    from backend.app.routers.images import require_local_gpu
+
+    monkeypatch.setattr(local, "unavailable_reason", lambda: "No CUDA GPU; connect a Remote GPU.")
+    with pytest.raises(RequestError) as refused:
+        require_local_gpu()
+    assert refused.value.code == "unavailable"
+
+
 # ---- the Remote GPU's live state ------------------------------------------------------------
 def test_without_a_session_remote_default_kinds_run_here_only_when_asked(
         client, enqueued, remote_gpu_offline, source):

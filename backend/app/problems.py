@@ -92,11 +92,6 @@ def _classify(
             "not_found", None, None,
             ["Check the id, or import the file and use the new asset id."],
         )
-    if status == 503 and "remote gpu" in text:
-        return (
-            "remote_offline", "kind", None,
-            ["Connect a session host, or send params.device local, then retry."],
-        )
     if status == 503:
         return "unavailable", None, None, []
     if status == 409:
