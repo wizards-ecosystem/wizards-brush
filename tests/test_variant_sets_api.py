@@ -304,6 +304,7 @@ def test_preview_warns_and_create_refuses_while_the_remote_gpu_is_offline(
     before = len(db.list_jobs(limit=5000))
     refused = _create(client, _edit(source.id), request_id="offline-refusal-000001")
     assert refused.status_code == 503 and "not connected" in refused.json()["detail"]
+    assert refused.json()["code"] == "remote_offline"
     assert len(db.list_jobs(limit=5000)) == before and enqueued == []
 
 

@@ -10,13 +10,12 @@ from fastapi import APIRouter, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from PIL import Image
 from pydantic import BaseModel, Field
-from starlette.types import Receive, Scope, Send
 
 from .. import db, evaluations, gallery, scoring
 from ..asset_paging import InvalidCursor
 from ..config import settings
 from ..models import AssetKind, AssetRead
-from .common import error_responses
+from .common import TemporaryFileResponse, error_responses
 
 router = APIRouter(tags=["assets"])
 
@@ -438,14 +437,6 @@ async def bulk_delete(req: IdsReq) -> dict:
     return {"ok": True, "deleted": db.delete_assets(req.ids)}
 
 
-class _ExportResponse(FileResponse):
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            Path(self.path).unlink(missing_ok=True)
-
-
 @router.post("/assets/export")
 async def export_zip(req: IdsReq) -> FileResponse:
     """Zip originals plus a durable library manifest.
@@ -477,7 +468,7 @@ async def export_zip(req: IdsReq) -> FileResponse:
     except Exception:
         Path(tmp).unlink(missing_ok=True)
         raise
-    return _ExportResponse(tmp, media_type="application/zip", filename="gen-export.zip")
+    return TemporaryFileResponse(tmp, media_type="application/zip", filename="gen-export.zip")
 
 
 @router.delete("/assets/{asset_id}")

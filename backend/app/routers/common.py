@@ -10,8 +10,10 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
+from fastapi.responses import FileResponse
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
+from starlette.types import Receive, Scope, Send
 
 from .. import db, log, operations
 from ..config import settings
@@ -22,6 +24,15 @@ from ..queue import submit as enqueue
 from ..utils.io import save_image, stamp_name
 
 logger = log.get("post")
+
+
+class TemporaryFileResponse(FileResponse):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            Path(self.path).unlink(missing_ok=True)
+
 
 class ErrorDetail(BaseModel):
     """The body of a refused request.

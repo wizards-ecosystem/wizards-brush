@@ -12,6 +12,7 @@ from typing import Any, Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from ..problems import RequestError
 from ..queue import lane_for
 from . import expansion, operations, service, store
 from .recipe import RecipeError, RecipeSpec
@@ -149,7 +150,9 @@ async def create(body: CreateSetBody) -> dict[str, Any]:
     local_requirements(spec)
     resubmitted = bool(request_id and store.set_for_request(request_id))
     if not resubmitted and (blocker := await remote_blocker(spec)):
-        raise HTTPException(status_code=503, detail=blocker)
+        raise RequestError(503, blocker, code="remote_offline", field="recipe",
+                           suggestions=["Connect a remote session, or give the stage "
+                                        "params.device = \"local\"."])
     try:
         made = await service.create_set(
             spec, name=body.name, recipe_id=recipe_id, request_id=request_id,

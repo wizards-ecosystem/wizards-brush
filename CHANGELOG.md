@@ -20,11 +20,13 @@ contributors know which user-facing changes need release notes.
 - Multiply and Screen layers over a transparent canvas preview the colors that
   Flatten writes. They were blended with the checkerboard.
 - 16-bit grayscale imports keep their tones and transparent key.
-- Gallery exports never overwrite a file, a sidecar or the manifest when names
-  collide, and an interrupted download leaves no temporary archive behind.
+- Gallery and Variant Set exports never overwrite a file, a sidecar or the
+  manifest when names collide, and an interrupted download leaves no temporary
+  archive behind.
 - Retrying a preset job with its request id returns the original job even when
   the seed was random or a source has since been trashed.
-- Queue estimates cover every active job and are right in every timezone.
+- Queue estimates count every active job of a kind with usable history, not only
+  the most recent ones, and are right in every timezone.
 - A cached model counts as ready only when one snapshot, the one that will be
   loaded, holds its config and weights.
 - A reopened session lists missing references picked from a reference set.

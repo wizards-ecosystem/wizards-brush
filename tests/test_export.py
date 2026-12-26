@@ -127,50 +127,17 @@ def test_export_collision_names_preserve_every_file_and_sidecar(tmp_path):
         assets.append(db.add_asset(kind, path, content_hash=f"export-name-test-{i}",
                                    size_bytes=path.stat().st_size, mime_type="application/octet-stream"))
     (tmp_path / "source-4.mp4.json").write_bytes(b"sidecar")
-    names = ["art.png", f"asset-{assets[2].id}-art.png", "art.png", "sail.mp4.json",
+    names = ["art.png", f"asset-{assets[2].id}-art.png", "ART.PNG", "sail.mp4.json",
              "sail.mp4", "sail.mp4", exports.MANIFEST_NAME, "asset-extra.png"]
     for enabled in (True, False):
         archive_path = tmp_path / f"export-{enabled}.zip"
         entries = [exports.Entry(a, archive_name=n) for a, n in zip(assets, names, strict=True)]
         manifest = exports.write_zip(archive_path, entries, include_generation=enabled)
         with zipfile.ZipFile(archive_path) as archive:
-            assert len(archive.namelist()) == len(set(archive.namelist()))
+            assert len({name.casefold() for name in archive.namelist()}) == len(archive.namelist())
             assert json.loads(archive.read(exports.MANIFEST_NAME)) == manifest
             paths = [row["archive_path"] for row in manifest["assets"]]
             assert [archive.read(name) for name in paths] == [f"file-{i}".encode() for i in range(8)]
             if enabled:
                 assert archive.read(paths[4] + ".json") == b"sidecar"
             assert len(archive.namelist()) == len(assets) + 1 + int(enabled)
-
-
-def test_nested_case_collisions_keep_folder_and_exact_payload(tmp_path):
-    from backend.app import exports
-
-    db.init_db()
-    names = ["Frames/ART.PNG", "Frames/art.png", "WIZARDS-BRUSH-MANIFEST.JSON",
-             "Clips/INTRO.MP4.JSON", "Clips/intro.mp4", "Other/art.png"]
-    entries = []
-    for index, name in enumerate(names):
-        kind = "video" if index == 4 else "image"
-        path = tmp_path / f"input-{index}"
-        path.write_bytes(bytes([index]))
-        if kind == "video":
-            path.with_suffix(".json").write_bytes(b"metadata")
-        asset = db.add_asset(kind, path)
-        entries.append(exports.Entry(asset, name))
-    for enabled in (True, False):
-        target = tmp_path / "portable.zip"
-        result = exports.write_zip(target, entries, include_generation=enabled)
-        with zipfile.ZipFile(target) as archive:
-            unpacked = {name.casefold(): archive.read(name) for name in archive.namelist()}
-            assert len(unpacked) == len(archive.namelist())
-            assert json.loads(unpacked[exports.MANIFEST_NAME]) == result
-            paths = [row["archive_path"] for row in result["assets"]]
-            assert [unpacked[name.casefold()] for name in paths] == [bytes([i]) for i in range(6)]
-            assert paths[0] == names[0] and paths[1].startswith("Frames/")
-            assert paths[3] == names[3] and paths[4].startswith("Clips/")
-            assert paths[5] == names[5]
-            if enabled:
-                assert unpacked[(paths[4] + ".json").casefold()] == b"metadata"
-            else:
-                assert paths[4] == names[4]

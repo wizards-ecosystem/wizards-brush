@@ -26,7 +26,12 @@ from ..variant_sets import expansion, operations, requests, service, store
 from ..variant_sets.recipe import RecipeError, RecipeSpec, compile_recipe
 from ..variant_sets.requests import CreateSetBody, PreviewBody
 from ..variant_sets.schemas import ItemView, RecipeView, SetDetail, SetView, SetWait
-from .common import MAX_UPLOAD_BYTES, error_responses, load_uploaded_image
+from .common import (
+    MAX_UPLOAD_BYTES,
+    TemporaryFileResponse,
+    error_responses,
+    load_uploaded_image,
+)
 
 router = APIRouter(tags=["variant-sets"])
 
@@ -397,8 +402,6 @@ async def export_set(set_id: int, body: ExportBody | None = None) -> FileRespons
     import tempfile
     from pathlib import Path
 
-    from starlette.background import BackgroundTask
-
     from .. import exports
     from ..variant_sets import export
     from ..variant_sets.expansion import slug
@@ -428,5 +431,4 @@ async def export_set(set_id: int, body: ExportBody | None = None) -> FileRespons
         Path(tmp).unlink(missing_ok=True)
         raise
     filename = f"{slug(plan.row.name) or 'variant-set'}-{plan.row.id}.zip"
-    return FileResponse(tmp, media_type="application/zip", filename=filename,
-                        background=BackgroundTask(lambda: Path(tmp).unlink(missing_ok=True)))
+    return TemporaryFileResponse(tmp, media_type="application/zip", filename=filename)
