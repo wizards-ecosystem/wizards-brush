@@ -7,7 +7,7 @@ just one client of that API. This guide covers the programmatic path:
 2. Queue generations and tools.
 3. Wait for them.
 4. Collect the results.
-5. Run Variant Sets, which fan one source out across named axes.
+5. Read and export archived Variant Sets.
 
 The API is served by the app itself, at `http://127.0.0.1:8000` with the
 default `HOST`/`PORT`. The live OpenAPI document is at `/openapi.json`, and an
@@ -116,7 +116,7 @@ See [network security](network-security.md) for LAN, TLS and CORS details.
   error tracebacks do, the path is shown relative to the app's folder, and any
   other path in your home directory as `~/...`. Where the app is installed is
   never revealed. The stored records keep the real paths.
-- **Strict settings.** `POST /api/jobs`, saved recipes and Variant Set recipes
+- **Strict settings.** `POST /api/jobs` and saved recipes
   refuse an unknown setting name or a value outside its control's range, and
   name it. A value the model would run differently is refused as well, with
   the value that would run in `suggestions`: a Wan frame count that is not 4k+1
@@ -125,10 +125,10 @@ See [network security](network-security.md) for LAN, TLS and CORS details.
   be dropped (missing from the library, not an adapter, a weight outside -2..2,
   more than four, or listed twice). The UI uses this path too, and shows a
   refusal beside the control it names.
-- **Idempotency.** `POST /api/jobs`, `POST /api/recipes/{key}/run` and
-  `POST /api/variant-sets` accept a `request_id`: 16 to 128 characters from
+- **Idempotency.** `POST /api/jobs` and `POST /api/recipes/{key}/run`
+  accept a `request_id`: 16 to 128 characters from
   `A-Z a-z 0-9 _ -`. Sending the same id again returns the original submission
-  (`"duplicate": true`, or `"created": false` for a set) instead of queuing it
+  (`"duplicate": true`) instead of queuing it
   twice. For prepared plans, retry using the same request, including the same
   input asset ids. Reusing a key with a different prepared request returns 409.
 - **Deletes are soft.** A deleted asset moves to the trash. It is no longer
@@ -332,7 +332,6 @@ ordinary assets with `meta.ran_on.device = "remote"`, and the job sits on the
   needs 59.5 GiB of GPU memory, or 43.9 GiB of GPU memory and 65.0 GiB of host
   RAM offloaded; this device has 15.0 GiB of GPU memory and 18.0 GiB of host RAM
   available.`
-- Variant Set stages and grid cells take `device` the same way.
 - For a local image kind sent to a host, sizing and batch limits follow the
   host's hardware profile. Model-specific limits still apply. Older hosts
   report VRAM instead of a profile. When neither is available, an offline
@@ -542,13 +541,15 @@ The other asset routes:
 
 ## Variant Sets
 
-A Variant Set takes one to three approved source images. It expands named axes
-into every combination, renders one instruction template per combination, and
-runs each combination as an ordinary job of an existing kind, usually
-`image_edit`. It then applies deterministic finishing, validates every output,
-and keeps the result as one durable, exportable object.
+A Variant Set ran one instruction template over every combination of named
+axes, each as an ordinary job, and kept the validated outputs together.
+Authoring is retired: creating, previewing, retrying, rerunning or deleting a
+set, and changing a saved recipe, return HTTP 410 `variant_authoring_retired`.
+Existing sets can finish, be canceled, read and exported.
 
 ### A recipe
+
+A saved recipe, and the `recipe` snapshot frozen on each set, has this shape:
 
 ```json
 {
@@ -577,25 +578,20 @@ and keeps the result as one durable, exportable object.
 }
 ```
 
-The recipe fields, in order:
+Its fields, in order:
 
 - **`sources`**: the asset ids the first stage edits. The operation decides how
   many: `image_edit` takes 1 to 3, and most others take 1.
 - **`axes`**: named lists of values. Every combination of every axis becomes
   one variant, in a stable order. Values must be unique after normalisation;
-  `Red` and `red` collide. The cap on combinations is `VARIANT_MAX_COMBINATIONS`
-  (1000 by default). A recipe over the cap is refused, never truncated.
+  `Red` and `red` collide.
 - **Templates**: `{{axis}}` renders the value, or its `content` text when there
   is one. `{{axis.value}}` renders the raw value. An unknown placeholder is an
   error, and so is a malformed one or one naming a later stage's axis.
-- **`params`**: settings of the operation, validated like `POST /api/jobs`.
-  The set supplies these itself, so they are refused here: `prompt`,
-  `negative_prompt`, `seed`, `seed_mode`, `batch`, `combinatorial` and
-  `finish_steps`. Use the stage's own `finishing` list instead of
-  `finish_steps`.
+- **`params`**: settings of the operation. Finishing steps are in the stage's
+  own `finishing` list.
 - **`value_params`**: `axis → value → {setting: value}`, for what one axis
-  value changes. Two axes that set the same setting for the same combination
-  are refused.
+  value changes.
 - **`seed`**:
   - `fixed`: every variant shares one seed, so two variants differ only in
     what their axes change.
@@ -604,67 +600,19 @@ The recipe fields, in order:
   - `-1`: resolved once at creation and recorded in the snapshot.
 - **`masks`** and **`mask`**: the recipe declares
   `"masks": {"region": {"asset_id": 55}}`, and an `inpaint` or `inpaint_remote` stage names it with
-  `"mask": "region"`. Make masks with `POST /api/assets/import` (`role=mask`),
-  the `matte` tool (`mode: mask` or `inverse_mask`), or the `region_mask` tool.
+  `"mask": "region"`.
 - **Stages**: a recipe has 1 to 4 stages. Stage 2 onward runs on each output
   of the previous stage, and its axes multiply. A stage may also name up to two
   `references` (asset ids) as extra inputs for `image_edit`. When a parent
-  fails, its descendants are `blocked`, not lost. Retrying the parent releases
-  them.
+  fails, its descendants are `blocked`.
 - **`naming`**: deterministic archive paths. Placeholders are the axes plus
-  `{{_index}}`, `{{_key}}` and `{{_stage}}`. Names are sanitised and checked
-  for collisions before anything is queued. `prefix` is put in front of every
-  name exactly as written, so end it with `/` for a folder (`catalogue/`) or
-  with `-` for a name prefix.
+  `{{_index}}`, `{{_key}}` and `{{_stage}}`. `prefix` is in front of every name
+  exactly as written.
 
-### Preset stages
-
-A stage can run a studio preset instead of naming an operation and settings:
-
-```json
-{"stages": [{"preset": {"id": "custom/watercolor", "revision": 2},
-             "prompt": "a {{pose}} fox",
-             "axes": [{"name": "pose", "values": ["sitting", "running"]}]}]}
-```
-
-The set resolves the preset once, with the same resolver a single run uses,
-and writes the result into the stage: the kind it runs, the preset's settings
-and adapters as `params`, its composed prompt (the stage prompt fills
-`{{prompt}}` as written, so axis placeholders survive), its finishing and its
-validation policy. Omit `revision` for the latest; the snapshot pins the
-revision and definition hash it used, so a later preset edit never changes an
-existing set. Explicit stage `params`, `value_params`, a non-empty `finishing`
-and a non-empty `validation` override the preset's. Preview lists each preset
-stage under `presets` with its pinned revision, target and readiness. A preset
-that runs on the Remote GPU and would receive images needs
-`"allow_remote": true` on the stage, or the routing policy's permission to
-send inputs.
+A stage made from a studio preset holds the resolved settings, and names the
+preset's id, revision and definition hash under `preset`.
 
 ### Lifecycle
-
-```
-POST /api/variant-sets/preview   {"recipe": {...}, "limit": 100}
-```
-
-`preview` returns every combination with its effective prompt, seed and output
-name, plus collisions, warnings, and an `eta` (`seconds`, `confidence`,
-`label`) once three comparable jobs of that kind exist. For example, it warns
-about an axis that changes nothing, or a stage that needs the Remote GPU while
-it is offline. It creates nothing.
-
-```
-POST /api/variant-sets
-{"recipe": {...}, "name": "Spring colourways", "request_id": "...",
- "collection": {"mode": "new"}}
-```
-
-This creates the set and queues its first stage. You can pass `recipe_id` (a
-saved recipe) instead of `recipe`, and `sources` replaces the recipe's
-sources, so one saved recipe can run on new material. `collection` takes a
-`mode` of `none`, `new` or `existing` (with an `id`). As in the editor, a set
-with any stage on the remote device is refused with 503 while no session host
-is connected. A
-resubmitted `request_id` always returns its existing set.
 
 ```
 GET /api/variant-sets/{id}/wait?timeout=30&items=true
@@ -690,13 +638,10 @@ Each item carries its `state`, `state_reason`, `values`, `key`, `job_id`,
 | `GET /api/variant-sets/{id}?items=true` | The set, its frozen `recipe` snapshot and its items |
 | `GET /api/variant-sets/{id}/items?stage=&state=&limit=&offset=` | Items, filtered and paged |
 | `GET /api/variant-sets/{id}/items/{item_id}` | One item with its job `params` |
-| `POST /api/variant-sets/{id}/retry` | Run failed and invalid items again (`{"include_canceled": true}` adds canceled ones). Succeeded items are never touched. |
-| `POST /api/variant-sets/{id}/items/{item_id}/rerun` | Run one variant again on purpose. `{"reseed": true}` gives a new seed; `{"cascade": true}` re-runs its descendants too. |
 | `POST /api/variant-sets/{id}/cancel` | Stop the remaining work; finished items keep their results |
-| `DELETE /api/variant-sets/{id}` | Remove the set record (cancel it first); its images stay in the library |
 | `GET /api/variant-sets/{id}/manifest` | The export manifest as JSON |
 | `POST /api/variant-sets/{id}/export` | `{"include_intermediate": false}` returns a ZIP of the succeeded outputs under their `output_name` paths, plus `wizards-brush-manifest.json` |
-| `GET /api/variant-sets/capabilities` | Operations, finishing processors, validators and limits available here |
+| `GET /api/variant-sets/capabilities` | Operations, finishing processors, validators and limits available here; `authoring` is false |
 
 The manifest follows the app's privacy setting. With embedded metadata off,
 prompts and settings are redacted from it, just as they are from exported
@@ -756,18 +701,13 @@ MCP: the `export` tool, actions `sprites_preview`, `sprites`, `artifact` and
 ## Recipes
 
 A Variant Set recipe is a saved definition of axes, templates and stages.
-Editing one never changes a set already made from it, because each set keeps
-its own snapshot. A saved generation recipe, which runs one ordinary job from
+It can be read, not changed, and each set keeps its own snapshot. A saved generation recipe, which runs one ordinary job from
 a short form, is a different resource: see [Saved recipes](#saved-recipes).
 
 | Route | Purpose |
 | --- | --- |
 | `GET /api/variant-recipes` | List recipes |
-| `POST /api/variant-recipes` | Create one: `{"name", "description", "recipe"}`. `sources` may be empty; supply them when you create the set. |
 | `GET /api/variant-recipes/{id}` | Read one |
-| `PUT /api/variant-recipes/{id}` | Replace one |
-| `POST /api/variant-recipes/{id}/clone` | Copy one |
-| `DELETE /api/variant-recipes/{id}` | Delete one |
 
 ## Preset requests and execution plans
 
@@ -1672,7 +1612,7 @@ attempts so far.
 ## Finishing and validation reference
 
 Finishing processors run in order after generation. They are available to any
-image job as `params.finish_steps` and to a Variant Set stage as `finishing`.
+image job as `params.finish_steps`; an archived Variant Set stage lists them as `finishing`.
 `GET /api/variant-sets/capabilities` lists them with their options and says
 whether each can run here.
 

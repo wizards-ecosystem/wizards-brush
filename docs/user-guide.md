@@ -30,8 +30,8 @@ preset, configure a graph or start a conversation.
   Use its existing download and bulk export controls. Trash still lets
   you restore items you previously deleted.
 - Old bookmarks and hand-offs still work. Links such as
-  `/?session=5&turn=2` open the same conversation and turn; all existing
-  API and MCP routes are unchanged.
+  `/?session=5&turn=2` open the same conversation and turn. API and MCP
+  requests for retired features answer HTTP 410 and say how to recover.
 
 A seed makes a workflow repeatable only when the model and effective settings
 also match. Reuse from the asset inspector restores the recorded values; values
@@ -39,7 +39,7 @@ that no longer exist are surfaced rather than silently substituted.
 
 ## Conversations
 
-**Create** opens on your most recent conversation, with the list of
+**Workspaces -> Conversations** opens on your most recent conversation, with the list of
 conversations on the left (behind the clock button on a phone). Each one keeps
 every turn you made, and you can reopen it months later and carry on.
 
@@ -78,7 +78,7 @@ every turn you made, and you can reopen it months later and carry on.
 
 ## Start from an image
 
-The launcher groups workflows by what you already have:
+**Workspaces -> All processes and tools** lists a form for each of these:
 
 - **Remix an image** changes the whole composition while preserving influence from the source.
 - **Replace part of an image** uses a painted mask; only the selected region is regenerated.
@@ -103,8 +103,6 @@ double-underscore name to sample from a file in `wildcards/`. Manage those files
 from **Settings -> Wildcards**.
 
 Save useful prompt fragments as presets instead of copying entire workflows.
-X/Y Grid can compare prompt text or numeric controls across a repeatable matrix.
-Grid cells retain their effective parameters and seed derivation.
 
 ## Queue behavior
 
@@ -125,8 +123,7 @@ instead: one notice when the set settles, with its counts.
 
 **Collections -> Recipes** is a saved generation or edit: the settings you
 have now, plus the few fields a later run should ask for. It is not a variant
-set. The **Save as recipe** button on a variant set still saves that set's
-axes and template; the button on a generator saves this kind of recipe.
+set's recipe, which can only be read and downloaded.
 
 Open a generator, set it up, and choose **Save as recipe**. Check the fields
 the next run may change. Everything else stays as it was when you saved. A
@@ -144,32 +141,24 @@ the definition; jobs already queued stay in the queue.
 
 ## Existing variant sets
 
-Open **Workspaces → Batches, recipes and presets** to browse existing runs.
+Open **Workspaces -> Batches, recipes and presets** to browse existing runs.
 Download a set's frozen recipe as JSON or export its rendered output archive.
 The old new-set link opens a recovery page where you can download the exact
 unsaved browser draft. It does not alter that draft or queue work.
-The [Variant Sets API](api.md#variant-sets) remains available, and
+The [Variant Sets API](api.md#variant-sets) still reads, cancels and exports them, and
 [Brush 0.5.0](https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.5.0)
 still has the previous visual authoring interface.
 
-### Progress, retry and rerun
+### Progress
 
 The set page counts expected, done, running, queued, waiting, failed, invalid,
 blocked and canceled variants - for example 48 expected, 46 done, 1 failed,
 1 invalid - and lists every combination with its values, output, state, reason
 and validation.
 
-- **Retry failed** reruns only failed and invalid variants, from the exact
-  parameters that failed. Successful variants are never touched.
-- **Cancel remaining** stops queued and waiting variants; a running one stops
-  at its next step. Finished variants keep their results, and **Resume
-  canceled** picks the rest up again.
-- **Rerun** and **New seed** on a row run one variant again on purpose, even a
-  successful one. Earlier attempts stay in its history. In a staged set a rerun
-  leaves what later stages made from it as it is; **+ later stages** reruns the
-  variant and then everything derived from it.
-- **Retry** in the queue (**Models and hardware -> Queue**) for a failed child retries its variant, so the set
-  keeps tracking it.
+**Cancel remaining** stops queued and waiting variants; a running one stops at
+its next step. Finished variants keep their results. Retrying and rerunning are
+retired, and a canceled variant cannot be resumed.
 
 A derived stage shows what each variant was made from, and a long stage shows
 100 rows at a time.
@@ -181,9 +170,8 @@ gives `wood/red_matte.png`. `{{axis}}` is the value's identifier (lower case,
 hyphenated), `{{axis.value}}` the value as written, `/` makes a folder, and the
 extension comes from the file. A **prefix** is put in front of every name exactly
 as written: end it with `/` to make a folder (`catalogue/` gives
-`catalogue/wood/red_matte.png`) or with `-` for a name prefix. A blank template uses every axis and cannot
-collide. A template that would give two variants one name is refused before
-anything runs, and names cannot leave the export folder.
+`catalogue/wood/red_matte.png`) or with `-` for a name prefix. A blank template
+uses every axis.
 
 **Export ZIP** holds every successful output of the final stage under its name,
 plus `wizards-brush-manifest.json`: the set and its recipe snapshot, and for each
@@ -196,7 +184,7 @@ names; export names apply only inside the archive.
 ### Restarts
 
 Sets survive restarts. Queued variants resume on their lanes. A variant that was
-running is canceled with "interrupted by restart" and can be retried. A variant
+running is canceled with "interrupted by restart". A variant
 that finished while the app was stopping is settled at startup, and a derived
 stage continues from it.
 
@@ -273,25 +261,24 @@ switches between small faces only (the default) and every face. A
 conversation turn with a character whose trained adapter applies turns it on
 by itself; `face_detail: false` in the turn's settings turns that off.
 Upscaling is tiled and local CPU work is capped so finishing does not monopolize
-the workstation. Any image generation and every variant set stage can add
+the workstation. Any image generation can add
 further named steps, such as background removal to a real PNG alpha channel and
 resizing to an exact canvas; they are recorded in the same processing history.
 
-**Create -> Tools -> Background** runs the background matte (BiRefNet-lite, MIT) on an
+**Tools -> Background** in **All processes and tools** runs the background matte (BiRefNet-lite, MIT) on an
 image you already have: **Cut out the subject** saves a transparent PNG, and
 **Mask the subject** or **Mask the background** saves a mask (white = change)
-for inpainting or a variant set. Viewers show transparency on a checkerboard.
+for inpainting. Viewers show transparency on a checkerboard.
 
 ## Scripting and the API
 
 Everything here is also available over HTTP, and the interface is one client of
 that API. The [API guide](api.md) covers bringing images in, queuing any
-generator or tool, waiting for results and running variant sets from a script.
+generator or tool, and waiting for results from a script.
 
 To see the request for what is on screen, use **Copy as** (the copy icon at
 the top of any generator's panel). It offers the job API `curl` command, an
-MCP `generate` or `edit` call. **Copy API request** in the variant set editor copies
-the set as `curl`.
+MCP `generate` or `edit` call.
 
 ## Remote GPU
 

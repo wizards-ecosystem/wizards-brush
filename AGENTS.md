@@ -347,8 +347,7 @@
   in `docs/api.md` - a test. `scripts/api_example.py` is run by the
   suite through the real queue, so a breaking API change fails it. The remote device is
   gated on the live host via `remote_gpu_client.remote_gpu_status()` (re-checks its health
-  when the answer is older than 15 s): unavailable in `/kinds`, 503 on submit, a preview
-  warning and a refused Variant Set create. The suite treats a host as connected
+  when the answer is older than 15 s): unavailable in `/kinds`, 503 on submit. The suite treats a host as connected
   (conftest `_remote_gpu_answers`); request `remote_gpu_offline` to test the opposite
 - `backend/app/discovery.py` - public, **data-free** self-description outside `/api`:
   `/llms.txt` (a guide addressed to the live base URL, then `docs/api.md` with its relative
@@ -430,7 +429,7 @@
   fix button, and a 409 `correction_limit` is shown verbatim
 - `frontend/src/lib/generators.ts` - GEN_TO_SPEC / laneOf / HIDE_KEYS shared maps; `lib/jobEvents.ts` - pure WS reducer (previews kept OUT of the jobs map)
 - **The shell.** `components/shell/navigation.ts` `NAVIGATION` is the one list of
-  destinations (Create, Library, Characters, Collections, Models and hardware, Settings);
+  destinations (Studio, Library, Workspaces, Settings);
   the desktop rail and the mobile bar both render it, and each section's tabs live beside
   it. URLs are built only through `routes/paths.ts` `paths`. A moved page adds a
   `LEGACY_REDIRECTS` row (query, hash and navigation state ride through; a classic form's
@@ -443,8 +442,8 @@
   with numbers behind a disclosure. `lib/characterHandoff.ts` is the one shape passed to
   Create in router state. Generic sets keep the older page at `/characters/sets`
 - `frontend/src/pages/Create.tsx` + `components/create/` - the conversation workspace at
-  `/` (the Studio moved to `/create/studio`; a Studio hand-over sent to `/` is passed on by
-  `App.tsx` `CreateHome`). `lib/intent.ts` `assembleTurn` is **the one place** a turn's
+  `/create/conversations` (`/` is `pages/LocalStudio.tsx`; an old conversation link or
+  hand-over sent to `/` is passed on by `App.tsx` `Home`). `lib/intent.ts` `assembleTurn` is **the one place** a turn's
   `{text, intent, state}` is built from composer state and the inherited state: only real
   changes are sent, clears as `null`, a replaced role leaves `keep`, and a variations turn's
   model text is `intent.prompt` (its `text` is never sent to the model). A planner fills the

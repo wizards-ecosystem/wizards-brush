@@ -139,10 +139,10 @@ or exporting them; a contact sheet can hide small-face and hand defects.
 A new character foundation needs both close face views and full-body views,
 with consistent proportions, neutral lighting and simple clothing. Keep
 accessories and outfits separate from identity. When redesigning, review
-the candidate before replacing the existing references or training an
-adapter: matching a flawed draft more closely is not an improvement.
+the candidate before replacing the existing references: matching a
+flawed draft more closely is not an improvement.
 Use fresh scenes, expressions, hairstyles and outfits to check a chosen
-foundation, keeping some prompts and references out of training and tuning.
+foundation, keeping some prompts and references out of tuning.
 
 For a new scene, start with a clear face view and a full-body view. Specify
 framing, the action of each visible hand and where objects touch. Inspect the
@@ -254,7 +254,7 @@ then any Host that presents the token is accepted. See
 | `training` | Read or explicitly delete archived character adapter training runs. |
 | `presets` | Versioned studio presets: list, get, revisions, save, update, clone, archive. |
 | `recipes` | Saved recipes: list, get, save. Run one with `run`. |
-| `variant_set` | Batches over named axes: preview, create, status, cancel, retry, rerun one item. |
+| `variant_set` | Archived batches over named axes: status, and cancel while one still runs. |
 | `export` | Save images into a folder on this machine; sprite sheets and atlases from a variant set as artifacts. |
 | `canvas` | Layered canvas documents: list, get, create, save, flatten, add a layer. |
 
@@ -609,15 +609,13 @@ A recipe is one kind's settings frozen with a few exposed fields. Its
 ### variant_set
 
 ```json
-{"action": "create", "body": {"name": "Animals", "request_id": "animals-2026-12-12",
- "recipe": {"stages": [{"preset": {"id": "custom/storybook"}, "prompt": "a {{animal}}",
- "axes": [{"name": "animal", "values": ["fox", "owl"]}]}]}}}
+{"action": "status", "variant_set": 12, "items": true}
 ```
 
-`preview` shows every variant and its readiness without side effects.
 `status` waits up to `timeout` seconds (at most 60); `items: true` lists
-them. `cancel`, `retry {include_canceled}` and `rerun_item {reseed, cascade}`
-with `item`. See [Variant Sets](api.md#variant-sets).
+the variants. `cancel` stops a batch that is still running. `create`,
+`preview`, `retry` and `rerun_item` are retired and answer
+`variant_authoring_retired`. See [Variant Sets](api.md#variant-sets).
 
 ### export
 

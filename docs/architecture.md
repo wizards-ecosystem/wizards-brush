@@ -108,8 +108,9 @@ through the real queue.
 
 ## Variant Sets
 
-A Variant Set turns source material, named axes and one template into a durable
-set of ordinary jobs. It adds no image-generation path and no job status.
+A Variant Set turned source material, named axes and one template into a durable
+set of ordinary jobs. New sets, retries and reruns are retired; what follows
+still drains, restores, cancels and exports the sets that exist.
 
 ```text
 recipe (definition) --compile against the live registry--> set snapshot
@@ -150,7 +151,7 @@ restart: reconcile_orphans -> resume_queued -> variant_sets.reconcile_all
 `backend/app/finishing.py` is a registry of named processors behind the
 `finish_steps` control (type `finishing`, which carries the processor catalogue)
 that inline finishing runs after the unchanged `finish` preset. Any image
-generator offers it; a Variant Set stage sets its own list instead. Built-ins are exact resize, alpha-preserving upscale and face restore,
+generator offers it; an archived Variant Set stage has its own list instead. Built-ins are exact resize, alpha-preserving upscale and face restore,
 and background removal (`generators/matting.py`: BiRefNet-lite as an ONNX graph,
 fetched once at a pinned commit and SHA-256). `backend/app/validators/` is a
 registry of deterministic Pillow-only checks returning pass/warn/fail with
@@ -178,14 +179,10 @@ aliases rather than renames.
 New schema changes are append-only migration modules. New model rows belong in
 the lane-scoped variant catalogue.
 
-Variant Sets extend in four places without a schema change. A new operation is a
-row in `variant_sets/operations.py` over an existing job kind. A finishing step
-is one `finishing.register()` call. A validation check is one
-`validators.register()` call; checks receive the asset and its source asset ids,
-so a similarity check over the stored CLIP embeddings can be added later. Masks
-are image assets with the `mask` generator, which recipes reference by id; the
-matte tool is one producer, and a future segmentation tool only has to save
-one. A new tool is one `TOOLS` entry plus a `JobKind`; the job API, its schema
+A finishing step is one `finishing.register()` call. A validation check is one
+`validators.register()` call; checks receive the asset and its source asset ids.
+Masks are image assets with the `mask` generator.
+A new tool is one `TOOLS` entry plus a `JobKind`; the job API, its schema
 and the rerun path follow from it. New third-party reuse must be checked against
 the Apache-2.0 boundary and recorded in `NOTICE` and the exploration ledger.
 
