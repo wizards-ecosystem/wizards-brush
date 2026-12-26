@@ -165,7 +165,8 @@ The local lane ships with an intentionally small public profile:
 The optional Remote GPU lane supports large image, editing, and video models on
 a machine you own or are explicitly authorized to expose. It is not a hosted
 service. Secrets are never baked into the session host image; they arrive as
-and reports a build fingerprint so a stale host is visible.
+environment variables when the host starts. The host reports a build
+fingerprint, so a stale one is visible.
 
 A session host is this app started with `SESSION_HOST=true`, from the
 container image or a checkout on a compatible Linux GPU runtime. Any model or

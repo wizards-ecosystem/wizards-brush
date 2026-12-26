@@ -15,6 +15,8 @@ Use the shortest guide that answers the question in front of you.
 | [Network security](network-security.md) | Localhost, authenticated LAN access, TLS, CORS, and scoped WSL firewall rules |
 | [Model licenses](model-licenses.md) | Software-versus-weight licensing and the audited model catalogue |
 | [Remote GPU](remote-gpu.md) | Running the optional session host on hardware you operate |
+| [Runpod](runpod.md) and [Colab](colab.md) | Renting a session host by the second, what it costs, and how it stops |
+| [Training](training.md) | Training a character adapter, how a run is judged, and what it costs |
 | [Release checklist](release-checklist.md) | Maintainer gate before a public tag or visibility change |
 | [Exploration ledger](exploration-mining-ledger.md) | Provenance and clean-room decisions from upstream research |
 

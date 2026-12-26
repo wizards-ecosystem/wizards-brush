@@ -187,13 +187,6 @@ def require_video_output_space(
         raise RuntimeError("Not enough free disk space for video processing")
 
 
-def last_frame_png_b64(src: bytes | Path) -> str:
-    """Base64 form of last_frame_png — for callers shipping it in a JSON body."""
-    import base64
-
-    return base64.b64encode(last_frame_png(src)).decode()
-
-
 def last_frame_png(src: bytes | Path) -> bytes:
     """Return the last frame of an mp4 clip as PNG bytes (for I2V chaining).
     Accepts raw bytes or a path — pass the path when the file is already on disk

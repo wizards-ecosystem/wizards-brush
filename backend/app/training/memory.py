@@ -24,23 +24,3 @@ def peak_rss_gb() -> float | None:
     """The process's high-water resident set (VmHWM), in GiB."""
     kib = _status_kib("VmHWM")
     return None if kib is None else round(kib * 1024 / _GIB, 2)
-
-
-def rss_gb() -> float | None:
-    kib = _status_kib("VmRSS")
-    return None if kib is None else round(kib * 1024 / _GIB, 2)
-
-
-def available_gb() -> float | None:
-    """MemAvailable from /proc/meminfo, in GiB."""
-    try:
-        text = Path("/proc/meminfo").read_text()
-    except OSError:
-        return None
-    for line in text.splitlines():
-        if line.startswith("MemAvailable:"):
-            try:
-                return round(int(line.split()[1]) * 1024 / _GIB, 2)
-            except (IndexError, ValueError):
-                return None
-    return None

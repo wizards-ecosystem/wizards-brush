@@ -1,10 +1,10 @@
-"""Failure classification: OOM detection without torch, the invert-the-catch
-idiom, actionable tips, and GPU recovery decisions."""
+"""Failure classification: OOM detection without torch, actionable tips, and GPU
+recovery decisions."""
 from __future__ import annotations
 
 import pytest
 
-from backend.app.errors import clears_gpu, is_oom, raise_non_oom, tip_for
+from backend.app.errors import clears_gpu, is_oom, tip_for
 
 
 class FakeCudaOOM(Exception):
@@ -33,28 +33,6 @@ def test_ordinary_errors_are_not_oom():
     assert not is_oom(ValueError("bad model id"))
     assert not is_oom(RuntimeError("mat1 and mat2 shapes cannot be multiplied"))
     assert not is_oom(FileNotFoundError("model_index.json"))
-
-
-def test_raise_non_oom_lets_memory_failures_through():
-    raise_non_oom(RuntimeError("CUDA out of memory"))  # returns, does not raise
-
-
-def test_raise_non_oom_reraises_everything_else():
-    """The bug this exists to stop: a typo in a model id silently degrading to a
-    slower path, with the real error never surfacing."""
-    original = ValueError("Tongyi-MAI/Z-Image-Trubo does not exist")
-    with pytest.raises(ValueError, match="Trubo"):
-        raise_non_oom(original)
-
-
-def test_raise_non_oom_preserves_the_original_exception():
-    original = KeyError("transformer")
-    try:
-        raise_non_oom(original)
-    except KeyError as caught:
-        assert caught is original, "the original traceback must survive"
-    else:
-        pytest.fail("should have re-raised")
 
 
 @pytest.mark.parametrize(("exc", "expect"), [

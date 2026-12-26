@@ -1,25 +1,12 @@
 """Failure classification: what went wrong, what to tell the user, what to do.
 
-Three jobs, deliberately in one small torch-free module so the queue, the
+Two jobs, deliberately in one small torch-free module so the queue, the
 routers and the generators can all reach it without dragging in the heavy stack.
 
 **Classification.** `is_oom()` recognises a memory failure without importing
 torch, by walking the exception's class hierarchy for the name rather than the
 class object. That keeps this module importable in the torch-free CI job, which
 is where most of the tests for it actually run.
-
-**The invert-the-catch idiom.** `raise_non_oom()` turns a broad `except` into a
-narrow one after the fact:
-
-    try:
-        pipe = load_quantized()
-    except Exception as e:
-        raise_non_oom(e)          # a typo in a model id gets re-raised here
-        pipe = load_plain()       # only genuine memory pressure degrades
-
-Before this existed, the quantization fallback in local_image caught everything,
-so a wrong model id looked exactly like a card that was too small and the real
-error never surfaced.
 
 **Guidance.** `tip_for()` maps a failure to one sentence a user can act on. The
 traceback is still recorded; it just stops being the whole message.
@@ -110,17 +97,6 @@ def is_oom(e: BaseException) -> bool:
             or "cuda oom" in msg
             or "cublas_status_alloc_failed" in msg
             or "not enough memory" in msg)
-
-
-def raise_non_oom(e: BaseException) -> None:
-    """Re-raise unless `e` is a memory failure.
-
-    Call this as the first statement of an `except Exception` block whose only
-    purpose is to degrade under memory pressure. Anything else propagates
-    untouched, with its original traceback.
-    """
-    if not is_oom(e):
-        raise e
 
 
 def _rule(pattern: str | None, tip: str, *, oom: bool = False, clears_gpu: bool = False,

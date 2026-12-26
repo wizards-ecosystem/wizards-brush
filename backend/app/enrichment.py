@@ -64,10 +64,6 @@ def start() -> None:
             threading.Thread(target=_worker, daemon=True, name="enrichment").start()
 
 
-def backlog() -> int:
-    return _Q.qsize()
-
-
 def _worker() -> None:
     from .queue import hub
 

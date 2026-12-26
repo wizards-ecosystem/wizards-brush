@@ -353,13 +353,13 @@ def test_candidates_tell_a_near_copy_from_general_agreement():
 
 
 def test_calibration_reports_what_it_achieved_on_this_data():
-    separable = ev.calibrate([0.8, 0.7, 0.75], [0.1, 0.2, 0.3])
+    _, separable = ev.calibrate([0.8, 0.7, 0.75], [0.1, 0.2, 0.3])
     assert separable["false_accept_rate"] == 0 and separable["false_reject_rate"] == 0
     assert 0.3 < separable["threshold"] <= 0.7
-    overlap = ev.calibrate([0.9, 0.8, 0.5, 0.4], [0.6, 0.3, 0.2, 0.1])
+    _, overlap = ev.calibrate([0.9, 0.8, 0.5, 0.4], [0.6, 0.3, 0.2, 0.1])
     assert overlap["threshold"] == 0.4
     assert (overlap["false_accept_rate"], overlap["false_reject_rate"]) == (0.25, 0.0)
-    strict = ev.calibrate([0.9, 0.8, 0.5, 0.4], [0.6, 0.3, 0.2, 0.1], max_false_accept=0.0)
+    _, strict = ev.calibrate([0.9, 0.8, 0.5, 0.4], [0.6, 0.3, 0.2, 0.1], max_false_accept=0.0)
     assert strict["threshold"] == 0.8 and strict["false_reject_rate"] == 0.5
     with pytest.raises(ValueError):
         ev.calibrate([0.5], [])

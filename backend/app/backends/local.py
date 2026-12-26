@@ -80,10 +80,6 @@ class LocalBackend(Backend):
             feats.add("controlnet")
         return frozenset(feats)
 
-    def has_resource(self, digest: str) -> bool:
-        """Everything on this machine is already here."""
-        return True
-
 
 # Probed once, in the background, and cached. None means "not probed yet".
 #

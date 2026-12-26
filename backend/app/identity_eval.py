@@ -229,20 +229,15 @@ def candidate_scores(references: Sequence[Any], reference_labels: Sequence[str],
 
 
 def calibrate(genuine: Sequence[float], impostor: Sequence[float],
-              *, max_false_accept: float | None = None) -> dict[str, Any]:
-    """An empirical accept threshold separating genuine from impostor scores.
+              *, max_false_accept: float | None = None) -> tuple[float, dict[str, Any]]:
+    """An empirical accept threshold separating genuine from impostor scores,
+    exact for deciding and with a rounded summary for reporting.
 
     Accept means score >= threshold. With `max_false_accept` the threshold is
     the lowest one whose false-accept rate stays within it; otherwise the one
     minimising the larger of the two error rates (the equal-error point), then
     their sum.
     """
-    _, summary = _calibrate(genuine, impostor, max_false_accept=max_false_accept)
-    return summary
-
-
-def _calibrate(genuine: Sequence[float], impostor: Sequence[float], *,
-               max_false_accept: float | None) -> tuple[float, dict[str, Any]]:
     g = [float(s) for s in genuine]
     i = [float(s) for s in impostor]
     if not g or not i:
@@ -359,8 +354,8 @@ def report(references: Sequence[FaceScan], candidates: Sequence[FaceScan] = (),
         out["threshold"] = None
         out["threshold_note"] = "no impostor face could be scored"
         return out
-    cutoff, out["threshold"] = _calibrate(leave_one_out(ref_vectors), impostor_sims,
-                                         max_false_accept=max_false_accept)
+    cutoff, out["threshold"] = calibrate(leave_one_out(ref_vectors), impostor_sims,
+                                        max_false_accept=max_false_accept)
     out["threshold"]["genuine_source"] = "reference leave-one-out similarities"
     if math.isfinite(cutoff):
         for candidate, entry in zip(candidates, out["candidates"]["images"], strict=True):

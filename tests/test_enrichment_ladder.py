@@ -65,7 +65,6 @@ def test_identical_bytes_share_one_content_row(asset, client):
     enrichment._attach_hash(asset.id, Path(asset.path))
     enrichment._attach_hash(twin.id, twin_path)
     assert db.get_asset(asset.id).content_id == db.get_asset(twin.id).content_id
-    assert db.duplicate_ids(asset.id) == [twin.id]
 
 
 def test_duplicate_counts_are_answered_in_one_query(asset, client):

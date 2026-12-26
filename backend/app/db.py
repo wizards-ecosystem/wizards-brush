@@ -1186,26 +1186,6 @@ def content_of(asset_id: int) -> AssetContent | None:
         return s.get(AssetContent, a.content_id)
 
 
-def duplicate_ids(asset_id: int) -> list[int]:
-    """Ids of other live assets whose bytes are identical to this one's.
-
-    Empty when the asset has no content row yet (older rows are hashed in the
-    background) or when nothing else shares it.
-    """
-    with session() as s:
-        a = s.get(Asset, asset_id)
-        if a is None or a.content_id is None:
-            return []
-        rows = s.exec(
-            select(Asset.id)
-            .where(Asset.content_id == a.content_id,
-                   Asset.id != asset_id,
-                   Asset.deleted_at.is_(None))  # type: ignore[union-attr]
-            .order_by(Asset.id)  # type: ignore[arg-type]
-        )
-        return [int(i) for i in rows if i is not None]
-
-
 def duplicate_counts(asset_ids: list[int]) -> dict[int, int]:
     """asset_id -> how many live assets share its bytes (including itself).
 
@@ -1264,9 +1244,8 @@ def sibling_assets(job_id: int | None, *, limit: int = 64) -> list[Asset]:
 def path_is_shared(asset_id: int) -> bool:
     """Whether another live asset row points at the same file on disk.
 
-    The guard on unlinking. Distinct from `duplicate_ids`, which answers the
-    different question of which assets have identical *bytes* — those live in
-    separate files and each owns its own.
+    The guard on unlinking. Assets with identical bytes but separate files each
+    own their file.
 
     A row already soft-deleted does not count as a holder: it is either being
     purged in this same pass or is itself scheduled for one.
