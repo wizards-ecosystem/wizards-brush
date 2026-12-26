@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -304,6 +304,107 @@ describe("the Studio", () => {
     await user.click(screen.getByRole("button", { name: "Undo preset switch" }));
     expect(await screen.findByTestId("preset-name")).toHaveTextContent("Storybook");
     expect(screen.getByTestId("customized")).toBeInTheDocument();
+  });
+
+  it("keeps edits and a revoked remote permission while another preset loads", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({
+        ...emptyDraft(),
+        presetId: "custom/storybook",
+        revision: 2,
+        prompt: "before",
+        allowRemote: true,
+      }),
+    );
+    renderStudio();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Generate" })).toBeEnabled());
+    let finish!: () => void;
+    mocks.studioPreset.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ ...presets[1], definition: definitions["curated/fast"] });
+        }),
+    );
+    await user.selectOptions(screen.getByRole("combobox", { name: "Preset" }), "curated/fast");
+    const prompt = screen.getByLabelText("Prompt");
+    await user.type(prompt, " plus edits");
+    await user.click(screen.getByRole("checkbox", { name: /Allow remote use/ }));
+    expect(screen.getByRole("button", { name: "Generate" })).toBeDisabled();
+    await user.click(prompt);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(mocks.submitPlan).not.toHaveBeenCalled();
+    await act(async () => finish());
+    await waitFor(() => expect(screen.getByTestId("preset-name")).toHaveTextContent("Fast general"));
+    expect(prompt).toHaveValue("before plus edits");
+    expect(screen.getByRole("checkbox", { name: /Allow remote use/ })).not.toBeChecked();
+    expect(JSON.parse(localStorage.getItem(DRAFT_KEY)!)).toMatchObject({
+      presetId: "curated/fast",
+      prompt: "before plus edits",
+      allowRemote: false,
+    });
+    const generate = screen.getByRole("button", { name: "Generate" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    await user.click(generate);
+    expect(mocks.submitPlan).toHaveBeenCalledTimes(1);
+    expect(mocks.submitPlan.mock.calls[0][0]).toMatchObject({
+      preset_id: "curated/fast",
+      prompt: "before plus edits",
+    });
+    expect(mocks.submitPlan.mock.calls[0][0]).not.toHaveProperty("allow_remote");
+    await user.click(screen.getByRole("button", { name: "Undo preset switch" }));
+    await waitFor(() => expect(screen.getByTestId("preset-name")).toHaveTextContent("Storybook"));
+    expect(prompt).toHaveValue("before plus edits");
+    expect(screen.getByRole("checkbox", { name: /Allow remote use/ })).not.toBeChecked();
+  });
+
+  it("rechecks only the chosen accepted job after switching presets", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({
+        ...emptyDraft(),
+        presetId: "custom/storybook",
+        revision: 2,
+        prompt: "retained",
+        allowRemote: true,
+      }),
+    );
+    mocks.submitPlan.mockResolvedValue({ job_id: 31, job_ids: [31, 32], duplicate: false });
+    const reads = new Map<number, number>();
+    mocks.waitJob.mockImplementation(async (id: number) => {
+      reads.set(id, (reads.get(id) ?? 0) + 1);
+      if (reads.get(id) === 1) throw new Error("Temporary read failure");
+      return {
+        settled: true,
+        job: { id, status: "done" },
+        assets: [{ id: 100, kind: "image", url: "/synthetic.png", filename: "recovered.png" }],
+      };
+    });
+    renderStudio();
+    const generate = screen.getByRole("button", { name: "Generate" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    await user.click(generate);
+    await waitFor(() => expect(mocks.waitJob).toHaveBeenCalledTimes(2));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Preset" }), "curated/fast");
+    await waitFor(() => expect(screen.getByTestId("preset-name")).toHaveTextContent("Fast general"));
+    await user.click(screen.getByRole("checkbox", { name: /Allow remote use/ }));
+    await user.click(screen.getByRole("button", { name: "Undo preset switch" }));
+    await waitFor(() => expect(screen.getByTestId("preset-name")).toHaveTextContent("Storybook"));
+    await user.click(screen.getByRole("button", { name: "Refresh result for job #31" }));
+    expect(await screen.findByRole("img", { name: "recovered.png" })).toBeVisible();
+    expect(reads).toEqual(
+      new Map([
+        [31, 2],
+        [32, 1],
+      ]),
+    );
+    expect(mocks.submitPlan).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Refresh result for job #31" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh result for job #32" })).toBeVisible();
+    expect(screen.getByRole("checkbox", { name: /Allow remote use/ })).not.toBeChecked();
+    expect(screen.getByLabelText("Prompt")).toHaveValue("retained");
   });
 
   it("offers an upgrade when the preset has a newer revision, as a separate step", async () => {

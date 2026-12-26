@@ -24,21 +24,25 @@ export function Studio() {
   const location = useLocation();
   const navigate = useNavigate();
   const [initial] = useState(() => loadDraft(localStorage));
-  const [draft, setDraft] = useState(initial.draft);
+  const [{ draft, undo }, setEditor] = useState<{
+    draft: StudioDraft;
+    undo: { draft: StudioDraft; dropped: string[] } | null;
+  }>({ draft: initial.draft, undo: null });
+  const [choosing, setChoosing] = useState<string | null>(null);
   const [presets, setPresets] = useState<PresetSummary[] | null>(null);
   const [definition, setDefinition] = useState<PresetRead | null>(null);
-  const [undo, setUndo] = useState<{ draft: StudioDraft; dropped: string[] } | null>(null);
   const [error, setError] = useState("");
   const [ids, setIds] = useState<number[]>([]);
   const selecting = useRef(0);
   const request = toRequest(draft);
   const run = usePreparedRun(request);
-  const results = useSessionResults(ids);
   const current =
     definition?.id === draft.presetId && definition?.revision === draft.revision ? definition : null;
   const summary = presets?.find((preset) => preset.id === draft.presetId) ?? current;
   const handed = location.state as { presetId?: string; revision?: number } | null;
-  const update = (changes: Partial<StudioDraft>) => setDraft((previous) => ({ ...previous, ...changes }));
+  const pendingPreset = choosing ?? handed?.presetId ?? null;
+  const update = (changes: Partial<StudioDraft>) =>
+    setEditor((previous) => ({ ...previous, draft: { ...previous.draft, ...changes } }));
 
   useEffect(() => {
     saveDraft(localStorage, draft);
@@ -69,15 +73,20 @@ export function Studio() {
 
   useEffect(() => {
     if (!handed?.presetId) return;
+    const attempt = ++selecting.current;
     let active = true;
     api.studioPreset(handed.presetId, handed.revision).then(
       (picked) => {
-        if (!active) return;
+        if (!active || attempt !== selecting.current) return;
         setDefinition(picked);
-        setDraft((previous) => switchPreset(previous, picked).draft);
+        setEditor((previous) => ({ draft: switchPreset(previous.draft, picked).draft, undo: null }));
         navigate(paths.studio, { replace: true, state: null });
       },
-      (err) => active && setError(String(err)),
+      (err) => {
+        if (!active || attempt !== selecting.current) return;
+        setError(String(err));
+        navigate(paths.studio, { replace: true, state: null });
+      },
     );
     return () => {
       active = false;
@@ -86,16 +95,21 @@ export function Studio() {
 
   async function choose(id: string, revision?: number) {
     const attempt = ++selecting.current;
+    setChoosing(id);
+    if (handed?.presetId) navigate(paths.studio, { replace: true, state: null });
     setError("");
     try {
       const picked = await api.studioPreset(id, revision);
       if (attempt !== selecting.current) return;
-      const next = switchPreset(draft, picked);
-      setUndo(draft.presetId ? { draft, dropped: next.dropped } : null);
       setDefinition(picked);
-      setDraft(next.draft);
+      setEditor(({ draft }) => {
+        const next = switchPreset(draft, picked);
+        return { draft: next.draft, undo: draft.presetId ? { draft, dropped: next.dropped } : null };
+      });
     } catch (err) {
       if (attempt === selecting.current) setError(String(err));
+    } finally {
+      if (attempt === selecting.current) setChoosing(null);
     }
   }
 
@@ -107,13 +121,13 @@ export function Studio() {
         new Set([...previous, ...(submitted.job_ids?.length ? submitted.job_ids : [submitted.job_id])]),
       ),
     );
-    if (draft.seed == null) run.newSeed();
+    if (submitted.currentDraft && draft.seed == null) run.newSeed();
   }
 
   const changed = customizations(draft);
   const styles = current?.definition.prompt?.styles ?? [];
   const pickedStyles = draft.styles ?? current?.definition.prompt?.default_styles ?? [];
-  const ready = run.canSubmit && !!draft.prompt.trim() && current !== null;
+  const ready = pendingPreset === null && run.canSubmit && !!draft.prompt.trim() && current !== null;
 
   return (
     <div className="mx-auto max-w-5xl space-y-4 p-4 sm:p-8">
@@ -159,7 +173,7 @@ export function Studio() {
           <span className="label">Preset</span>
           <select
             className="input mt-1"
-            value={draft.presetId ?? ""}
+            value={pendingPreset ?? draft.presetId ?? ""}
             onChange={(event) => void choose(event.target.value)}
           >
             <option value="" disabled>
@@ -175,6 +189,7 @@ export function Studio() {
             ))}
           </select>
         </label>
+        {pendingPreset && <p role="status">Loading preset…</p>}
         {summary && (
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span data-testid="preset-name">{summary.name}</span>
@@ -204,8 +219,13 @@ export function Studio() {
               type="button"
               className="underline"
               onClick={() => {
-                setDraft(undo.draft);
-                setUndo(null);
+                selecting.current++;
+                setChoosing(null);
+                if (handed?.presetId) navigate(paths.studio, { replace: true, state: null });
+                setEditor((previous) => ({
+                  draft: { ...undo.draft, allowRemote: undo.draft.allowRemote && previous.draft.allowRemote },
+                  undo: null,
+                }));
               }}
             >
               Undo preset switch
@@ -215,7 +235,11 @@ export function Studio() {
         {changed.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span data-testid="customized">Saved overrides: {changed.join(", ")}</span>
-            <Button type="button" size="sm" onClick={() => setDraft((previous) => resetToPreset(previous))}>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setEditor((previous) => ({ ...previous, draft: resetToPreset(previous.draft) }))}
+            >
               Reset to preset
             </Button>
           </div>
@@ -312,37 +336,54 @@ export function Studio() {
         <Link to={paths.library} className="text-sm underline">
           Open Library
         </Link>
-        {ids.map((id) => {
-          const result = results[id];
-          if (!result?.settled)
-            return (
-              <p key={id} role="status" className="text-sm text-fg-muted">
-                Job #{id} is queued or running.
-              </p>
-            );
-          if (result.job.status === "error" || result.job.status === "canceled")
-            return (
-              <p key={id} role="alert" data-testid="session-failures" className="text-sm text-danger">
-                #{id} {result.job.status === "error" ? "failed" : "canceled"}:{" "}
-                {result.job.tip || result.job.error.split("\n", 1)[0] || result.job.message}
-              </p>
-            );
-          return result.assets.map((asset) => (
-            <figure key={asset.id} className="space-y-2">
-              {asset.kind === "video" ? (
-                <video className="max-h-96" controls src={asset.url} />
-              ) : (
-                <img className="max-h-96 object-contain" alt={asset.filename} src={asset.url} />
-              )}
-              <figcaption>
-                <a href={asset.url} className="btn" download={asset.filename}>
-                  Download
-                </a>
-              </figcaption>
-            </figure>
-          ));
-        })}
+        {ids.map((id) => (
+          <PresetJobResult key={id} id={id} />
+        ))}
       </section>
     </div>
   );
+}
+
+function PresetJobResult({ id }: { id: number }) {
+  const [refresh, setRefresh] = useState(0);
+  const result = useSessionResults([id], refresh)[id];
+  if (!result?.settled) {
+    return (
+      <div className="flex items-center gap-2">
+        <p role="status" className="text-sm text-fg-muted">
+          Job #{id} {result ? "is queued or running" : "is waiting for a status update"}.
+        </p>
+        <Button
+          type="button"
+          size="sm"
+          aria-label={`Refresh result for job #${id}`}
+          onClick={() => setRefresh((version) => version + 1)}
+        >
+          Refresh result
+        </Button>
+      </div>
+    );
+  }
+  if (result.job.status === "error" || result.job.status === "canceled") {
+    return (
+      <p role="alert" data-testid="session-failures" className="text-sm text-danger">
+        #{id} {result.job.status === "error" ? "failed" : "canceled"}:{" "}
+        {result.job.tip || result.job.error.split("\n", 1)[0] || result.job.message}
+      </p>
+    );
+  }
+  return result.assets.map((asset) => (
+    <figure key={asset.id} className="space-y-2">
+      {asset.kind === "video" ? (
+        <video className="max-h-96" controls src={asset.url} />
+      ) : (
+        <img className="max-h-96 object-contain" alt={asset.filename} src={asset.url} />
+      )}
+      <figcaption>
+        <a href={asset.url} className="btn" download={asset.filename}>
+          Download
+        </a>
+      </figcaption>
+    </figure>
+  ));
 }

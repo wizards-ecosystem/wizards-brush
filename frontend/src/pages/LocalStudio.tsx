@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, markUsed } from "../api/client";
 import type { Asset, Operation, PlanRequest, TargetsView } from "../api/types";
@@ -25,6 +25,7 @@ export function LocalStudio() {
   const [sourceError, setSourceError] = useState("");
   const [uploading, setUploading] = useState(false);
   const [picking, setPicking] = useState(false);
+  const latestAttempt = useRef({ image: 0, video: 0 });
   const [jobs, setJobs] = useState<Partial<Record<Media, number>>>({});
 
   useEffect(() => {
@@ -69,7 +70,8 @@ export function LocalStudio() {
   const run = usePreparedRun(request);
   const sending = run.state.submit.status === "submitting";
   const jobIds = Object.values(jobs);
-  const jobView = useSessionResults(jobIds);
+  const [resultRefresh, setResultRefresh] = useState(0);
+  const jobView = useSessionResults(jobIds, resultRefresh);
   const latestJob = jobs[media];
   const result = latestJob === undefined ? null : jobView[latestJob];
   const pending = jobIds.some((id) => !jobView[id]?.settled);
@@ -107,10 +109,11 @@ export function LocalStudio() {
 
   const generate = async () => {
     if (!request || uploading || pending) return;
+    const attempt = ++latestAttempt.current[media];
     const submitted = await run.submit();
-    if (submitted) {
+    if (submitted && latestAttempt.current[media] === attempt) {
       setJobs((previous) => ({ ...previous, [media]: submitted.job_id }));
-      run.newSeed();
+      if (submitted.currentDraft) run.newSeed();
     }
   };
 
@@ -315,7 +318,7 @@ export function LocalStudio() {
           {issue && (
             <div role="alert" className="space-y-2 text-sm text-danger">
               <p>{issue}</p>
-              <Button size="sm" type="button" onClick={run.newSeed}>
+              <Button size="sm" type="button" onClick={run.recheck}>
                 Check again
               </Button>
             </div>
@@ -350,6 +353,9 @@ export function LocalStudio() {
         ) : !result?.settled ? (
           <p role="status" className="text-sm text-fg-muted">
             {result?.job.message || `Generating ${noun}…`}{" "}
+            <Button type="button" size="sm" onClick={() => setResultRefresh((version) => version + 1)}>
+              Refresh result
+            </Button>{" "}
             <Link className="underline" to={paths.queue}>
               Open queue
             </Link>

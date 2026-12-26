@@ -5,7 +5,6 @@ import json
 import re
 
 import pytest
-from archived_variants import seed_variant_set
 from PIL import Image
 
 from backend.app import db
@@ -14,6 +13,7 @@ from backend.app.models import JobStatus, VariantItem, VariantSet
 from backend.app.routers import common
 from backend.app.variant_sets import operations, store
 from backend.app.variant_sets.recipe import RecipeError, RecipeSpec, compile_recipe, materialize
+from tests.archived_variants import seed_variant_set
 
 
 @pytest.fixture()

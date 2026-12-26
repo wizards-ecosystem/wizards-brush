@@ -190,7 +190,9 @@ def test_local_clip_plan_runs_in_the_local_lane_and_saves_mp4(
     assert not operations.on_host(job.kind, job.params)
     assert db.mark_running(job.id)
     submission.admit_at_dispatch(job)
-    output = operations.handler(kind)(job.id, job.params, lambda *a, **kw: None)
+    handler = operations.handler(kind)
+    assert handler is not None
+    output = handler(job.id, job.params, lambda *a, **kw: None)
     assert db.mark_done(job.id, output)
     status = client.get(f"/api/jobs/{job.id}/wait", params={"timeout": 0}).json()
     assert status["settled"] and len(status["assets"]) == 1

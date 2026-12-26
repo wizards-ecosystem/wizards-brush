@@ -40,4 +40,6 @@ def seed_variant_set(recipe: dict, *, name: str = "Archived set",
     assert inserted and row.id is not None
     if drain:
         asyncio.run(service.reconcile_set(row.id))
-    return store.get_set(row.id)
+    seeded = store.get_set(row.id)
+    assert seeded is not None
+    return seeded

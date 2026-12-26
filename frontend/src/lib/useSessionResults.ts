@@ -13,7 +13,7 @@ const SETTLED = new Set(["done", "error", "canceled"]);
  * job for its own outputs keeps every result, including the partial outputs
  * of a batch that failed partway.
  */
-export function useSessionResults(jobIds: number[]): Record<number, JobWait> {
+export function useSessionResults(jobIds: number[], refresh = 0): Record<number, JobWait> {
   const assetRevision = useStore((s) => s.assetRevision);
   const [results, setResults] = useState<Record<number, JobWait>>({});
   // Refetch a job when its status changes, or when an asset event lands. A
@@ -42,7 +42,7 @@ export function useSessionResults(jobIds: number[]): Record<number, JobWait> {
     };
     // `results` is read to skip settled jobs, not as a trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature, assetRevision]);
+  }, [signature, assetRevision, refresh]);
 
   return results;
 }

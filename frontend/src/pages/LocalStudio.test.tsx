@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -119,6 +119,56 @@ describe("Local Studio", () => {
     expect(screen.getByRole("link", { name: "Open Library" })).toHaveAttribute("href", "/library");
   });
 
+  it("recovers an accepted job after the result check fails without generating again", async () => {
+    mocks.waitJob.mockRejectedValueOnce(new Error("Temporary read failure"));
+    visit();
+    await screen.findByRole("option", { name: /mock\/turbo/ });
+    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Green glass" } });
+    const generate = screen.getByRole("button", { name: "Generate" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    fireEvent.click(generate);
+    await waitFor(() => expect(mocks.waitJob).toHaveBeenCalledWith(10, 0));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh result" }));
+    expect(await screen.findByRole("img", { name: "Generated image" })).toBeVisible();
+    expect(mocks.waitJob.mock.calls).toEqual([
+      [10, 0],
+      [10, 0],
+    ]);
+    expect(mocks.submitPlan).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Refresh result" })).not.toBeInTheDocument();
+  });
+
+  it.each(["success", "failure"])("preserves a newer retry after an older %s", async (outcome) => {
+    let finishFirst!: () => void;
+    mocks.submitPlan.mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          finishFirst = () =>
+            outcome === "success" ? resolve({ job_id: 7 }) : reject(new Error("First response lost"));
+        }),
+    );
+    mocks.submitPlan.mockRejectedValueOnce(new Error("Second response lost"));
+    mocks.submitPlan.mockResolvedValueOnce({ job_id: 10, duplicate: true });
+    visit();
+    await screen.findByRole("option", { name: /mock\/turbo/ });
+    const prompt = screen.getByRole("textbox", { name: "Prompt" });
+    const generate = screen.getByRole("button", { name: "Generate" });
+    for (const value of ["First draft", "Second draft"]) {
+      fireEvent.change(prompt, { target: { value } });
+      await waitFor(() => expect(generate).toBeEnabled());
+      fireEvent.click(generate);
+    }
+    await screen.findByText("Second response lost");
+    await act(async () => finishFirst());
+    expect(screen.getByText("Second response lost")).toBeVisible();
+    expect(mocks.waitJob).not.toHaveBeenCalled();
+    fireEvent.click(generate);
+    await screen.findByRole("img", { name: "Generated image" });
+    const [first, second, retry] = mocks.submitPlan.mock.calls;
+    expect(first[2]).not.toEqual(second[2]);
+    expect(retry).toEqual(second);
+  });
+
   it("does not substitute a different model when an uploaded reference is unsupported", async () => {
     const user = userEvent.setup();
     visit();
@@ -154,6 +204,42 @@ describe("Local Studio", () => {
       "reviewed-edit",
       expect.any(String),
     );
+  });
+
+  it("keeps an accepted submission's seed and request ID when checking again after a lost response", async () => {
+    let nextSeed = 800;
+    mocks.preparePlan.mockImplementation(async (form: PlanRequest) => ({
+      dry_run: true,
+      ready: true,
+      submittable: true,
+      seed: form.seed ?? nextSeed++,
+      plan: {
+        hashes: { execution_plan_hash: "reviewed-text_to_image" },
+        readiness: { ready: true, submittable: true, blockers: [] },
+      },
+    }));
+    mocks.submitPlan
+      .mockRejectedValueOnce(new Error("Connection lost after submit"))
+      .mockResolvedValueOnce({ job_id: 10, job_ids: [10], duplicate: true });
+    const user = userEvent.setup();
+    visit();
+    await screen.findByRole("option", { name: /mock\/turbo/ });
+    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), {
+      target: { value: "A ceramic vase on a desk" },
+    });
+    const generate = screen.getByRole("button", { name: "Generate" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    await user.click(generate);
+    await screen.findByText("Connection lost after submit");
+    const first = mocks.submitPlan.mock.calls[0];
+
+    await user.click(screen.getByRole("button", { name: "Check again" }));
+    expect(mocks.submitPlan).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(generate).toBeEnabled());
+    await user.click(generate);
+
+    expect(mocks.submitPlan.mock.calls[1]).toEqual(first);
+    expect(await screen.findByRole("img", { name: "Generated image" })).toBeVisible();
   });
 
   it("names a first-use download and does not queue on preview", async () => {

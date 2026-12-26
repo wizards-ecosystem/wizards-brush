@@ -7,13 +7,13 @@ import uuid
 from pathlib import Path
 
 import pytest
-from archived_variants import seed_variant_set
 
 from backend.app import db
 from backend.app.config import settings
 from backend.app.resources.catalogue import model_resource_id
 from backend.app.routers import common
 from backend.app.variant_sets import store
+from tests.archived_variants import seed_variant_set
 
 FIXTURES = json.loads((Path(__file__).parent / "fixtures" / "studio" / "presets.json").read_text())
 

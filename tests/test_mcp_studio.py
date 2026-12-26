@@ -17,7 +17,6 @@ from typing import Any
 
 import anyio
 import pytest
-from archived_variants import seed_variant_set
 from mcp import Client
 from mcp.types import ImageContent
 from PIL import Image
@@ -28,6 +27,7 @@ from backend.app.config import ROOT, settings
 from backend.app.resources.catalogue import model_resource_id
 from backend.app.routers import common
 from backend.app.validators import Result, technical
+from tests.archived_variants import seed_variant_set
 
 FIXTURES = json.loads((Path(__file__).parent / "fixtures" / "studio" / "presets.json").read_text())
 
@@ -1122,7 +1122,7 @@ def test_every_list_is_bounded_and_names_its_next_page(client, enqueued, local_r
     def rows(answer: dict[str, Any], key: str) -> list[Any]:
         return answer["set"]["items"] if key == "items" else answer[key]
 
-    lists = [
+    lists: list[tuple[str, dict[str, Any], str]] = [
         ("session", {"action": "list"}, "sessions"),
         ("references", {"action": "list"}, "reference_sets"),
         ("presets", {"action": "list"}, "presets"),

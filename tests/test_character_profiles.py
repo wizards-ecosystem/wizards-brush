@@ -13,7 +13,6 @@ import textwrap
 import uuid
 
 import pytest
-from archived_variants import seed_variant_set
 from PIL import Image
 from sqlalchemy import event
 from sqlmodel import select
@@ -23,6 +22,7 @@ from backend.app.config import settings
 from backend.app.generators import identity
 from backend.app.models import FaceEmbedding
 from backend.app.studio.contracts import digest
+from tests.archived_variants import seed_variant_set
 
 DIM = 8
 

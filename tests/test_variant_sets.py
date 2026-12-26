@@ -6,7 +6,6 @@ import io
 import json
 
 import pytest
-from archived_variants import seed_variant_set
 from PIL import Image, ImageDraw
 
 from backend.app import db
@@ -17,6 +16,7 @@ from backend.app.generators import matting, pipelines
 from backend.app.models import JobStatus
 from backend.app.routers import common
 from backend.app.variant_sets import service, store
+from tests.archived_variants import seed_variant_set
 
 FAIL_REMOTE = "remote-fail"      # a prompt containing this makes the fake remote raise
 MATTE_FAIL = (1, 2, 3)           # a remote image with this corner pixel breaks the matte

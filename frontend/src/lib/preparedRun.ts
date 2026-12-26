@@ -40,6 +40,7 @@ export interface PreparedRunState {
 export type PreparedRunAction =
   | { type: "draft"; request: PlanRequest | null }
   | { type: "newSeed" }
+  | { type: "recheck" }
   | { type: "previewStart"; revision: number }
   | { type: "previewOk"; revision: number; prepared: PreparedPlan }
   | { type: "previewError"; revision: number; error: Problem }
@@ -68,6 +69,8 @@ export function preparedRunReducer(state: PreparedRunState, action: PreparedRunA
       };
     case "newSeed":
       return { ...state, revision: state.revision + 1, pinnedSeed: null, submit: initialPreparedRun.submit };
+    case "recheck":
+      return { ...state, revision: state.revision + 1, submit: initialPreparedRun.submit };
     case "previewStart":
       if (action.revision !== state.revision) return state;
       return { ...state, preview: { ...state.preview, status: "loading", error: null } };

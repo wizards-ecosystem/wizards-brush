@@ -83,10 +83,10 @@ export function usePreparedRun(request: PlanRequest | null, { debounceMs = 300 }
     dispatch({ type: "submitStart" });
     try {
       const result = await api.submitPlan(body, plan.hashes.execution_plan_hash, id);
-      if (requestId.current !== id) return result;
+      if (requestId.current !== id) return { ...result, currentDraft: false };
       dispatch({ type: "submitOk", jobIds: result.job_ids?.length ? result.job_ids : [result.job_id] });
       requestId.current = null;
-      return result;
+      return { ...result, currentDraft: true };
     } catch (error) {
       if (requestId.current === id) dispatch({ type: "submitError", error: asProblem(error) });
       return null;
@@ -98,5 +98,14 @@ export function usePreparedRun(request: PlanRequest | null, { debounceMs = 300 }
     dispatch({ type: "newSeed" });
   }, []);
 
-  return { state, submit, newSeed, stale: staleReason(state), canSubmit: draftMatches && canSubmit(state) };
+  const recheck = useCallback(() => dispatch({ type: "recheck" }), []);
+
+  return {
+    state,
+    submit,
+    newSeed,
+    recheck,
+    stale: staleReason(state),
+    canSubmit: draftMatches && canSubmit(state),
+  };
 }
