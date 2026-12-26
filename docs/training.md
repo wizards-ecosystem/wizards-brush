@@ -1,8 +1,8 @@
 # Archived character adapter training
 
 Brush no longer trains character LoRAs. It still applies installed adapters
-and uses saved references on compatible models. This change adds no table
-migration and does not delete any existing run, adapter, setting, or image.
+and uses saved references on compatible models. Upgrading keeps every existing
+run, adapter, setting and image, with no table migration.
 
 ## Recover a run
 
@@ -20,8 +20,9 @@ List and inspect through the [HTTP API](api.md#archived-training) or MCP
 `training` tool. Existing trained adapters remain in the LoRA library.
 A manual session host still serves an archived chosen checkpoint and accepts
 explicit releases. The host no longer automatically expires training
-checkpoints. Deleting from the originating install requests remote removal on
-a best-effort basis; verify on the matching worker when removing private data.
+checkpoints. Deleting from the originating install also sends the host a
+removal request without waiting for confirmation, so when removing private
+data, verify it on the matching worker.
 
 Explicit purge of a source reference still removes the run's working copies
 and removes its adapter if it is not attached. Deleting a run with an attached

@@ -4,8 +4,8 @@ The remote session is a second install of The Wizard's Brush, started on a GPU
 machine as a **session host**. Every model and tool is one implementation in
 the app, so anything runs on this machine, and anything a connected session
 can run is sent there with `params.device = "remote"`
-([HTTP API](api.md#where-a-job-runs-paramsdevice)). It is not a shared hosted
-service, and this repository does not provide GPU access.
+([HTTP API](api.md#where-a-job-runs-paramsdevice)). You supply the GPU and run
+the host yourself.
 
 ## Deployment boundary
 
@@ -17,7 +17,7 @@ network exposure, model licenses and applicable law.
 
 A 0.3.x Remote GPU worker is not a session host. The app now probes only
 `/api/host/health`, and reports a worker's URL as "not a Brush session host".
-Stop the old pod and start a new session from this version.
+Stop the old pod and start a session host from this version.
 
 ## Starting a session host
 
@@ -29,7 +29,7 @@ SESSION_HOST=true API_TOKEN=<token> HOST=0.0.0.0 make start
 ```
 
 The host refuses to start without `API_TOKEN`. On the client, put the host's
-HTTPS URL in Settings -> Connections with the same token as the secret. The
+HTTPS URL in **Models and hardware -> Connection** with the same token as the secret. The
 client checks `/api/host/health`, and Diagnosis reports the GPU, VRAM, host RAM,
 free disk, queue depth, the kinds it runs and whether it runs another build.
 
@@ -45,7 +45,7 @@ The old rental mutation endpoints return HTTP 410.
 
 Before upgrading from [v0.5.0](https://github.com/wizards-ecosystem/wizards-brush/releases/tag/v0.5.0):
 
-1. Preserve the original checkout and [backup the library](distribution.md).
+1. Preserve the original checkout and [back up the library](distribution.md).
 2. Check your provider account for any running or billable runtime, even when
    Brush does not report one. Stop it with the original v0.5.0 app or through
    the provider. Do not start a session to test the upgrade.
@@ -119,7 +119,7 @@ database, gallery and model slots:
 
 The client keeps identity checks against a character reference set (the set
 and its embeddings are in its database), prompt history, enrichment and output
-checks. `adapter_train` never runs on a host.
+checks.
 
 ## Fitting a model to the device
 

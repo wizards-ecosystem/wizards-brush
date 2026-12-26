@@ -25,9 +25,8 @@ upgrade, and rollback contract.
 
 ## Requirements
 
-The supported local-generation path is Linux or WSL2 on x86-64 with an NVIDIA
-CUDA GPU. The starter profile targets a 16 GB card. Smaller cards may work with
-reduced dimensions and offload, but are not the release-tested baseline.
+Local generation runs on Linux or WSL2 on x86-64 with an NVIDIA CUDA GPU. The
+starter profile targets a 16 GB card.
 
 Have these host tools available:
 
@@ -38,13 +37,11 @@ Have these host tools available:
 - Enough host RAM for model loading and CPU offload. The app checks before a
   large load and reports a useful refusal instead of risking a machine-wide OOM.
 
-macOS, AMD ROCm, Apple Metal, and CPU-only generation are not currently
-supported. A machine without a local NVIDIA GPU can run the web/API shell and
-connect to an operator-controlled Remote GPU, but that is an advanced
-deployment rather than the beginner path. Native Windows is in progress; the
-next section says exactly what works today.
+A machine without a local NVIDIA GPU can run the web interface and API and send
+jobs to a [Remote GPU](remote-gpu.md) you operate. A native Windows source
+checkout runs the app, API and tests, as described next.
 
-## Native Windows (preview)
+## Native Windows
 
 A source checkout runs on Windows 10/11 x64 without WSL, administrator rights
 or a developer shell. Everything stays inside the checkout, as on Linux:
@@ -75,10 +72,10 @@ Vite), `browser`, `doctor` and `test`. It runs the PowerShell 5.1 scripts in
   in a kill-on-close job object, so a child it started cannot outlive it.
 - **Credentials.** `.env` and `output\runtime_settings.json` get an owner-only
   access list (the Windows form of `chmod 600`); the doctor checks it.
-- **Paths.** Spaces and non-ASCII characters in the checkout path are meant to
-  work. Model caches nest deeply, so keep the checkout short or have an
-  administrator enable long paths; the doctor warns when a deep cache could
-  pass 260 characters.
+- **Paths.** The checkout path can hold spaces and non-ASCII characters. Model
+  caches nest deeply, so keep the checkout short or have an administrator
+  enable long paths; the doctor warns when a deep cache could pass 260
+  characters.
 
 **Verified on real Windows** (Windows 11 build 26200, x64, PowerShell 5.1,
 2026-10-24), in a checkout whose path holds a space and an accented letter,
@@ -92,10 +89,7 @@ UTF-8, Win32 handles passed to ctypes without declared types, and path
 redaction that missed `/` after a Windows root and read the redirected
 profile instead of the real one. CI runs the same script on `windows-latest`.
 
-**Not verified yet:** `-Deps full` (the CUDA torch stack and optional
-processors from Windows wheels), local GPU generation, bitsandbytes and
-Nunchaku quantization, matting, face restoration, FFmpeg video and a release
-bundle. Until those pass, use WSL2 for local generation.
+For local GPU generation, use Linux or WSL2.
 
 ## Install
 
@@ -165,9 +159,8 @@ reference edit that loaded and cached klein's transformer in 8.5 s (12.9 s for
 the whole edit, reusing the loaded text encoder), then Z-Image again with no
 load (9.4 s for the image) and klein again with no load (4.2 s). Peak GPU memory
 across the four was 10.0 GB allocated and peak host memory 3.5 GB. The same
-sequence with offload on could not be measured: it refused to reload Z-Image
-after klein because it wanted 15.1 GB of free host memory and the machine had
-about 12 GB.
+sequence with offload on stops at the Z-Image reload after klein: it wanted
+15.1 GB of free host memory and the machine had about 12 GB.
 
 Deciding whether two repositories' text encoders are the same reads every
 weight once, about 8 s per 8 GB copy; the answer is cached by file and costs

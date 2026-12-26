@@ -1,7 +1,7 @@
 # User guide
 
-The Wizard's Brush starts with one task: make or edit an image on this
-computer using a model configured for Brush. It does not make you create a
+The Wizard's Brush starts with one task: make or edit one image, or make one
+short clip, on this computer using a model configured for Brush. It does not make you create a
 preset, configure a graph or start a conversation.
 
 ## Make a first image
@@ -16,12 +16,15 @@ preset, configure a graph or start a conversation.
 4. Download the result, or find it later in **Library**. Activity still
    links to jobs that are running or waiting.
 
+To make a short clip, choose **Video** under **Create**; see
+[local clips](local-studio-upgrade.md#local-clips).
+
 ## Where previous work lives
 
 - **Workspaces** opens the previous conversation, preset, batch, character,
   canvas, tool and hardware screens. Existing work remains where it was
   saved. For daily image creation you don't need any of them.
-- The previous **Preset Studio** runs saved revisions and preserves prior draft
+- **Preset Studio** runs saved revisions and preserves prior draft
   overrides. Use **Export this request** to save the exact draft as JSON.
   Manage preset definitions through **Studio presets**; the old inline
   adapter/finishing authoring and dashboard widgets are no longer duplicated
@@ -83,9 +86,9 @@ every turn you made, and you can reopen it months later and carry on.
 - **Remix an image** changes the whole composition while preserving influence from the source.
 - **Replace part of an image** uses a painted mask; only the selected region is regenerated.
 - **Extend past the edges** adds canvas around the source and composites the original pixels back in.
-- **Edit by instruction** sends one to three reference images to the configured Remote GPU editor.
+- **Edit by instruction** changes an image as your words say, locally with FLUX.2 klein or with the Remote GPU editor, which takes one to three reference images.
 - **Copy a pose or composition** uses local ControlNet when its optional dependencies and safe device settings are enabled.
-- **Animate an image** uses the selected Remote GPU video engine.
+- **Animate an image** uses the selected video engine, on this computer or a connected Remote GPU.
 
 An image or mask you upload to one of these forms is added to the library
 first, as an imported asset (a mask as a mask asset), and the job uses it from
@@ -121,7 +124,7 @@ instead: one notice when the set settles, with its counts.
 
 ## Saved recipes
 
-**Collections -> Recipes** is a saved generation or edit: the settings you
+A recipe under **Workspaces -> Batches, recipes and presets -> Recipes** is a saved generation or edit: the settings you
 have now, plus the few fields a later run should ask for. It is not a variant
 set's recipe, which can only be read and downloaded.
 
@@ -221,9 +224,8 @@ review, which stay yours.
 - **Estimated**: whether a face matches the character or reference face the
   job kept. It is a learned similarity, not a measurement, and is never fixed
   automatically.
-- **Not assessed**: hands, anatomy, skin texture and text legibility. No
-  validated detector exists for them, so a clean result says nothing about
-  them.
+- **Not assessed**: hands, anatomy, skin texture and text legibility. Judge
+  these by eye.
 
 In the Library a tile with a finding gets one small mark; hover or focus the
 tile to read it. **Has findings** limits the Library to those images. A near
@@ -285,7 +287,7 @@ MCP `generate` or `edit` call.
 Remote generation is optional and uses a session host, this app started with
 `SESSION_HOST=true` on hardware you operate or are authorized to expose. Any
 model or tool can then run here or there: the form's "Run on" picker, or
-`params.device` on the API, chooses per job. The tunnel URL is not an
+`params.device` on the API, chooses per job. The host URL is not an
 authentication boundary; the host's `API_TOKEN` and network policy are. Follow the complete
 [Remote GPU guide](remote-gpu.md) before enabling the lane.
 

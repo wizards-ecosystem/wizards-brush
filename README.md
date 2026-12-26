@@ -6,8 +6,8 @@
 </h1>
 
 <p align="center">
-  <strong>A small local studio for making and editing images.</strong><br>
-  Pick a supported model, describe an image, and keep the result.
+  <strong>A local studio for images and short video clips.</strong><br>
+  Pick a supported model, describe what you want, and keep the result.
 </p>
 
 <p align="center">
@@ -42,10 +42,10 @@ a reference image or starting frame. Review the result below the composer,
 download it or use the Library to group related outputs.
 
 The model picker won't silently substitute a different model or send work to a
-remote worker. For optional local short clips, use the supported Wan 2.2 TI2V
-5B Diffusers slot; [setup and limitations](docs/local-studio-upgrade.md#local-clips)
-explain the first download and hardware caveats. Use ComfyUI for node graphs
-and elaborate pipelines. Existing work is available through **Workspaces**.
+remote worker. For local short clips, enable the Wan 2.2 TI2V 5B Diffusers slot;
+[local clips](docs/local-studio-upgrade.md#local-clips) covers setup, the first
+download and hardware. Use ComfyUI for node graphs and elaborate pipelines.
+Existing work is available through **Workspaces**.
 
 > [!IMPORTANT]
 > The application source is FOSS under Apache-2.0. Model weights, adapters, the
@@ -161,8 +161,8 @@ The local lane ships with an intentionally small public profile:
   VRAM guards, and visible load stages.
 
 The optional Remote GPU lane supports large image, editing, and video models on
-a machine you own or are explicitly authorized to expose. It is not a hosted
-service. Secrets are never baked into the session host image; they arrive as
+a machine you own or are explicitly authorized to expose, and you run the host
+yourself. Secrets are never baked into the session host image; they arrive as
 environment variables when the host starts. The host reports a build
 fingerprint, so a stale one is visible.
 
@@ -196,6 +196,7 @@ groups are:
 | Settings | Purpose |
 | --- | --- |
 | `LOCAL_IMAGE_MODEL*`, `LOCAL_QUANT`, `LOCAL_OFFLOAD` | Local model slots and memory strategy |
+| `ENABLE_LOCAL_VIDEO`, `VIDEO_MODEL` | The local short-clip slot |
 | `A100_IMAGE_MODEL*`, `QWEN_EDIT_MODEL`, `VIDEO_MODEL` | Optional Remote GPU model catalogue |
 | `REMOTE_GPU_BASE_URL`, `REMOTE_GPU_SHARED_SECRET` | Remote endpoint and authentication |
 | `HOST`, `PORT`, `API_TOKEN`, `CORS_ORIGINS` | Browser/API exposure |
@@ -243,6 +244,6 @@ Before contributing, read [CONTRIBUTING.md](CONTRIBUTING.md),
 Ordinary problems follow [SUPPORT.md](SUPPORT.md); vulnerabilities follow
 [SECURITY.md](SECURITY.md) and must not be posted publicly.
 
-The project is pre-1.0. Review [CHANGELOG.md](CHANGELOG.md) for release-facing
+Review [CHANGELOG.md](CHANGELOG.md) for release-facing
 changes, [the distribution design](docs/distribution.md) for artifact contents,
 and [the release checklist](docs/release-checklist.md) for the maintainer gate.

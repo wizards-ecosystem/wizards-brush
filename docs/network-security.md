@@ -47,8 +47,8 @@ Do not port-forward the Uvicorn listener or expose it directly to the internet.
 For access outside one trusted LAN, keep the app on loopback, set `API_TOKEN`,
 and put a maintained reverse proxy or private overlay network in front of it.
 Terminate HTTPS there, preserve the original `Host` header, and use a hostname
-and certificate trusted by every client. The application is not its own public
-identity provider, rate limiter, or TLS terminator.
+and certificate trusted by every client. Put public identity, rate limiting and
+TLS in that proxy.
 
 ## WSL2 firewall helper
 

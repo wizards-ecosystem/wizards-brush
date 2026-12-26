@@ -1,14 +1,15 @@
 # Support
 
-The Wizard's Brush is a community-maintained pre-1.0 project. Support is
-best-effort and no response-time guarantee is offered.
+The Wizard's Brush is community maintained. Start with the guides, then ask on
+GitHub.
 
 ## Supported baseline
 
-The release-tested local path is Linux or WSL2 on x86-64 with an NVIDIA CUDA GPU
-and the project-owned toolchain installed by `make install`. A 16 GB GPU is the
-starter hardware target. Native Windows, macOS, AMD ROCm, Apple Metal, and
-CPU-only generation are not currently supported.
+Local generation runs on Linux or WSL2 on x86-64 with an NVIDIA CUDA GPU and the
+project-owned toolchain installed by `make install`. A 16 GB GPU is the starter
+hardware target. A
+[native Windows source checkout](docs/getting-started.md#native-windows) runs the
+app, API and tests.
 
 Standalone release users install with `./install.sh` and can run the same
 containment audit with `.venv/bin/python scripts/doctor.py`.
@@ -32,7 +33,7 @@ URLs, or unredacted logs.
 
 - Open a bug report for a repeatable failure in a supported configuration.
 - Open a feature request for a concrete user outcome and acceptance criteria.
-- Use Discussions, if enabled, for setup questions and open-ended ideas.
+- Open an issue for setup questions and open-ended ideas.
 - Follow [SECURITY.md](SECURITY.md) for vulnerabilities. Never create a public security issue.
 - Follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for private conduct reporting.
 

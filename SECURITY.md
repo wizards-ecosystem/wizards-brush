@@ -3,41 +3,36 @@
 ## Supported versions
 
 Security fixes are made on `main` and released in the newest published version.
-Older releases receive fixes only when maintainers can do so safely; reporters
-should test against the latest release or a current commit when practical.
+Test against the latest release or a current commit before reporting.
 
 ## Reporting a vulnerability
 
 Do not report security vulnerabilities in public issues, discussions, pull
-requests, or generated media metadata. Before this repository is made public,
-maintainers must enable GitHub private vulnerability reporting. Once enabled,
-report through the repository's **Security -> Report a vulnerability** flow, or
-directly at `/security/advisories/new` under this repository.
+requests, or generated media metadata. Report through the repository's
+**Security -> Report a vulnerability** flow, or directly at
+`/security/advisories/new` under this repository. Include a clear description,
+affected version or commit, realistic impact, and a minimal safe reproduction.
+Do not include secrets or working attacks against systems you do not own or
+control.
 
-Until that setting is enabled, contact a project maintainer privately through
-GitHub. Include a clear description, affected version or commit, realistic
-impact, and a minimal safe reproduction. Do not include secrets or working
-attacks against systems you do not own or control.
-
-Maintainers will acknowledge good-faith reports, investigate them, and
-coordinate a fix before public disclosure when practical. No bug bounty or
-response-time guarantee is offered.
+Maintainers acknowledge good-faith reports, investigate them, and coordinate
+the fix and its public disclosure with the reporter.
 
 ## System and scope
 
 The Wizard's Brush is a local-first, single-user image and video studio. The
 covered product includes the FastAPI backend, browser frontend, local job queue
 and SQLite library, generation and post-processing pipelines, setup and release
-tooling, and the optional operator-run Remote GPU worker.
+tooling, and the optional operator-run Remote GPU session host.
 
 Important assets include API and Remote GPU secrets, model-service credentials,
 private prompts and uploads, generated media and metadata, the local database,
 the model and adapter execution boundary, and official release artifacts.
 
-The Remote GPU worker is an internet-reachable authenticated service when its
-quick tunnel is enabled. The tunnel URL is not an access boundary; the shared
-secret, pre-parser authentication, request limits, and host network policy must
-protect it. See [docs/remote-gpu.md](docs/remote-gpu.md) and
+A Remote GPU session host is an authenticated service that the operator may
+expose to the internet. Its URL is not an access boundary; the shared secret,
+pre-parser authentication, request limits, and host network policy must protect
+it. See [docs/remote-gpu.md](docs/remote-gpu.md) and
 [docs/network-security.md](docs/network-security.md).
 
 ## Threat model and trust boundaries
@@ -110,17 +105,18 @@ not a vulnerability.
 These exclusions do not suppress a concrete authentication bypass, secret leak,
 unsafe parser or loader path, or lower-trust denial of service.
 
-## Known limitations and compensating controls
+## Deployment boundaries and controls
 
-The application is not a multi-user identity system, TLS terminator, public
-rate limiter, or sandbox for mutually hostile local users. Keep it on loopback
-by default; use a maintained HTTPS reverse proxy or private overlay network and
-a strong API token for broader access.
+Brush is a single-user application: everyone with local access to it shares one
+trust level. Keep it on loopback by default; for broader access use a strong API
+token and a maintained HTTPS reverse proxy or private overlay network, which is
+where TLS and rate limiting belong.
 
 Custom model slots are an explicit operator trust decision and may follow an
 operator-selected mutable revision. The shipped defaults, tools, and weights
-remain pinned. The Remote GPU dependency lock deliberately leaves Torch, NumPy,
-and the CUDA stack to the operator's compatible base runtime.
+remain pinned. The session host image installs `uv.lock` with hashes; torch and
+torchvision are the locked versions from PyTorch's cu128 index, which brings the
+CUDA libraries.
 
 Turning off metadata prevents new disclosure and suppresses export/static
 sidecars, but does not rewrite metadata already embedded in older PNG files.

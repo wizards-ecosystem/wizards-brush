@@ -1,9 +1,10 @@
 # Colab
 
-> Built-in Colab provisioning was retired. These are v0.5.0 notes for recovery only.
-> See [current remote setup and recovery](remote-gpu.md#retired-cloud-rentals).
+> This guide applies to Brush v0.5.0: use it to recover a Colab session started
+> with that release. For the current setup, see
+> [Remote GPU](remote-gpu.md#retired-cloud-rentals).
 
-The `colab` provisioner starts a session host on your own Google Colab account,
+In v0.5.0, the `colab` provisioner starts a session host on your own Google Colab account,
 connects to it and stops it, the same way the [Runpod](runpod.md) provisioner
 does with a pod. It spends your Colab compute units for as long as the session
 exists.

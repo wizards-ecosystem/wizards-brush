@@ -1,7 +1,9 @@
 # Running a session host on RunPod
 
-> Built-in RunPod provisioning was retired. These are v0.5.0 notes for recovery only.
-> See [current remote setup and recovery](remote-gpu.md#retired-cloud-rentals).
+> You create and stop the pod yourself: sections 1 to 6 cover that. The **Start
+> GPU** control and the `RUNPOD_*` settings belong to Brush v0.5.0. To recover a
+> rental started with that release, see
+> [Retired cloud rentals](remote-gpu.md#retired-cloud-rentals).
 
 [The remote session](remote-gpu.md) is a second install of The Wizard's Brush running
 as a session host. This guide covers one way to get the hardware for it: renting it from
@@ -61,8 +63,7 @@ ghcr.io/wizards-ecosystem/wizards-brush-remote-gpu:<build-id>
 ```
 
 `python -c "from backend.app.version import build_id; print(build_id())"` prints the tag
-that matches your checkout, and the app's Start GPU control uses exactly that
-tag when `RUNPOD_IMAGE` is empty. Nothing to build, no registry of your own.
+that matches your checkout. Nothing to build, no registry of your own.
 
 **Build your own** when you have changed the app (the build id changes with
 it, and no release published that tag) or want model slots other than the
@@ -155,6 +156,10 @@ Mount a volume at `/app/data` if you attached one. The host refuses to start wit
 **The secret is not optional.** The pod proxy URL is public and RunPod adds no
 authentication in front of it; the token is the only thing between this GPU and anyone
 who finds the hostname.
+
+Pod environment variables are readable back through RunPod's API, so anyone holding an
+API key for your account can read a running pod's `API_TOKEN`. Rotating one secret does
+not protect you from a leak of the other.
 
 ## 5. Connect the app
 
@@ -259,11 +264,10 @@ Stop terminated the pod, and Runpod then answered 404 for it. The same run found
 image reporting its version as `0.0.0+unknown` (its build id was right): the image did
 not hold `pyproject.toml`. It does from 0.4.1.
 
-## Letting the app do it for you
+## Renting from inside the app (v0.5.0)
 
-Everything above is the manual path: you create the pod, you stop it. The app can
-also do both, which is the difference between "a lane for people who own an A100"
-and "a lane anyone can use".
+Everything above is the manual path: you create the pod, you stop it. Brush v0.5.0
+could also do both.
 
 Set it up once in `.env`:
 
@@ -335,30 +339,6 @@ roughly $0.07/GB/month and
 the cost of pinning every pod to that volume's data centre. The arithmetic in the
 storage section above still applies: this is buying time, not money.
 
-### Using a different provider
-
-`REMOTE_GPU_PROVISIONER=manual` is the default and always available. Adding
-another provider is a module in `backend/app/provisioners/` implementing
-`configured`/`start`/`status`/`stop`/`adopt`/`forget`, plus a row in that package's
-registry and its own `.env` block. The rest of the app only ever learns a base
-URL, so nothing else needs to know the provider exists.
-
-Only Runpod has been built, so the interface has not yet been proved against a
-provider that does things differently. What a second one would run into:
-
-- **Vast.ai** runs a Docker image with env vars, like Runpod, but exposes a
-  plain `IP:port` rather than a ready HTTPS proxy URL. The app leaves HTTPS
-  to the platform, so that provisioner would have to supply it.
-- **Lambda** rents VMs, not containers. `start()` would have to SSH in and run
-  the image, which is a much larger shape than a single create call.
-
-Both are deferred, not declined.
-
-**The two credentials are not independent.** Pod env is readable back through
-Runpod's API, so anyone holding `RUNPOD_API_KEY` can read the pod's
-`API_TOKEN` from a running pod. That is normal for platform env
-vars; it means rotating one does not protect you from a leak of the other.
-
 ## What it actually costs
 
 Worked from the measured timings above, at A100 SXM Secure ($1.59/hr — the $1.39
@@ -409,9 +389,8 @@ calling the host directly rather than through the app.
 
 **"Running" but nothing answers.** Green means the container object exists, not that the
 service is up. A pod has reported `RUNNING` with `runtime: null` for ~7 minutes while it
-pulled the image, and `ssh` answered `container not found` the whole time. The app shows
-this as "pulling the image" and reports the provisioner's state separately from
-whether the session host answers. Check the pod logs.
+pulled the image, and `ssh` answered `container not found` the whole time. Check the
+pod logs.
 
 **SSH into the pod does not work.** Runpod's SSH proxy never registered on either pod this
 was tested with, and it needs a PTY, which breaks `scp`. Use the **direct TCP** endpoint
