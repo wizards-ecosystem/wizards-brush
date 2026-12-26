@@ -6,6 +6,24 @@ contributors know which user-facing changes need release notes.
 
 ## Unreleased
 
+### Fixed
+
+- A canvas save that fails is shown as failed, can be retried and blocks
+  Flatten. It was reported as saved, and Flatten then used the older revision.
+- Leaving a canvas right after an edit saves that edit, and reopening the canvas
+  waits for it.
+- Canvas masks honor their own transparency when imported and when flattened. An
+  unavailable mask no longer reveals the image it hides.
+- 16-bit grayscale imports keep their tones and transparent key.
+- Gallery exports never overwrite a file, a sidecar or the manifest when names
+  collide, and an interrupted download leaves no temporary archive behind.
+- Retrying a preset job with its request id returns the original job even when
+  the seed was random or a source has since been trashed.
+- Queue estimates cover every active job and are right in every timezone.
+- A cached model counts as ready only when one snapshot, the one that will be
+  loaded, holds its config and weights.
+- A reopened session lists missing references picked from a reference set.
+
 ## [0.5.0] - 2026-12-15
 
 ### Added

@@ -11,6 +11,7 @@ import type { CanvasDocument, CanvasLayer, CanvasTransform } from "../api/types"
  * else saved would silently revert their work.
  */
 export const HISTORY_LIMIT = 50;
+export const MAX_CANVAS_LAYERS = 64;
 
 export interface DocState {
   doc: CanvasDocument;
@@ -48,6 +49,11 @@ export function nextLayerId(doc: CanvasDocument): string {
   return `layer-${n}`;
 }
 
+function selectionIn(doc: CanvasDocument, selected: string | null): string | null {
+  if (selected === null || doc.layers.some((layer) => layer.id === selected)) return selected;
+  return doc.layers[doc.layers.length - 1]?.id ?? null;
+}
+
 function commit(state: DocState, doc: CanvasDocument, merge = false): DocState {
   // A drag sends many small moves; `merge` folds them into the step that began it.
   const past = merge && state.past.length ? state.past : [...state.past, state.doc].slice(-HISTORY_LIMIT);
@@ -65,10 +71,11 @@ function withLayer(
 export function docReducer(state: DocState, action: DocAction): DocState {
   switch (action.type) {
     case "load":
-      return { ...initialState(action.doc), selected: state.selected };
+      return { ...initialState(action.doc), selected: selectionIn(action.doc, state.selected) };
     case "select":
       return { ...state, selected: action.id };
     case "add": {
+      if (state.doc.layers.length >= MAX_CANVAS_LAYERS) return state;
       const layer = { ...action.layer, id: nextLayerId(state.doc) } as CanvasLayer;
       return { ...commit(state, { ...state.doc, layers: [...state.doc.layers, layer] }), selected: layer.id };
     }
@@ -102,12 +109,24 @@ export function docReducer(state: DocState, action: DocAction): DocState {
     case "undo": {
       const previous = state.past[state.past.length - 1];
       if (!previous) return state;
-      return { ...state, doc: previous, past: state.past.slice(0, -1), future: [state.doc, ...state.future] };
+      return {
+        ...state,
+        doc: previous,
+        selected: selectionIn(previous, state.selected),
+        past: state.past.slice(0, -1),
+        future: [state.doc, ...state.future],
+      };
     }
     case "redo": {
       const [next, ...rest] = state.future;
       if (!next) return state;
-      return { ...state, doc: next, past: [...state.past, state.doc].slice(-HISTORY_LIMIT), future: rest };
+      return {
+        ...state,
+        doc: next,
+        selected: selectionIn(next, state.selected),
+        past: [...state.past, state.doc].slice(-HISTORY_LIMIT),
+        future: rest,
+      };
     }
   }
 }

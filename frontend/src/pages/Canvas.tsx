@@ -7,6 +7,7 @@ import { Icon } from "../components/icons";
 import { Button, EmptyState, PageHeader, Spinner } from "../components/ui";
 import {
   HISTORY_LIMIT,
+  MAX_CANVAS_LAYERS,
   IDENTITY,
   docReducer,
   initialState,
@@ -18,6 +19,20 @@ import { useStore } from "../store/useStore";
 import { paths } from "../routes/paths";
 
 const AUTOSAVE_MS = 800;
+const pendingSaves = new Map<number, Promise<CanvasRead>>();
+
+async function saveDocument(id: number, document: CanvasRead["document"], base: number) {
+  const earlier = pendingSaves.get(id);
+  const request = earlier
+    ? earlier.then((read) => api.saveCanvas(id, document, read.head_revision))
+    : api.saveCanvas(id, document, base);
+  pendingSaves.set(id, request);
+  try {
+    return await request;
+  } finally {
+    if (pendingSaves.get(id) === request) pendingSaves.delete(id);
+  }
+}
 
 /** Gallery assets by id: the recent snapshot first, then a fetch per id. */
 function useAssets(ids: number[]): Record<number, Asset | null> {
@@ -61,11 +76,15 @@ function Stage({
 }) {
   const { doc, selected } = state;
   const stageRef = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ id: string; dx: number; dy: number; moved: boolean } | null>(null);
+  const drag = useRef<{ pointerId: number; id: string; dx: number; dy: number; moved: boolean } | null>(null);
 
   const point = (event: React.PointerEvent) => {
     const rect = stageRef.current?.getBoundingClientRect();
     return rect ? toDocPoint(event.clientX, event.clientY, rect, doc) : { x: 0, y: 0 };
+  };
+
+  const endDrag = (event: React.PointerEvent) => {
+    if (drag.current?.pointerId === event.pointerId) drag.current = null;
   };
 
   return (
@@ -85,23 +104,20 @@ function Stage({
       }}
       onPointerMove={(event) => {
         const active = drag.current;
-        if (!active) return;
+        if (!active || event.pointerId !== active.pointerId) return;
         const p = point(event);
         onDrag(active.id, Math.round(p.x - active.dx), Math.round(p.y - active.dy), active.moved);
         active.moved = true;
       }}
-      onPointerUp={() => {
-        drag.current = null;
-      }}
-      onPointerLeave={() => {
-        drag.current = null;
-      }}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onPointerLeave={endDrag}
     >
       {doc.layers.map((layer, index) => {
         if (!layer.visible) return null;
         const asset = assets[layer.asset_id];
         const mask = layer.mask_id ? assets[layer.mask_id] : null;
-        const lost = missing.has(layer.asset_id);
+        const missingId = [layer.asset_id, layer.mask_id].find((id) => id != null && missing.has(id));
         const w = (asset?.width ?? 64) * layer.transform.scale_x;
         const h = (asset?.height ?? 64) * layer.transform.scale_y;
         const maskUrl = mask?.url;
@@ -124,9 +140,11 @@ function Stage({
             }}
             onPointerDown={(event) => {
               event.stopPropagation();
+              if (drag.current || event.button !== 0) return;
               onSelect(layer.id);
               const p = point(event);
               drag.current = {
+                pointerId: event.pointerId,
                 id: layer.id,
                 dx: p.x - layer.transform.x,
                 dy: p.y - layer.transform.y,
@@ -135,9 +153,9 @@ function Stage({
               (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
             }}
           >
-            {lost || !asset ? (
+            {missingId != null || !asset || (layer.mask_id != null && !maskUrl) ? (
               <div className="flex size-full items-center justify-center border border-dashed border-danger/70 bg-danger/10 text-[10px] text-danger">
-                {lost ? `missing #${layer.asset_id}` : "…"}
+                {missingId != null ? `missing #${missingId}` : "…"}
               </div>
             ) : (
               <img
@@ -192,12 +210,13 @@ function NumberField({
 }
 
 /** One open project: stage, layers, inspector, autosave and flatten. */
-function Editor({ project, onSaved }: { project: CanvasRead; onSaved: (read: CanvasRead) => void }) {
+function Editor({ project, onSaved }: { project: CanvasRead; onSaved: () => void }) {
   const toast = useStore((s) => s.toast);
   const [state, dispatch] = useReducer(docReducer, project.document, initialState);
   const [revision, setRevision] = useState(project.head_revision);
   const [saved, setSaved] = useState(project.document);
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState<CanvasRead["document"] | null>(null);
+  const [failed, setFailed] = useState<CanvasRead["document"] | null>(null);
   const [conflict, setConflict] = useState<number | null>(null);
   const [missing, setMissing] = useState(new Set(project.missing));
   const [picking, setPicking] = useState<"layer" | "mask" | null>(null);
@@ -211,30 +230,48 @@ function Editor({ project, onSaved }: { project: CanvasRead; onSaved: (read: Can
   // Autosave: the current document, debounced, from the revision it was based
   // on. A conflict stops autosave; nothing is overwritten.
   useEffect(() => {
-    if (!dirty || conflict !== null || saving) return;
+    if (!dirty || conflict !== null || saving !== null || state.doc === failed) return;
     const timer = window.setTimeout(() => {
       const doc = state.doc;
-      setSaving(true);
-      api
-        .saveCanvas(project.id, doc, revision)
+      setSaving(doc);
+      setFailed(null);
+      saveDocument(project.id, doc, revision)
         .then((read) => {
           setRevision(read.head_revision);
           setSaved(doc);
           setMissing(new Set(read.missing));
-          onSaved(read);
+          onSaved();
         })
         .catch((error) => {
           if (error instanceof ApiError && error.code === "revision_conflict") {
             setConflict(Number(error.state?.current_revision ?? 0));
           } else {
             toast(`Could not save: ${error}`, "error");
-            setSaved(doc); // stop retrying this exact document; the next edit tries again
+            setFailed(doc);
           }
         })
-        .finally(() => setSaving(false));
+        .finally(() => setSaving(null));
     }, AUTOSAVE_MS);
     return () => window.clearTimeout(timer);
-  }, [dirty, conflict, saving, state.doc, revision, project.id, onSaved, toast]);
+  }, [dirty, conflict, saving, failed, state.doc, revision, project.id, onSaved, toast]);
+
+  const unsavedOnLeave = useRef<{ doc: CanvasRead["document"]; base: number } | null>(null);
+  useEffect(() => {
+    unsavedOnLeave.current =
+      conflict === null && state.doc !== (saving ?? saved) ? { doc: state.doc, base: revision } : null;
+  }, [conflict, saving, saved, state.doc, revision]);
+  useEffect(
+    () => () => {
+      const last = unsavedOnLeave.current;
+      unsavedOnLeave.current = null;
+      if (!last) return;
+      saveDocument(project.id, last.doc, last.base).then(onSaved, (error) => {
+        const deleted = error instanceof ApiError && error.status === 404;
+        if (!deleted) toast(`Your last canvas edit was not saved: ${error}`, "error");
+      });
+    },
+    [project.id, onSaved, toast],
+  );
 
   // Undo/redo shortcuts, scoped to this editor and not while typing.
   useEffect(() => {
@@ -242,6 +279,7 @@ function Editor({ project, onSaved }: { project: CanvasRead; onSaved: (read: Can
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
       if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "z") return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       event.preventDefault();
       dispatch({ type: event.shiftKey ? "redo" : "undo" });
     };
@@ -257,7 +295,7 @@ function Editor({ project, onSaved }: { project: CanvasRead; onSaved: (read: Can
       setRevision(read.head_revision);
       setMissing(new Set(read.missing));
       setConflict(null);
-      onSaved(read);
+      onSaved();
     } catch (error) {
       toast(`${error}`, "error");
     }
@@ -299,12 +337,19 @@ function Editor({ project, onSaved }: { project: CanvasRead; onSaved: (read: Can
           <span className="technical" data-testid="canvas-save-state">
             {conflict !== null
               ? "not saved"
-              : saving
+              : saving !== null
                 ? "saving…"
-                : dirty
-                  ? "unsaved changes"
-                  : `saved · revision ${revision}`}
+                : state.doc === failed
+                  ? "save failed"
+                  : dirty
+                    ? "unsaved changes"
+                    : `saved · revision ${revision}`}
           </span>
+          {conflict === null && saving === null && dirty && state.doc === failed && (
+            <button type="button" className="underline" onClick={() => setFailed(null)}>
+              Retry save
+            </button>
+          )}
           <span className="ml-auto technical">
             {state.doc.width}×{state.doc.height} · undo keeps {HISTORY_LIMIT} steps
           </span>
@@ -356,8 +401,13 @@ function Editor({ project, onSaved }: { project: CanvasRead; onSaved: (read: Can
         <div>
           <div className="mb-1 flex items-center justify-between">
             <span className="label mb-0">Layers</span>
-            <Button size="sm" icon="plus" onClick={() => setPicking("layer")}>
-              Add
+            <Button
+              size="sm"
+              icon="plus"
+              disabled={state.doc.layers.length >= MAX_CANVAS_LAYERS}
+              onClick={() => setPicking("layer")}
+            >
+              {state.doc.layers.length >= MAX_CANVAS_LAYERS ? `Layer limit (${MAX_CANVAS_LAYERS})` : "Add"}
             </Button>
           </div>
           {state.doc.layers.length === 0 && <div className="text-xs text-muted">No layers yet.</div>}
@@ -540,6 +590,58 @@ function Editor({ project, onSaved }: { project: CanvasRead; onSaved: (read: Can
   );
 }
 
+function Project({
+  id,
+  onSaved,
+  onDelete,
+}: {
+  id: number;
+  onSaved: () => void;
+  onDelete: (project: CanvasRead) => void;
+}) {
+  const [project, setProject] = useState<CanvasRead | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let alive = true;
+    const open = () => {
+      if (!alive) return;
+      api.canvas(id).then(
+        (read) => alive && setProject(read),
+        (e) => alive && setError(`${e}`),
+      );
+    };
+    const pending = pendingSaves.get(id);
+    if (pending) void pending.then(open, open);
+    else open();
+    return () => {
+      alive = false;
+    };
+  }, [id]);
+  if (error)
+    return (
+      <div role="alert" className="border-l-2 border-danger pl-2 text-xs text-danger">
+        {error}
+      </div>
+    );
+  if (!project)
+    return (
+      <div className="flex items-center gap-2 text-sm text-muted">
+        <Spinner /> Loading…
+      </div>
+    );
+  return (
+    <>
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <h2 className="truncate text-sm font-semibold">{project.name}</h2>
+        <Button size="sm" icon="trash" onClick={() => onDelete(project)}>
+          Delete
+        </Button>
+      </div>
+      <Editor project={project} onSaved={onSaved} />
+    </>
+  );
+}
+
 /**
  * Canvas: layered documents over gallery assets, saved as revisions.
  * Sources are never modified; flattening writes a new gallery image.
@@ -549,7 +651,6 @@ export function Canvas() {
   const navigate = useNavigate();
   const toast = useStore((s) => s.toast);
   const [projects, setProjects] = useState<CanvasSummary[] | null>(null);
-  const [open, setOpen] = useState<CanvasRead | null>(null);
   const [error, setError] = useState("");
   const [name, setName] = useState("");
   const [size, setSize] = useState({ width: 1024, height: 1024 });
@@ -558,25 +659,16 @@ export function Canvas() {
     () =>
       api
         .canvases()
-        .then(setProjects)
+        .then((rows) => {
+          setProjects(rows);
+          setError("");
+        })
         .catch((e) => setError(`${e}`)),
     [],
   );
   useEffect(() => {
     void load();
   }, [load]);
-  useEffect(() => {
-    if (!id) return;
-    let alive = true;
-    api
-      .canvas(Number(id))
-      .then((read) => alive && setOpen(read))
-      .catch((e) => alive && setError(`${e}`));
-    return () => {
-      alive = false;
-    };
-  }, [id]);
-  const current = open !== null && String(open.id) === id ? open : null;
 
   const create = async () => {
     try {
@@ -637,11 +729,11 @@ export function Canvas() {
               New canvas
             </Button>
           </div>
-          {projects === null ? (
+          {projects === null && !error ? (
             <div className="flex items-center gap-2 text-sm text-muted">
               <Spinner /> Loading…
             </div>
-          ) : projects.length === 0 ? (
+          ) : projects === null ? null : projects.length === 0 ? (
             <div className="text-xs text-muted">No canvases yet.</div>
           ) : (
             <div className="divide-y divide-edge border border-edge" data-testid="canvas-projects">
@@ -661,16 +753,8 @@ export function Canvas() {
           )}
         </div>
         <div className="min-w-0">
-          {current ? (
-            <>
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <h2 className="truncate text-sm font-semibold">{current.name}</h2>
-                <Button size="sm" icon="trash" onClick={() => void remove(current)}>
-                  Delete
-                </Button>
-              </div>
-              <Editor key={current.id} project={current} onSaved={() => void load()} />
-            </>
+          {id ? (
+            <Project key={id} id={Number(id)} onSaved={load} onDelete={(project) => void remove(project)} />
           ) : (
             <EmptyState
               icon="layers"

@@ -6,6 +6,7 @@ Pillow renderer gives the same pixels to every surface.
 """
 from __future__ import annotations
 
+import io
 import json
 import uuid
 
@@ -186,6 +187,29 @@ def test_opacity_visibility_scale_and_masks():
     assert image.getpixel((7, 0)) == (255, 255, 255, 255)   # the hidden layer drew nothing
 
 
+@pytest.mark.parametrize("mode", ["RGBA", "LA", "P"])
+def test_mask_transparency_controls_flattened_pixels(mode):
+    if mode == "P":
+        mask = Image.frombytes("P", (4, 1), bytes(range(4)))
+        mask.putpalette([255, 255, 255, 255, 255, 255, 128, 128, 128, 255, 255, 255])
+        mask.info["transparency"] = bytes((0, 128, 128, 255))
+    else:
+        mask = Image.new("RGBA", (4, 1))
+        mask.putdata([(255, 255, 255, 0), (255, 255, 255, 128),
+                      (128, 128, 128, 128), (255, 255, 255, 255)])
+        mask = mask.convert(mode)
+    encoded = io.BytesIO()
+    mask.save(encoded, format="PNG")
+    encoded.seek(0)
+    with Image.open(encoded) as decoded:
+        source = Image.new("RGBA", (4, 1), (50, 200, 75, 192))
+        document = canvas.Document.model_validate(_doc(
+            _layer("masked", 1, mask_id=2), width=4, height=1))
+        image, missing = canvas.render(document, _images(a1=source, a2=decoded.copy()))
+    assert missing == []
+    assert image.getchannel("A").tobytes() == bytes((0, 96, 48, 192))
+
+
 def test_rotation_turns_about_the_layer_centre_clockwise():
     strip = Image.new("RGBA", (8, 2), (0, 0, 0, 0))
     for x in range(8):
@@ -222,6 +246,52 @@ def test_the_renderer_is_deterministic():
 
 
 # ---- flatten and edits ----------------------------------------------------------------------
+@pytest.mark.parametrize(("fmt", "mode", "endian", "key"), [
+    ("PNG", "I;16", "little", None),
+    ("PNG", "I;16", "little", 32768),
+    ("TIFF", "I;16B", "big", None),
+])
+def test_high_depth_import_keeps_tones_and_transparency(client, monkeypatch, fmt, mode, endian, key):
+    from backend.app.routers import common
+
+    monkeypatch.setattr(common, "_enrich", lambda _: None)
+    values = [0, 256, 16384, 32768, 32769, 49152, 65535]
+    tones = [0, 1, 64, 128, 128, 191, 255]
+    buf = io.BytesIO()
+    Image.frombytes(mode, (len(values), 1), b"".join(v.to_bytes(2, endian) for v in values)).save(
+        buf, fmt, **({"transparency": key} if key is not None else {}))
+    response = client.post("/api/assets/import", files={
+        "file": (f"reference.{fmt.lower()}", buf.getvalue(), f"image/{fmt.lower()}")})
+    assert response.status_code == 200, response.text
+    aid = response.json()["id"]
+    expected = [(v, v, v, 0 if sample == key else 255) for sample, v in zip(values, tones, strict=True)]
+    with Image.open(db.get_asset(aid).path) as imported:
+        rgba = imported.convert("RGBA")
+        assert [rgba.getpixel((i, 0)) for i in range(len(values))] == expected
+    made = _create(client, _doc(_layer("reference", aid), width=len(values), height=1))
+    response = client.post(f"/api/canvas/{made['id']}/flatten", json={"revision": made["revision"]})
+    assert response.status_code == 200, response.text
+    with Image.open(db.get_asset(response.json()["asset_id"]).path) as flattened:
+        assert [flattened.getpixel((i, 0)) for i in range(len(values))] == [
+            pixel if pixel[3] else (0, 0, 0, 0) for pixel in expected]
+
+
+def test_mask_import_keeps_transparency_in_flattened_layer(client):
+    stencil = Image.new("RGBA", (4, 1))
+    stencil.putdata([(255, 255, 255, 0), (255, 255, 255, 128), (64, 64, 64, 255), (0, 0, 0, 255)])
+    buf = io.BytesIO()
+    stencil.save(buf, "PNG")
+    result = client.post("/api/assets/import", data={"role": "mask"}, files={
+        "file": ("stencil.png", buf.getvalue(), "image/png")})
+    assert result.status_code == 200, result.text
+    source = _asset(size=stencil.size)
+    made = _create(client, _doc(_layer("cutout", source, mask_id=result.json()["id"]), width=4, height=1))
+    flat = client.post(f"/api/canvas/{made['id']}/flatten", json={})
+    assert flat.status_code == 200, flat.text
+    with Image.open(db.get_asset(flat.json()["asset_id"]).path) as exported:
+        assert exported.getchannel("A").tobytes() == bytes((0, 128, 64, 0))
+
+
 def test_flatten_writes_a_new_asset_with_lineage_and_leaves_the_document(client):
     red = _asset()
     made = _create(client, _doc(_layer("a", red, transform={"x": 2, "y": 2})))
@@ -236,6 +306,41 @@ def test_flatten_writes_a_new_asset_with_lineage_and_leaves_the_document(client)
     with Image.open(asset.path) as image:
         assert image.size == (8, 8) and image.convert("RGBA").getpixel((3, 3)) == (200, 30, 30, 255)
     assert client.get(f"/api/canvas/{made['id']}").json()["head_revision"] == 1
+
+
+def test_composite_rejects_bad_mask_before_creating_an_image(client):
+    made = _create(client, _doc(_layer("a", _asset(size=(4, 4)))))
+    wrong = _asset(size=(4, 4))
+    fits = _asset(size=(8, 8))
+
+    def total():
+        return db.search_assets(generator="canvas", limit=1)[1]
+
+    before = total()
+    route = f"/api/canvas/{made['id']}/edit-inputs"
+    bad = client.post(route, json={"mask_id": wrong})
+    assert bad.status_code == 400 and bad.json()["code"] == "invalid_mask"
+    assert total() == before
+    good = client.post(route, json={"mask_id": fits})
+    assert good.status_code == 200
+    assert good.json()["inputs"] == {"images": [good.json()["flattened"]["asset_id"]], "mask": fits}
+    assert total() == before + 1
+
+
+def test_composite_requires_opt_in_when_live_source_cannot_be_read(client, monkeypatch):
+    source = _asset()
+    made = _create(client, _doc(_layer("a", source)))
+    monkeypatch.setattr(canvas, "_load_asset", lambda _id: None)
+    route = f"/api/canvas/{made['id']}"
+    before = db.search_assets(generator="canvas", limit=1)[1]
+    for endpoint in ("/flatten", "/edit-inputs"):
+        response = client.post(route + endpoint, json={})
+        assert response.status_code == 409
+        assert response.json()["state"]["missing"] == [source]
+        assert db.search_assets(generator="canvas", limit=1)[1] == before
+    allowed = client.post(route + "/flatten", json={"allow_missing": True})
+    assert allowed.status_code == 200 and allowed.json()["missing"] == [source]
+    assert db.search_assets(generator="canvas", limit=1)[1] == before + 1
 
 
 def test_edit_inputs_name_the_layer_source_and_a_fitting_mask(client):
@@ -272,6 +377,23 @@ def test_a_finished_job_comes_back_as_a_layer_in_place(client):
     not_yet = client.post(f"/api/canvas/{made['id']}/layers", json={
         "base_revision": 2, "job_id": pending.id})
     assert not_yet.status_code == 409
+
+
+def test_stale_masked_result_reports_revision_conflict_after_source_was_removed(client):
+    selected, other, stencil = _asset(), _asset(), _asset()
+    made = _create(client, _doc(_layer("keep", selected), _layer("source", other)))
+    path = f"/api/canvas/{made['id']}"
+    changed = client.put(path, json={"base_revision": 1, "document": _doc(_layer("keep", selected))})
+    assert changed.status_code == 200
+    head = changed.json()
+    result = {"base_revision": 1, "from_layer": "source", "asset_id": selected, "mask_id": stencil}
+    stale = client.post(f"{path}/layers", json=result)
+    assert stale.status_code == 409
+    assert stale.json()["code"] == "revision_conflict"
+    assert stale.json()["state"] == {"current_revision": 2, "current_digest": head["digest"]}
+    assert client.get(path).json()["document"] == head["document"]
+    fresh = client.post(f"{path}/layers", json={**result, "base_revision": 2})
+    assert fresh.status_code == 400 and fresh.json()["code"] == "invalid_option"
 
 
 # ---- MCP ------------------------------------------------------------------------------------

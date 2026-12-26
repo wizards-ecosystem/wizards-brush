@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Canvas } from "./Canvas";
 
@@ -43,7 +43,7 @@ vi.mock("../api/client", () => ({
 
 vi.mock("../components/GalleryPicker", () => ({
   GalleryPicker: ({ onPick }: { onPick: (a: unknown) => void }) => (
-    <div>
+    <div role="dialog" aria-modal="true">
       {mocks.assets.map((a) => (
         <button key={a.id} type="button" onClick={() => onPick(a)}>
           pick {a.id}
@@ -96,9 +96,11 @@ const layer = (id: string, asset_id: number, extra: Record<string, unknown> = {}
 function renderAt(path: string) {
   render(
     <MemoryRouter initialEntries={[path]}>
+      <Link to="/library">leave</Link>
       <Routes>
         <Route path="/canvas" element={<Canvas />} />
         <Route path="/canvas/:id" element={<Canvas />} />
+        <Route path="/library" element={<Link to="/canvas/3">reopen</Link>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -107,6 +109,7 @@ function renderAt(path: string) {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.canvases.mockResolvedValue([]);
+  mocks.saveCanvas.mockReset().mockRejectedValue(new Error("no save expected"));
 });
 
 afterEach(() => vi.useRealTimers());
@@ -147,6 +150,70 @@ describe("Canvas", () => {
       await new Promise((resolve) => setTimeout(resolve, 1200));
     });
     expect(mocks.saveCanvas).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failed save is not shown as saved, blocks flatten and can be retried", async () => {
+    mocks.canvas.mockResolvedValue(project([layer("a", 1)]));
+    mocks.saveCanvas.mockRejectedValueOnce(new Error("offline"));
+    mocks.saveCanvas.mockImplementation(async (_id, document) => ({
+      ...project(document.layers),
+      revision: 5,
+      head_revision: 5,
+    }));
+    renderAt("/canvas/3");
+    await screen.findByTestId("canvas-inspector");
+    fireEvent.change(screen.getByLabelText("X"), { target: { value: "12" } });
+    const retry = await screen.findByRole("button", { name: "Retry save" }, { timeout: 3000 });
+    expect(screen.getByTestId("canvas-save-state")).toHaveTextContent("save failed");
+    expect(screen.getByRole("button", { name: "Flatten to gallery" })).toBeDisabled();
+    fireEvent.click(retry);
+    await waitFor(
+      () => expect(screen.getByTestId("canvas-save-state")).toHaveTextContent("saved · revision 5"),
+      { timeout: 3000 },
+    );
+    expect(mocks.saveCanvas.mock.calls[1][1].layers[0].transform.x).toBe(12);
+  });
+
+  it("leaving inside the autosave delay saves the last edit before the canvas reopens", async () => {
+    let head = project([layer("a", 1)]);
+    let finish = () => {};
+    mocks.canvas.mockImplementation(async () => head);
+    mocks.saveCanvas.mockImplementation(
+      (_id, document, base) =>
+        new Promise((resolve) => {
+          finish = () => {
+            head = { ...project(document.layers), revision: base + 1, head_revision: base + 1 };
+            resolve(head);
+          };
+        }),
+    );
+    renderAt("/canvas/3");
+    await screen.findByTestId("canvas-inspector");
+    fireEvent.change(screen.getByLabelText("X"), { target: { value: "12" } });
+    fireEvent.click(screen.getByText("leave"));
+    await waitFor(() => expect(mocks.saveCanvas).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByText("reopen"));
+    expect(mocks.canvas).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    expect(await screen.findByLabelText("X")).toHaveValue(12);
+  });
+
+  it("an unavailable mask hides its layer instead of revealing the whole image", async () => {
+    mocks.canvas.mockResolvedValue(project([layer("masked", 1, { mask_id: 2 })], [2]));
+    renderAt("/canvas/3");
+    const target = await screen.findByRole("button", { name: "Layer masked" });
+    expect(target).toHaveTextContent("missing #2");
+    expect(target.querySelector("img")).toBeNull();
+  });
+
+  it("undo does not reach the document while the picker is open", async () => {
+    mocks.canvas.mockResolvedValue(project());
+    renderAt("/canvas/3");
+    fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: "pick 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Set mask" }));
+    fireEvent.keyDown(screen.getByRole("button", { name: "pick 2" }), { key: "z", ctrlKey: true });
+    expect(screen.getByRole("button", { name: "Layer Asset 1" })).toBeInTheDocument();
   });
 
   it("shows a missing source as a placeholder instead of failing", async () => {

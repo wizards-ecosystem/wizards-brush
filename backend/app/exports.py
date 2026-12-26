@@ -82,7 +82,7 @@ def write_zip(path: Path, entries: Iterable[Entry], *, include_generation: bool,
     An entry whose file has gone missing is skipped; callers that must account
     for every requested item check existence first and say so in `extra`.
     """
-    used_names: set[str] = set()
+    used_names = {MANIFEST_NAME}
     records: list[dict[str, Any]] = []
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
         for entry in entries:
@@ -90,13 +90,21 @@ def write_zip(path: Path, entries: Iterable[Entry], *, include_generation: bool,
             source = Path(asset.path)
             if not source.exists():
                 continue
-            archive_name = entry.archive_name or asset.filename
-            if archive_name in used_names:
-                archive_name = f"asset-{asset.id}-{archive_name}"
-            used_names.add(archive_name)
-            zf.write(source, arcname=archive_name)
             sidecar = source.with_suffix(source.suffix + ".json")
-            if include_generation and asset.kind == "video" and sidecar.exists():
+            include_sidecar = include_generation and asset.kind == "video" and sidecar.exists()
+            preferred = entry.archive_name or asset.filename
+            archive_name = preferred
+            attempt = 0
+            directory, separator, filename = preferred.rpartition("/")
+            while (archive_name.casefold() in used_names or
+                   (include_sidecar and archive_name.casefold() + ".json" in used_names)):
+                attempt += 1
+                prefix = f"asset-{asset.id}" if attempt == 1 else f"asset-{asset.id}-{attempt}"
+                archive_name = f"{directory}{separator}{prefix}-{filename}"
+            used_names.add(archive_name.casefold())
+            zf.write(source, arcname=archive_name)
+            if include_sidecar:
+                used_names.add(archive_name.casefold() + ".json")
                 zf.write(sidecar, arcname=archive_name + ".json")
             records.append({**asset_record(asset, archive_name,
                                            include_generation=include_generation),

@@ -10,6 +10,7 @@ from fastapi import APIRouter, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from PIL import Image
 from pydantic import BaseModel, Field
+from starlette.types import Receive, Scope, Send
 
 from .. import db, evaluations, gallery, scoring
 from ..asset_paging import InvalidCursor
@@ -196,7 +197,7 @@ def _import_image(data: bytes, role: str) -> Image.Image:
     Orientation is applied, and everything else the file carried (EXIF,
     location, the original encoder's chunks) is dropped by the re-encode.
     """
-    from PIL import ImageOps
+    from PIL import ImageChops, ImageOps
 
     from .common import validate_upload_dimensions
 
@@ -207,7 +208,25 @@ def _import_image(data: bytes, role: str) -> Image.Image:
             image = ImageOps.exif_transpose(opened)
     except Exception as exc:
         raise ValueError("upload is not a valid image") from exc
+    if image.mode in {"I;16", "I;16L", "I;16B", "I;16N"}:
+        samples = image.convert("I")
+        gray = samples.point(lambda v: v / 257 + 0.5).convert("L")
+        key = image.info.get("transparency")
+        gray.info.clear()
+        if isinstance(key, int) and 0 <= key <= 65535:
+            opaque = bytearray([255]) * 65536
+            opaque[key] = 0
+            coverage = samples.point(opaque, "L")
+            if role == "mask":
+                return ImageChops.multiply(gray, coverage)
+            rgba = gray.convert("RGBA")
+            rgba.putalpha(coverage)
+            return rgba
+        return gray if role == "mask" else gray.convert("RGB")
     if role == "mask":
+        if image.has_transparency_data:
+            rgba = image.convert("RGBA")
+            return ImageChops.multiply(rgba.convert("L"), rgba.getchannel("A"))
         return image.convert("L")
     alpha = "A" in image.getbands() or "transparency" in image.info
     return image.convert("RGBA" if alpha else "RGB")
@@ -419,6 +438,14 @@ async def bulk_delete(req: IdsReq) -> dict:
     return {"ok": True, "deleted": db.delete_assets(req.ids)}
 
 
+class _ExportResponse(FileResponse):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            Path(self.path).unlink(missing_ok=True)
+
+
 @router.post("/assets/export")
 async def export_zip(req: IdsReq) -> FileResponse:
     """Zip originals plus a durable library manifest.
@@ -430,8 +457,6 @@ async def export_zip(req: IdsReq) -> FileResponse:
     """
     import os
     import tempfile
-
-    from starlette.background import BackgroundTask
 
     from .. import exports
 
@@ -452,8 +477,7 @@ async def export_zip(req: IdsReq) -> FileResponse:
     except Exception:
         Path(tmp).unlink(missing_ok=True)
         raise
-    return FileResponse(tmp, media_type="application/zip", filename="gen-export.zip",
-                        background=BackgroundTask(lambda: Path(tmp).unlink(missing_ok=True)))
+    return _ExportResponse(tmp, media_type="application/zip", filename="gen-export.zip")
 
 
 @router.delete("/assets/{asset_id}")

@@ -128,29 +128,26 @@ def parse(raw: Any) -> Document:
         raise _bad(f"{path}: {first.get('msg')}", f"document.{path}".rstrip(".")) from None
 
 
-def _asset_ids(document: Document) -> set[int]:
-    out: set[int] = set()
-    for layer in document.layers:
-        out.add(layer.asset_id)
-        if layer.mask_id is not None:
-            out.add(layer.mask_id)
-    return out
-
-
-def _check_assets(document: Document, previous: Document | None) -> None:
+def _check_assets(document: Document, previous: Document | None, *,
+                  attached_layer: str | None = None) -> None:
     """New references must name live images; a mask must match its image.
 
     References the previous revision already held may be missing now: a
     placeholder survives saves, so an unrelated edit is never blocked by a
     source someone trashed.
     """
-    known = _asset_ids(previous) if previous is not None else set()
+    old_layers = previous.layers if previous is not None else ()
+    sources = {layer.asset_id for layer in old_layers}
+    masked_sources = {(layer.asset_id, layer.mask_id) for layer in old_layers if layer.mask_id is not None}
     for index, layer in enumerate(document.layers):
         where = f"document.layers.{index}"
         asset = db.get_asset(layer.asset_id)
-        if asset is None:
-            if layer.asset_id in known:
+        pair = (layer.asset_id, layer.mask_id)
+        if asset is None and layer.id != attached_layer and layer.asset_id in sources:
+            if layer.mask_id is None or pair in masked_sources:
                 continue
+            asset = db.get_asset(layer.asset_id, include_deleted=True)
+        if asset is None:
             raise RequestError(404, f"{where}: asset {layer.asset_id} does not exist or is in "
                                     "the trash", code="not_found", field=f"{where}.asset_id")
         if asset.kind != "image":
@@ -160,7 +157,7 @@ def _check_assets(document: Document, previous: Document | None) -> None:
             continue
         mask = db.get_asset(layer.mask_id)
         if mask is None:
-            if layer.mask_id in known:
+            if layer.id != attached_layer and pair in masked_sources:
                 continue
             raise RequestError(404, f"{where}: mask {layer.mask_id} does not exist or is in "
                                     "the trash", code="not_found", field=f"{where}.mask_id")
@@ -174,12 +171,11 @@ def _check_assets(document: Document, previous: Document | None) -> None:
 
 def missing_assets(document: Document) -> list[int]:
     """Referenced assets that are no longer live, in document order."""
-    out: list[int] = []
-    for asset_id in [a for layer in document.layers
-                     for a in (layer.asset_id, layer.mask_id) if a is not None]:
-        if asset_id not in out and db.get_asset(asset_id) is None:
-            out.append(asset_id)
-    return out
+    wanted = list(dict.fromkeys(asset_id for layer in document.layers
+                                for asset_id in (layer.asset_id, layer.mask_id)
+                                if asset_id is not None))
+    live = set(db.matching_ids(wanted, db.AssetFilter()))
+    return [asset_id for asset_id in wanted if asset_id not in live]
 
 
 # ---- storage -------------------------------------------------------------------------------
@@ -244,19 +240,19 @@ def create(name: str, raw: Any, *, client: str = "") -> dict[str, Any]:
         return _view(head, row)
 
 
-def _conflict(project_id: int, current: int, base: int, hashed: str,
-              head_digest: str) -> RequestError:
+def _conflict(project_id: int, current: int, base: int, head_digest: str,
+              attempted_digest: str | None = None) -> RequestError:
     return RequestError(
         409, f"canvas project {project_id} is at revision {current}; this save started from "
              f"revision {base} and was not applied",
         code="revision_conflict", field="base_revision", retryable=False,
         state={"current_revision": current, "current_digest": head_digest,
-               "attempted_digest": hashed},
+               **({"attempted_digest": attempted_digest} if attempted_digest is not None else {})},
         suggestions=["Read the current revision and reapply your change."])
 
 
 def save(project_id: int, raw: Any, *, base_revision: int, name: str | None = None,
-         client: str = "") -> dict[str, Any]:
+         client: str = "", attached_layer: str | None = None) -> dict[str, Any]:
     """Write the next revision if the head is still `base_revision`.
 
     Saving the document the head already holds is not a new revision: an
@@ -271,13 +267,13 @@ def save(project_id: int, raw: Any, *, base_revision: int, name: str | None = No
         if head is None:
             raise _missing(project_id)
         if head.revision != base_revision:
-            raise _conflict(project_id, head.revision, base_revision, hashed, head.digest)
+            raise _conflict(project_id, head.revision, base_revision, head.digest, hashed)
         current = _revision(s, project_id, head.revision)
         assert current is not None
         if hashed == head.digest and (name is None or _clean_name(name) == head.name):
             return _view(head, current)
         previous = Document.model_validate(current.document)
-        _check_assets(document, previous)
+        _check_assets(document, previous, attached_layer=attached_layer)
         if name is not None:
             head.name = _clean_name(name)
         head.revision = base_revision + 1
@@ -296,7 +292,7 @@ def save(project_id: int, raw: Any, *, base_revision: int, name: str | None = No
             s.rollback()
             latest = s.get(CanvasProject, project_id)
             raise _conflict(project_id, latest.revision if latest else 0, base_revision,
-                            hashed, latest.digest if latest else "") from None
+                            latest.digest if latest else "", hashed) from None
         s.refresh(head)
         s.refresh(row)
         return _view(head, row)
@@ -371,7 +367,11 @@ def _placed(layer: Layer, source: Image.Image,
     image = source.convert("RGBA")
     if mask is not None:
         alpha = image.getchannel("A")
-        keep = mask.convert("L")
+        if mask.has_transparency_data:
+            rgba = mask if mask.mode == "RGBA" else mask.convert("RGBA")
+            keep = ImageChops.multiply(rgba.convert("L"), rgba.getchannel("A"))
+        else:
+            keep = mask.convert("L")
         if keep.size != image.size:
             keep = keep.resize(image.size, Image.Resampling.NEAREST)
         image.putalpha(ImageChops.multiply(alpha, keep))
@@ -459,6 +459,10 @@ def flatten(project_id: int, revision: int | None = None, *,
                            code="missing_sources", field="allow_missing",
                            state={"missing": found["missing"]})
     image, missing = render(document)
+    if missing and not allow_missing:
+        raise RequestError(409, f"could not read assets {missing}; restore their files and retry, "
+                                "or flatten with allow_missing to leave their layers out",
+                           code="missing_sources", field="allow_missing", state={"missing": missing})
     lineage = {"project_id": project_id, "revision": found["revision"],
                "digest": found["digest"], "layers": len(document.layers)}
     meta: dict[str, Any] = {"canvas": {**lineage, **({"missing": missing} if missing else {})}}
@@ -492,22 +496,28 @@ def edit_inputs(project_id: int, *, layer_id: str | None, mask_id: int | None,
             raise _bad(f"this document has no layer {layer_id!r}", "layer_id",
                        code="invalid_option")
         source_id = layer.asset_id
+        source = db.get_asset(source_id)
+        if source is None:
+            raise RequestError(409, f"asset {source_id} is missing", code="missing_sources",
+                               field="layer_id")
+        width, height = source.width, source.height
     else:
-        flattened = flatten(project_id, found["revision"])
-        source_id = flattened["asset_id"]
-    source = db.get_asset(source_id)
-    if source is None:
-        raise RequestError(409, f"asset {source_id} is missing", code="missing_sources",
-                           field="layer_id")
+        width, height = document.width, document.height
     if mask_id is not None:
         mask = db.get_asset(mask_id)
         if mask is None or mask.kind != "image":
             raise RequestError(404, f"mask {mask_id} does not exist or is in the trash",
                                code="not_found", field="mask_id")
-        if (mask.width, mask.height) != (source.width, source.height):
+        if (mask.width, mask.height) != (width, height):
             raise _bad(f"the mask is {mask.width}x{mask.height} but the input is "
-                       f"{source.width}x{source.height}; a mask must match its image",
+                       f"{width}x{height}; a mask must match its image",
                        "mask_id", code="invalid_mask")
+    if layer_id is None:
+        flattened = flatten(project_id, found["revision"])
+        source_id = flattened["asset_id"]
+        if db.get_asset(source_id) is None:
+            raise RequestError(409, f"asset {source_id} is missing", code="missing_sources",
+                               field="layer_id")
     inputs: dict[str, Any] = {"images": [source_id]}
     if mask_id is not None:
         inputs["mask"] = mask_id
@@ -535,6 +545,9 @@ def add_layer(project_id: int, *, base_revision: int, asset_id: int | None = Non
 
     if (asset_id is None) == (job_id is None):
         raise _bad("give exactly one of asset_id or job_id", "asset_id")
+    found = get(project_id)
+    if found["head_revision"] != base_revision:
+        raise _conflict(project_id, found["head_revision"], base_revision, found["digest"])
     if job_id is not None:
         job = db.get_job(job_id)
         if job is None:
@@ -545,7 +558,6 @@ def add_layer(project_id: int, *, base_revision: int, asset_id: int | None = Non
             raise RequestError(409, f"job {job_id} has no finished output yet",
                                code="not_ready", field="job_id", retryable=True)
         asset_id = outputs[0]
-    found = get(project_id)
     document = Document.model_validate(found["document"])
     transform = Transform()
     if from_layer is not None:
@@ -562,4 +574,4 @@ def add_layer(project_id: int, *, base_revision: int, asset_id: int | None = Non
                            if job_id is not None or from_layer is not None else None))
     updated = document.model_copy(update={"layers": [*document.layers, layer]})
     return save(project_id, updated.model_dump(mode="json"), base_revision=base_revision,
-                client=client)
+                client=client, attached_layer=layer.id)

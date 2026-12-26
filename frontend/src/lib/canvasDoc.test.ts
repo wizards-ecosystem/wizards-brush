@@ -63,6 +63,21 @@ describe("the canvas document reducer", () => {
     expect(state.doc.layers[0].transform.x).toBe(0);
   });
 
+  it("keeps the inspector on a surviving layer when history removes its selection", () => {
+    let state = initialState(newDocument(10, 10));
+    state = docReducer(state, { type: "add", layer: layer(1) });
+    state = docReducer(state, { type: "add", layer: layer(2) });
+    state = docReducer(state, { type: "undo" });
+    expect(state.selected).toBe("layer-1");
+    state = docReducer(state, { type: "redo" });
+    expect(state.selected).toBe("layer-1");
+    state = docReducer(state, { type: "remove", id: "layer-2" });
+    state = docReducer(state, { type: "undo" });
+    state = docReducer(state, { type: "select", id: "layer-2" });
+    state = docReducer(state, { type: "redo" });
+    expect(state.selected).toBe("layer-1");
+  });
+
   it("loading a saved revision starts a fresh history", () => {
     let state = initialState(newDocument(10, 10));
     state = docReducer(state, { type: "add", layer: layer(1) });
