@@ -52,7 +52,7 @@ that records an id it does not know.
 **HTTP.** Every route is under `/api`: the job API, the one way to queue work
 (`/jobs`, `/jobs/kinds`, `/jobs/{id}/wait`, cancel/skip/front/move/rerun, the
 job WebSocket), saved generators (`/recipes`), Variant Sets (`/variant-recipes`,
-`/variant-sets/*`), X/Y grids (`/generate/grid`), assets and library, system and
+`/variant-sets/*`), archived grids (`/grids/{group_id}`), assets and library, system and
 registry (`/system`, `/models`, `/presets`, `/backends`), settings, LoRAs,
 wildcards, collections, Remote GPU sessions (`/remote-gpu/session`), MCP
 (`/api/mcp`).

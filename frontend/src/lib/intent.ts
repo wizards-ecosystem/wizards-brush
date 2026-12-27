@@ -74,14 +74,17 @@ export function isSetBinding(binding: Binding | null | undefined): binding is Se
   return !!binding && !Array.isArray(binding);
 }
 
-/** Two bindings name the same references. A set without a revision matches any revision of it. */
+/** Equality preserves ordered candidates and the difference between a pinned revision and the head. */
 export function sameBinding(a: Binding | null | undefined, b: Binding | null | undefined): boolean {
   if (a == null || b == null) return a == null && b == null;
   if (Array.isArray(a) || Array.isArray(b)) {
     return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((id, i) => id === b[i]);
   }
-  if (a.reference_set !== b.reference_set) return false;
-  return a.revision == null || b.revision == null || a.revision === b.revision;
+  return (
+    a.reference_set === b.reference_set &&
+    (a.revision ?? null) === (b.revision ?? null) &&
+    sameValue(a.asset_ids, b.asset_ids)
+  );
 }
 
 const sameValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -216,12 +219,16 @@ export function refusalSlot(field: string | undefined | null): RefusalSlot {
 
 function isBinding(value: unknown): value is Binding {
   if (Array.isArray(value)) return value.length > 0 && value.every((id) => Number.isInteger(id) && id > 0);
-  const v = value as { reference_set?: unknown; revision?: unknown } | null;
+  const v = value as Partial<SetBinding> | null;
   return (
     typeof v === "object" &&
     v !== null &&
     Number.isInteger(v.reference_set) &&
-    (v.revision === undefined || Number.isInteger(v.revision))
+    (v.revision == null || Number.isInteger(v.revision)) &&
+    (v.asset_ids === undefined ||
+      (Array.isArray(v.asset_ids) &&
+        v.asset_ids.length > 0 &&
+        v.asset_ids.every((id) => Number.isInteger(id) && id > 0)))
   );
 }
 

@@ -1,13 +1,6 @@
 name: worker-image
 
-# Builds the Remote GPU image - this app as a session host - and, for a release,
-# publishes it to GHCR tagged with `backend.app.version.build_id()`. The app runs
-# that exact tag when RUNPOD_IMAGE is empty, so a user needs a Runpod key, not
-# Docker and a registry.
-#
-# The baked .env is the shipped model slots (no .env exists here): no weights,
-# no secrets. Tags are immutable - a build id that is already published is left
-# alone, never overwritten.
+# Publishes the manually deployed session-host image by immutable build ID.
 
 on:
   workflow_call:

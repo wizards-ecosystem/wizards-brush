@@ -92,8 +92,7 @@ def llms_text(base: str) -> str:
 
 > A local-first image and video studio. Its HTTP API can do everything the web
 > interface does: generate and edit images and video, run finishing tools, and
-> run Variant Sets (one source, every combination of named axes, each variant
-> tracked, validated and exportable).
+> read and export existing Variant Sets. New batch authoring is retired.
 
 Base URL: {base}
 
@@ -108,8 +107,7 @@ token.
   response schemas; declares the `{TOKEN_HEADER}` scheme and this base URL.
 - [Job kinds]({base}/api/jobs/kinds): every generator and tool that can run
   here right now, the inputs each takes, and a JSON Schema for its settings.
-- [Variant Set capabilities]({base}/api/variant-sets/capabilities):
-  operations, finishing processors, validation checks and limits.
+- [Variant Set archive]({base}/api/variant-sets): existing results and export links.
 - [Interactive explorer]({base}/docs): try requests after **Authorize**.
 
 ## Core loop

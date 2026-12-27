@@ -3,10 +3,13 @@ import { Navigate, Route, Routes, useLocation, useParams } from "react-router-do
 import { Layout } from "./components/Layout";
 import { COLLECTION_TABS, CREATE_TABS, LIBRARY_TABS, SYSTEM_TABS } from "./components/shell/navigation";
 import { SectionLayout } from "./components/shell/SectionLayout";
+import { readCharacterHandoff } from "./lib/characterHandoff";
 import { lazyPage } from "./routes/lazyPage";
 import { LEGACY_REDIRECTS, isStudioPrefill, paths } from "./routes/paths";
 import { useStore } from "./store/useStore";
 
+const LocalStudio = lazyPage(() => import("./pages/LocalStudio"), "LocalStudio");
+const Workspaces = lazyPage(() => import("./pages/Workspaces"), "Workspaces");
 const Create = lazyPage(() => import("./pages/Create"), "Create");
 const Studio = lazyPage(() => import("./pages/Studio"), "Studio");
 const Dashboard = lazyPage(() => import("./pages/Dashboard"), "Dashboard");
@@ -19,7 +22,7 @@ const Trash = lazyPage(() => import("./pages/Trash"), "Trash");
 const Characters = lazyPage(() => import("./pages/Characters"), "Characters");
 const ReferenceSets = lazyPage(() => import("./pages/ReferenceSets"), "ReferenceSets");
 const VariantSets = lazyPage(() => import("./pages/VariantSets"), "VariantSets");
-const VariantSetCreate = lazyPage(() => import("./pages/VariantSetCreate"), "VariantSetCreate");
+const VariantDraftRecovery = lazyPage(() => import("./pages/VariantDraftRecovery"), "VariantDraftRecovery");
 const VariantSetDetail = lazyPage(() => import("./pages/VariantSetDetail"), "VariantSetDetail");
 const Recipes = lazyPage(() => import("./pages/Recipes"), "Recipes");
 const PresetLibrary = lazyPage(() => import("./pages/PresetLibrary"), "PresetLibrary");
@@ -38,20 +41,29 @@ function LegacyRedirect({ to }: { to: (params: Record<string, string>) => string
   return <Navigate replace to={{ pathname: to(params), search, hash }} state={state} />;
 }
 
-/** Create's home. A Studio hand-over sent to "/", where the Studio used to be, goes on to it. */
-function CreateHome() {
-  const { search, state } = useLocation();
-  if (isStudioPrefill(state))
-    return <Navigate replace to={{ pathname: paths.studio, search }} state={state} />;
-  return <Create />;
+function Home() {
+  const { search, hash, state } = useLocation();
+  const query = new URLSearchParams(search);
+  const previous = isStudioPrefill(state)
+    ? paths.studio
+    : readCharacterHandoff(state) || query.has("session") || query.has("turn")
+      ? paths.create
+      : null;
+  return previous ? (
+    <Navigate replace to={{ pathname: previous, search, hash }} state={state} />
+  ) : (
+    <LocalStudio />
+  );
 }
 
 export function AppRoutes() {
   return (
     <Routes>
       <Route element={<Layout />}>
-        <Route element={<SectionLayout label="Create" tabs={CREATE_TABS} />}>
-          <Route index element={<CreateHome />} />
+        <Route index element={<Home />} />
+        <Route path="/workspaces" element={<Workspaces />} />
+        <Route element={<SectionLayout label="Previous workspaces" tabs={CREATE_TABS} />}>
+          <Route path="/create/conversations" element={<Create />} />
           <Route path="/create/studio" element={<Studio />} />
           <Route path="/create/processes" element={<Dashboard />} />
           <Route path="/create/process/:id" element={<GeneratorView />} />
@@ -72,7 +84,7 @@ export function AppRoutes() {
 
         <Route element={<SectionLayout label="Collections" tabs={COLLECTION_TABS} />}>
           <Route path="/collections" element={<VariantSets />} />
-          <Route path="/collections/new" element={<VariantSetCreate />} />
+          <Route path="/collections/new" element={<VariantDraftRecovery />} />
           <Route path="/collections/:id" element={<VariantSetDetail />} />
           <Route path="/collections/recipes" element={<Recipes />} />
           <Route path="/collections/recipes/:key" element={<Recipes />} />

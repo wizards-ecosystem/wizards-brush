@@ -6,8 +6,8 @@
 </h1>
 
 <p align="center">
-  <strong>A local-first atelier for generative images and video.</strong><br>
-  Create on your own GPU, shape every detail, and keep every result understandable.
+  <strong>A small local studio for making and editing images.</strong><br>
+  Pick a supported model, describe an image, and keep the result.
 </p>
 
 <p align="center">
@@ -36,14 +36,16 @@
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-> From the first prompt to the final archive, The Wizard's Brush keeps creation,
-> editing, queueing, comparison, and provenance in one coherent studio.
+Brush creates one image or clip at a time on your computer. Choose **Image**
+or **Video** from **Create**, pick a model, write a prompt, then optionally add
+a reference image or starting frame. Review the result below the composer,
+download it or use the Library to group related outputs.
 
-The Wizard's Brush is more than a prompt box wrapped around a model. It brings
-model-aware controls, durable queues, live previews, editing and finishing,
-searchable assets, reusable recipes, and portable exports into one private
-workspace. The interface starts simple and reveals its full control surface
-only when you want it.
+The model picker won't silently substitute a different model or send work to a
+remote worker. For optional local short clips, use the supported Wan 2.2 TI2V
+5B Diffusers slot; [setup and limitations](docs/local-studio-upgrade.md#local-clips)
+explain the first download and hardware caveats. Use ComfyUI for node graphs
+and elaborate pipelines. Existing work is available through **Workspaces**.
 
 > [!IMPORTANT]
 > The application source is FOSS under Apache-2.0. Model weights, adapters, the
@@ -57,8 +59,8 @@ only when you want it.
 | **Create and transform** | Text-to-image, img2img, inpaint, outpaint, ControlNet, instruction editing, image-to-video, text-to-video, and finishing |
 | **Use the right controls** | Each generator publishes its real capabilities, defaults, and limits; the interface adapts to the selected model |
 | **Keep work moving** | Durable queues, live previews, restart recovery, cancellation, and independent local and remote lanes |
-| **Produce whole sets** | Variant Sets: named axes over shared source material, every combination tracked, validated, retried and exported as one durable set |
-| **Script everything** | A documented HTTP API: import images, queue any generator or tool as JSON, wait for results, run and export variant sets |
+| **Keep older work** | Read and export saved Variant Sets, open past grids and reuse existing adapters |
+| **Script the studio** | HTTP and MCP for individual jobs, asset imports, results and archive exports |
 | **Build a real library** | Search, captions, tags, collections, favorites, ratings, comparison, soft delete, and portable export |
 | **Reproduce with confidence** | Seeds, effective parameters, adapters, model identity, lineage, and finishing operations stay with each asset |
 | **Own the workspace** | Localhost defaults, project-contained storage, optional API authentication, and metadata controls |
@@ -140,16 +142,12 @@ describe or supply media
                          reuse settings <--> compare <--> export
 ```
 
-The Simple form is the default and always includes a prompt. Full controls adds
-model choice, schedulers, guidance, adapters, masks, deterministic seeds,
-wildcards, X/Y grids, and explicit finishing steps when the selected generator
-can actually use them.
+The default Studio has one composer and result. Saved conversations, presets
+and advanced controls still open under **Workspaces**. Use the Library to
+reuse, compare and export results, or to group them into projects.
 
-The interface is one client of the same API a script can use. Any generation or
-variant set can be copied as a runnable request, and the
-[API guide](docs/api.md) covers the whole programmatic loop with a working
-example client in `scripts/api_example.py`. An agent uses the same loop over
-MCP; [Agents](docs/agents.md) covers Cursor and Claude Desktop.
+The interface is a client of the same [HTTP API](docs/api.md) that scripts use.
+An agent can use MCP; [Agents](docs/agents.md) covers setup and supported operations.
 
 ## Local and remote compute
 

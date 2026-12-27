@@ -28,6 +28,7 @@ from typing import Any
 from sqlmodel import select
 
 from .. import db, log, operations
+from .. import training as legacy_training
 from ..config import settings
 from ..models import Job, JobStatus
 from ..problems import RequestError
@@ -82,11 +83,6 @@ def runnable_kinds() -> list[str]:
                 out.append(row.kind)
         elif row.kind in specs and not specs[row.kind].get("unavailable_reason"):
             out.append(row.kind)
-        elif row.category == "training":
-            from ..training import hosted
-
-            if hosted.available():
-                out.append(row.kind)
     return out
 
 
@@ -111,10 +107,6 @@ def resolved_model(kind: str, params: Mapping[str, Any]) -> str | None:
         return None
     from ..generators import pipelines, variants
 
-    if row.category == "training":
-        from ..training import hosted
-
-        return hosted.target_for(params)
     if row.model_keyed:
         return variants.resolve(params.get("model_variant"), lane=row.variant_lane)
     if row.backend == "remote" and row.operation in ("edit", "inpaint"):
@@ -348,6 +340,8 @@ def request_id_for(client_id: str) -> str:
 def admit(kind: str, params: Mapping[str, Any], uploaded: Mapping[str, str],
           loras: Mapping[str, str], model: str | None) -> dict[str, Any]:
     """The params a host job stores, or a refusal naming the field."""
+    if kind == legacy_training.KIND:
+        raise legacy_training.retired()
     row = operations.find(kind)
     if row is None or not row.host_runnable:
         reason = row.host_refusal if row is not None and row.host_refusal else (
@@ -367,22 +361,7 @@ def admit(kind: str, params: Mapping[str, Any], uploaded: Mapping[str, str],
             suggestions=["Configure the same repo for that slot on both machines."])
     _rewrite_files(clean, uploaded)
     _place_loras(clean, loras)
-    if row.category == "training":
-        from ..training import hosted
-
-        clean = hosted.admit(clean)
     return clean
-
-
-def live_for(kind: str, params: Mapping[str, Any]) -> int | None:
-    """A live host job a new submission takes over instead of starting another:
-    a training run's job keeps running while its client reconnects."""
-    row = operations.find(kind)
-    if row is None or row.category != "training":
-        return None
-    from ..training import hosted
-
-    return hosted.live_job(params)
 
 
 def owned(job_id: int) -> Job:
@@ -438,7 +417,7 @@ def view(job: Job, preview_seq: int) -> dict[str, Any]:
     result = {k: v for k, v in job.result.items() if k not in ("asset_ids", "partial")}
     stage = queue.load_stage(job.id)
     training = None
-    if job.kind == "adapter_train":
+    if job.kind == legacy_training.KIND:
         from ..training import hosted
 
         training = hosted.state(job)
@@ -497,7 +476,7 @@ def host_jobs() -> list[Job]:
 def live_uploads() -> set[str]:
     names: set[str] = set()
     for job in host_jobs():
-        if job.status not in _TERMINAL:
+        if job.status not in _TERMINAL or job.kind == legacy_training.KIND:
             names |= upload_names(job.params)
     return names
 
@@ -553,7 +532,7 @@ def sweep(now: float | None = None, *, force: bool = False) -> None:
         return
     _LAST_SWEEP[0] = clock
     wall = time.time() if now is None else now
-    jobs = host_jobs()
+    jobs = [job for job in host_jobs() if job.kind != legacy_training.KIND]
     _expire_leases(jobs, clock)
     for job in jobs:
         if job.id is None or job.status not in _TERMINAL or job.finished_at is None:
@@ -574,6 +553,3 @@ def sweep(now: float | None = None, *, force: bool = False) -> None:
             else:
                 stale.add(path.name.split(".", 1)[0])
     drop_uploads(stale, keep=live)
-    from ..training import hosted
-
-    hosted.sweep(wall, TTL_SECONDS)

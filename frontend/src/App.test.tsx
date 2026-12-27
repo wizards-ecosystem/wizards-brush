@@ -47,7 +47,7 @@ const OLD_ROUTES: Array<[pattern: string, url: string, lands: string, page: stri
   ["/recipes/:key", "/recipes/ceramic-cup", "/collections/recipes/ceramic-cup", "Recipes"],
   ["/presets/*", "/presets/custom/my-look", "/collections/presets/custom/my-look", "PresetLibrary"],
   ["/variants", "/variants", "/collections", "VariantSets"],
-  ["/variants/new", "/variants/new?from_set=9", "/collections/new?from_set=9", "VariantSetCreate"],
+  ["/variants/new", "/variants/new?from_set=9", "/collections/new?from_set=9", "VariantDraftRecovery"],
   ["/variants/:id", "/variants/9", "/collections/9", "VariantSetDetail"],
   ["/resources", "/resources", "/system/models", "Resources"],
   ["/references", "/references", "/characters/sets", "ReferenceSets"],
@@ -87,16 +87,24 @@ describe("routes", () => {
     );
   });
 
-  it("keeps a character hand-over on Create", async () => {
+  it("keeps old character hand-overs working on the conversations workspace", async () => {
     const state = { characterHandoff: { version: 1, character: { id: 7, revision: 2, name: "Wren" } } };
     visit({ pathname: "/", state });
     expect(await screen.findByTestId("page")).toHaveTextContent("Create");
+    expect(screen.getByTestId("where")).toHaveTextContent("/create/conversations");
     expect(screen.getByTestId("where")).toHaveAttribute("data-state", JSON.stringify(state));
   });
 
+  it("keeps deep links to previous conversations, including the selected turn", async () => {
+    visit("/?session=12&turn=40#preview");
+    expect(await screen.findByTestId("page")).toHaveTextContent("Create");
+    expect(screen.getByTestId("where")).toHaveTextContent("/create/conversations?session=12&turn=40#preview");
+  });
+
   it.each([
-    ["/", "Create"],
-    ["/?session=12&turn=40", "Create"],
+    ["/", "LocalStudio"],
+    ["/create/conversations", "Create"],
+    ["/workspaces", "Workspaces"],
     ["/create/studio", "Studio"],
     ["/library", "Gallery"],
     ["/characters", "Characters"],

@@ -9,7 +9,6 @@ import type {
   CollectionInfo,
   CorrectionStarted,
   GeneratorSpec,
-  GridConfig,
   GridResult,
   HumanGrade,
   HumanGradeInput,
@@ -33,7 +32,6 @@ import type {
   PresetSummary,
   Presets,
   PromptHistoryItem,
-  RemoteSession,
   ImportInspection,
   ImportTask,
   ArtifactView,
@@ -228,12 +226,6 @@ export function buildQuery(query: Record<string, unknown>): string {
 export const api = {
   system: () => get("/api/system").then((r) => j<SystemStatus>(r)),
   backends: () => get("/api/backends").then((r) => j<BackendReport>(r)),
-  remoteSession: () => get("/api/remote-gpu/session").then((r) => j<RemoteSession>(r)),
-  startRemoteSession: () => postJson("/api/remote-gpu/session", {}).then((r) => j<RemoteSession>(r)),
-  stopRemoteSession: () => del("/api/remote-gpu/session").then((r) => j<RemoteSession>(r)),
-  /** Drop the recorded session without asking the provider; the pod id is the confirmation. */
-  forgetRemoteSession: (podId: string) =>
-    postJson("/api/remote-gpu/session/forget", { pod_id: podId }).then((r) => j<RemoteSession>(r)),
   models: () => get("/api/models").then((r) => j<GeneratorSpec[]>(r)),
   presets: () => get("/api/presets").then((r) => j<Presets>(r)),
   stats: () => get("/api/stats").then((r) => j<Stats>(r)),
@@ -351,11 +343,6 @@ export const api = {
   deleteWildcard: (name: string) => del(`/api/wildcards/${name}`).then((r) => j<OkResponse>(r)),
 
   grid: (groupId: string) => get(`/api/grids/${groupId}`).then((r) => j<GridResult>(r)),
-  generateGrid: (kind: string, payload: Record<string, any>, grid: GridConfig) =>
-    postJson("/api/generate/grid", { kind, payload, x: grid.x, y: grid.y ?? null }).then((r) =>
-      j<{ group_id: string; job_ids: number[] }>(r),
-    ),
-
   /** Run a tool on a gallery asset: an ordinary `POST /api/jobs` request. */
   tool: (
     kind: "upscale" | "face_restore" | "interpolate" | "detail" | "extend_video" | "matte" | "region_mask",

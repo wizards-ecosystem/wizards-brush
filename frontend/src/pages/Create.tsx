@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { api, isAbort } from "../api/client";
+import { api, isAbort, type ApiError } from "../api/client";
 import type {
   Asset,
   CompiledTurn,
@@ -126,7 +126,7 @@ function useDryRun(sessionId: number | null, body: (TurnRequest & { parent_id: n
     };
   }, [key]);
   const current = key && result?.key === key ? result : null;
-  return { result: current, pending: !!key && !current, lastCompiled };
+  return { key, result: current, pending: !!key && !current, lastCompiled };
 }
 
 function titleFrom(text: string): string {
@@ -169,6 +169,11 @@ export function Create() {
   const [open, setOpen] = useState<{ asset: Asset; list: Asset[] } | null>(null);
   const [sending, setSending] = useState(false);
   const [sendProblem, setSendProblem] = useState<Problem | null>(null);
+  const [changedPlan, setChangedPlan] = useState<{
+    key: string;
+    compiled: CompiledTurn;
+    review: string;
+  } | null>(null);
   const pendingSend = useRef<{ signature: string; requestId: string } | null>(null);
   // The conversation on screen, read after an await: a send or retry that finishes once the
   // person has moved to another conversation must not take them back.
@@ -293,16 +298,20 @@ export function Create() {
     (kind: string) => specs.find((s) => s.kind === kind || s.id === kind)?.title,
     [specs],
   );
+  const updated = changedPlan?.key === dry.key ? changedPlan : null;
+  const compiled = updated?.compiled ?? (dry.result?.status === "ready" ? dry.result.compiled : null);
+  const planHash = compiled?.execution_plan_hash;
   const plan: PlanLine = !wantsPlan
     ? { status: "idle" }
-    : dry.pending
-      ? { status: "pending" }
-      : dry.result?.status === "ready"
-        ? {
-            status: "ready",
-            compiled: dry.result.compiled,
-            line: `${describePlan(dry.result.compiled, { set: (id) => sets.get(id)?.name, kind: kindName })}.`,
-          }
+    : compiled
+      ? {
+          status: "ready",
+          compiled,
+          review: updated?.review,
+          line: `${describePlan(compiled, { set: (id) => sets.get(id)?.name, kind: kindName })}.`,
+        }
+      : dry.pending
+        ? { status: "pending" }
         : dry.result?.status === "refused"
           ? { status: "refused", problem: dry.result.problem }
           : dry.result?.status === "failed"
@@ -327,6 +336,7 @@ export function Create() {
       setParams(id == null ? {} : { session: String(id) });
       setOverride(null);
       setSendProblem(null);
+      setChangedPlan(null);
     },
     [setParams],
   );
@@ -400,8 +410,10 @@ export function Create() {
         parent_id: parentId,
         ...request,
         request_id: pendingSend.current.requestId,
+        ...(planHash ? { expected_plan_hash: planHash } : {}),
       });
       pendingSend.current = null;
+      setChangedPlan(null);
       turnCache.set(turnKey(sid, view.id), view);
       if (shown.current === sid) {
         updateComposer((c) => ({ ...emptyComposer(), count: c.mode === "generate" ? c.count : 1 }));
@@ -416,7 +428,13 @@ export function Create() {
       const { refused, problem } = problemOf(error);
       if (refused) {
         pendingSend.current = null;
-        setSendProblem(problem);
+        const conflict = error as ApiError;
+        const fresh = conflict.state?.compiled as CompiledTurn | undefined;
+        if (conflict.code === "plan_stale" && typeof fresh?.execution_plan_hash === "string") {
+          setChangedPlan({ key: dry.key, compiled: fresh, review: problem.detail });
+        } else {
+          setSendProblem(problem);
+        }
       } else if (typeof (error as { status?: unknown }).status === "number") {
         setSendProblem({
           detail: "The app hit an error while sending. Your words are kept; press Send to finish it.",
@@ -435,6 +453,8 @@ export function Create() {
   }, [
     request,
     sending,
+    planHash,
+    dry.key,
     sessionId,
     read,
     turns.length,

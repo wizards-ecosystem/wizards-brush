@@ -83,7 +83,7 @@ export function GridView() {
   return (
     <div className="page-pad h-full overflow-auto">
       <PageHeader
-        kicker="Parameter study"
+        kicker="Saved parameter study"
         title="Result grid"
         description={
           <span className="technical text-xs">
@@ -98,7 +98,7 @@ export function GridView() {
             </span>
           ) : (
             <span className="flex items-center gap-2 text-xs text-ok">
-              <Icon name="check" size={15} /> Study complete
+              <Icon name="check" size={15} /> Archived grid
             </span>
           )
         }

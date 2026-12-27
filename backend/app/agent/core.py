@@ -248,7 +248,7 @@ async def capabilities(kind: str | None = None, *, intent_schema: bool = False) 
                       "mask asset.",
         "turn": "{parent_id, text, intent: {operation, target, mask, count, keep, references: "
                 "{role: [asset ids] | {reference_set, revision?, asset_ids?}}, prompt}, "
-                "state: {references, settings}, compile, dry_run, request_id}. "
+                "state: {references, settings}, compile, dry_run, expected_plan_hash, request_id}. "
                 "asset_ids selects ordered candidates within the role. The full character "
                 "set still determines identity scoring and adapter lookup.",
     }
@@ -949,7 +949,8 @@ async def send_turn(session_id: int | None, body: dict[str, Any]) -> dict[str, A
         result = await sessions.create_turn(
             session_id, parent_id=turn.parent_id, text=turn.text, intent=turn.intent,
             state=turn.state, jobs=turn.jobs, request_id=turn.request_id,
-            client=client_tag.current(), compile=turn.compile, dry_run=turn.dry_run)
+            client=client_tag.current(), compile=turn.compile, dry_run=turn.dry_run,
+            expected_plan_hash=turn.expected_plan_hash)
     except BaseException:
         if started:
             await asyncio.to_thread(sessions.discard_if_empty, session_id)
@@ -1194,33 +1195,21 @@ def _variant_error(error: Exception) -> RequestError:
 async def variant_set(action: str, set_id: int | None, item: int | None,
                       body: dict[str, Any] | None, *, timeout: float,
                       items: bool) -> dict[str, Any]:
-    from ..routers.variant_sets import RerunBody, RetryBody
     from ..variant_sets import requests, service
 
+    if action not in {"status", "cancel"}:
+        raise service.retired()
     try:
-        if action == "preview":
-            return _json(await requests.preview(parse(requests.PreviewBody, body)))
-        if action == "create":
-            return _json(await requests.create(parse(requests.CreateSetBody, body)))
         sid = need(set_id, "variant_set", action)
-        if action == "status":
-            parse(ListPage, body)
-            found = await requests.wait(sid, max(0.0, min(timeout, WAIT_MAX_SECONDS)),
-                                        items=items)
-            if not items:
-                return _json(found)
-            page = paged("items", found["set"]["items"], body)
-            return _json({**found, "set": {**found["set"], "items": page["items"]},
-                          "next_offset": page["next_offset"]})
         if action == "cancel":
             return _json(await service.cancel(sid))
-        if action == "retry":
-            again = parse(RetryBody, body)
-            return _json(await service.retry(sid, include_canceled=again.include_canceled))
-        options = parse(RerunBody, body)
-        rerun = await service.rerun_item(sid, need(item, "item", action),
-                                         reseed=options.reseed, cascade=options.cascade)
-        return _json(service.item_views([rerun])[0])
+        parse(ListPage, body)
+        found = await requests.wait(sid, max(0.0, min(timeout, WAIT_MAX_SECONDS)), items=items)
+        if not items:
+            return _json(found)
+        page = paged("items", found["set"]["items"], body)
+        return _json({**found, "set": {**found["set"], "items": page["items"]},
+                      "next_offset": page["next_offset"]})
     except service.VariantSetError as error:
         raise _variant_error(error) from None
 
@@ -1605,28 +1594,6 @@ _ESTIMATE = ("automated estimate: face likeness to held-out references by the ap
              "model, not a judgement of the adapter")
 
 
-def training_plan_view(plan: dict[str, Any]) -> dict[str, Any]:
-    """What a run would do, without crops, hashes or captions."""
-    data = plan["dataset"]
-    fit = plan["fit"]
-    return {
-        "character": plan["reference_set"], "ready": plan["ready"], "problems": plan["problems"],
-        "references": data["counts"], "framings": data.get("framings", {}),
-        "train": [i["asset_id"] for i in data["items"] if i["role"] == "train"],
-        "holdout": [i["asset_id"] for i in data["items"] if i["role"] == "holdout"],
-        "rejected": [{"asset_id": i["asset_id"], "reason": i.get("reason", "")}
-                     for i in data["items"] if i["role"] == "rejected"],
-        "upscaled": [i["asset_id"] for i in data["items"] if i.get("upscale")],
-        "settings": plan["settings"], "device": plan["device"], "trigger": plan["trigger"],
-        "base_model": plan["base_model"], "target_model": plan["target_model"]["id"],
-        "estimate_minutes": plan["estimate_minutes"],
-        "peak_vram_gb": fit.get("peak_vram_gb"), "fits": fit["fits"],
-        **({"would_fit": fit["would_fit"]} if fit.get("would_fit") else {}),
-        **({"fit_note": fit["note"]} if fit.get("note") else {}),
-        "estimate": plan["estimate"],
-    }
-
-
 def training_view(run: dict[str, Any], *, full: bool) -> dict[str, Any]:
     """A run from `runs.view`: phase, progress, the chosen checkpoint, its likeness
     estimates and whether its adapter was attached."""
@@ -1672,27 +1639,10 @@ def training_view(run: dict[str, Any], *, full: bool) -> dict[str, Any]:
 
 async def training(action: str, character: int | None, run_id: int | None,
                    body: dict[str, Any] | None, request_id: str | None) -> dict[str, Any]:
-    from ..routers.training import (
-        TrainingCreateRequest,
-        TrainingPlanRequest,
-        TrainingResumeRequest,
-    )
-    from ..training import runs, service
+    from ..training import retention, retired, runs
 
-    if action == "plan":
-        set_id = need(character, "character", action)
-        planning = parse(TrainingPlanRequest, body)
-        return _json(training_plan_view(await asyncio.to_thread(
-            service.plan, set_id, planning.settings, planning.revision,
-            with_captions=planning.captions, device=planning.device)))
-    if action == "start":
-        set_id = need(character, "character", action)
-        made = parse(TrainingCreateRequest, body)
-        started = await service.start(
-            set_id, made.settings, made.revision,
-            request_id=request_id or made.request_id,
-            caption_overrides=made.captions, device=made.device)
-        return _json({**training_view(started, full=False), "duplicate": started["duplicate"]})
+    if action in ("plan", "start", "resume", "cancel"):
+        raise retired()
     if action == "list":
         found = await asyncio.to_thread(lambda: [runs.view(r) for r in runs.listing(character)])
         return _json({"runs": [training_view(r, full=False) for r in found]})
@@ -1700,14 +1650,5 @@ async def training(action: str, character: int | None, run_id: int | None,
     if action == "get":
         one = await asyncio.to_thread(lambda: runs.view(runs.require(rid)))
         return _json(training_view(one, full=True))
-    if action == "resume":
-        resuming = parse(TrainingResumeRequest, body)
-        return _json(training_view(await service.resume(rid, resuming.device), full=False))
-    if action == "cancel":
-        row = await asyncio.to_thread(runs.require, rid)
-        if row.job_id is None:
-            return {"run_id": rid, "state": "already_settled",
-                    "status": runs.effective_status(row), "changed": False, "settled": True}
-        return {"run_id": rid, **await cancel(int(row.job_id))}
     options = parse(TrainingDelete, body)
-    return _json(await service.remove(rid, detach=options.detach))
+    return _json(await asyncio.to_thread(retention.delete, rid, detach=options.detach))

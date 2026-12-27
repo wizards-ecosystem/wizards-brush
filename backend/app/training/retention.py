@@ -10,6 +10,7 @@ planned from it; an adapter stays only while a character still uses it.
 from __future__ import annotations
 
 import contextlib
+import threading
 from collections.abc import Iterable
 from typing import Any
 
@@ -22,9 +23,11 @@ from . import runs, storage
 logger = log.get("training")
 
 
-def prune_finished(token: str) -> None:
-    """Everything a done run no longer needs: it keeps only its attached copy."""
-    storage.remove_run_files(token)
+def _release_on_host(token: str) -> None:
+    from ..remote import client
+
+    threading.Thread(target=client.post, args=(f"/api/host/training/{token}/release",),
+                     daemon=True, name="training-release").start()
 
 
 def _attached(row: TrainingRun) -> dict[str, Any] | None:
@@ -93,6 +96,8 @@ def delete(run_id: int, *, detach: bool = False) -> dict[str, Any]:
         if found is not None:
             s.delete(found)
             s.commit()
+    if row.metrics.get("state_on") == "remote":
+        _release_on_host(row.token)
     return {"deleted": run_id, "detached": head is not None}
 
 
@@ -109,9 +114,7 @@ def on_assets_purged(asset_ids: Iterable[int]) -> list[int]:
             continue
         storage.remove_run_files(row.token)
         if row.metrics.get("state_on") == "remote":
-            from .remote import release_on_host
-
-            release_on_host(row.token)
+            _release_on_host(row.token)
         if _attached(row) is None:
             _remove_adapter(row)
         runs.merge_metrics(int(row.id or 0), files_removed="a reference photo was purged")

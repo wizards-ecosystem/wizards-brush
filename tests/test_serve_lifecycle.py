@@ -69,7 +69,7 @@ def test_start_refuses_a_second_instance_and_stop_is_graceful(tmp_path):
     env = {**os.environ, "WB_SERVER_STATE_DIR": str(tmp_path / "state"),
            "OUTPUT_DIR": str(tmp_path / "output"), "API_TOKEN": "", "WARM_UP": "false",
            "PROBE_DEVICE": "false", "ENRICH_CAPTIONS": "false", "REMOTE_GPU_BASE_URL": "",
-           "REMOTE_GPU_PROVISIONER": "manual", "LOG_LEVEL": "WARNING"}
+           "LOG_LEVEL": "WARNING"}
     script = str(ROOT / "scripts" / "serve.py")
     server = subprocess.Popen([sys.executable, script, "start", "--port", str(port)],
                               cwd=ROOT, env=env, stdout=subprocess.PIPE,

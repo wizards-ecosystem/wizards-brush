@@ -87,7 +87,8 @@ def _render(job_id: int, mode: str, params: dict, cb: ProgressCb, *, prompt: str
         orientation=params.get("orientation", "portrait"), out=out, cb=cb, image=image,
         last_image=last_image,
         speed=bool(params.get("speed_mode", False)) if speed is None else speed,
-        warnings=warnings, report=load_reporter(job_id, mode))
+        warnings=warnings, report=load_reporter(job_id, mode),
+        cached_only=bool(params.get("cached_only", False)))
 
 
 def _video_handler(kind: str):
@@ -115,8 +116,10 @@ def _video_handler(kind: str):
                     prompt=prompt, negative=negative, seed=int(params["seed"]),
                     out=rendered, image=image, last_image=last, warnings=warnings)
             cb(0.85, "saving clip …")
+            from ..generators.pipelines import video_model_for
+
             engine = params.get("engine", "wan")
-            model = settings.hunyuan_video_model if engine == "hunyuan" else settings.video_model
+            model = video_model_for(engine)
             meta = {"prompt": prompt, "negative_prompt": negative,
                     "seed": params["seed"], **video_meta_base(params),
                     "model": model, "engine": engine, "kind": kind}

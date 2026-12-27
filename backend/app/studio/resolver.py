@@ -36,10 +36,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from .. import operations
 from ..controls import visible
 from ..edit_references import Binding, EditRequest, RoleGroup, SetRef
-from ..engine.families import required_for
 from ..engine.identify import Evidence, for_model
 from ..problems import RequestError
 from . import contracts
+from .targets import model_supports
 
 CREATIVE_DOMAIN = "wizards-brush/creative-request"
 EXECUTION_DOMAIN = "wizards-brush/execution-plan"
@@ -419,6 +419,9 @@ def _resolve(request: ResolveRequest, ctx: Context,
     effective, normalized = _effective(kind if spec is not None else None, raw, paths, mask_path,
                                        last_path, origins, warnings, edit=edit,
                                        path_of=lambda asset_id: str(ctx.asset(asset_id).path))
+    if (executor is not None and executor.local_clip and slot is not None and target == "local"
+            and ctx.local_model_status(slot.repo) == "ready"):
+        effective["cached_only"] = True
     if "reference_plan" in effective:
         inputs["reference_plan"] = effective["reference_plan"]
     if loras and contracts.canonical_json(effective.get("loras")) != contracts.canonical_json(loras):
@@ -571,22 +574,8 @@ def _model_facts(model_id: str, row: Any) -> dict[str, Any]:
 
 
 def _serves(slot: Slot, operation: str, target: str, model_id: str, ctx: Context) -> bool:
-    if slot.target != target or ctx.resource_for_repo(slot.repo) != model_id:
-        return False
-    needed = required_for(operation, target)
-    if target == "local" and needed is not None and not for_model(slot.repo).allows(needed):
-        return False
-    if operation == "edit" and target == "local":
-        return slot.role == "image"
-    if operation == "edit" or (operation == "inpaint" and target == "remote"):
-        return slot.role == "edit"
-    if operation in {"text_to_video", "image_to_video", "long_video"}:
-        return slot.role == "video" and (operation != "long_video" or slot.variant == "video")
-    if operation == "control":
-        from ..config import settings
-
-        return slot.role == "image" and slot.repo == settings.local_image_model
-    return slot.role == "image"
+    return (slot.target == target and ctx.resource_for_repo(slot.repo) == model_id
+            and model_supports(operation, target, role=slot.role, variant=slot.variant, repo=slot.repo))
 
 
 def _candidates(operation: str, model_id: str, ctx: Context) -> list[dict[str, Any]]:
@@ -612,6 +601,10 @@ def _candidates(operation: str, model_id: str, ctx: Context) -> list[dict[str, A
             if reason := ctx.local_unavailable():
                 issues.append(_issue("target_unavailable", reason, field="target"))
             hw = ctx.hardware()
+            if executor.local_clip and not hw.get("vram_gb") and not issues:
+                issues.append(_issue(
+                    "target_unavailable", "a CUDA GPU must be detected before starting a local clip",
+                    field="target", action="Wait for the hardware check or check the NVIDIA driver."))
             if hw.get("vram_gb") is None:
                 issues.append(_issue(
                     "needs_check", "this machine's GPU memory has not been measured yet, so "

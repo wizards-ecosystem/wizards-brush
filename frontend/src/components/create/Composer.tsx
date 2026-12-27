@@ -26,16 +26,16 @@ export interface Problem {
 export type PlanLine =
   | { status: "idle" }
   | { status: "pending" }
-  | { status: "ready"; line: string; compiled: CompiledTurn }
+  | { status: "ready"; line: string; compiled: CompiledTurn; review?: string }
   | { status: "refused"; problem: Problem }
   | { status: "failed"; detail: string };
 
 export const BACKEND_KEY = "backend";
 
-function PlanPreview({ line, compiled }: { line: string; compiled: CompiledTurn }) {
-  const [open, setOpen] = useState(false);
+function PlanPreview({ line, compiled, review }: { line: string; compiled: CompiledTurn; review?: string }) {
+  const [open, setOpen] = useState(!!review);
   return (
-    <details className="group/plan" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details className="group/plan" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 text-fg-muted hover:text-fg [&::-webkit-details-marker]:hidden">
         <span>{line}</span>
         <span className="inline-flex items-center gap-1 text-fg">
@@ -234,12 +234,12 @@ export function Composer({
     return value == null ? "" : String(value);
   };
 
-  const bindingLabel = (binding: Binding) =>
-    isSetBinding(binding)
-      ? (sets.get(binding.reference_set)?.name ?? `Saved set ${binding.reference_set}`)
-      : binding.length === 1
-        ? "1 picture"
-        : `${binding.length} pictures`;
+  const bindingLabel = (binding: Binding) => {
+    if (!isSetBinding(binding)) return binding.length === 1 ? "1 picture" : `${binding.length} pictures`;
+    const name = sets.get(binding.reference_set)?.name ?? `Saved set ${binding.reference_set}`;
+    const count = binding.asset_ids?.length ?? 0;
+    return count ? `${name} · ${count} selected ${count === 1 ? "view" : "views"}` : name;
+  };
 
   const bound = IMAGE_ROLES.filter((role) => effective.references[role]);
   const canSend = !blocked && !sending && (composer.text.trim() !== "" || composer.target != null);
@@ -517,7 +517,19 @@ export function Composer({
               {general.detail}
             </p>
           ) : plan.status === "ready" ? (
-            <PlanPreview line={plan.line} compiled={plan.compiled} />
+            <>
+              {plan.review && (
+                <p role="alert" className="mb-2 text-danger">
+                  {plan.review}
+                </p>
+              )}
+              <PlanPreview
+                key={plan.compiled.execution_plan_hash}
+                line={plan.line}
+                compiled={plan.compiled}
+                review={plan.review}
+              />
+            </>
           ) : plan.status === "pending" ? (
             <p className="text-fg-subtle">Checking what will run</p>
           ) : plan.status === "failed" ? (

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -211,30 +211,21 @@ describe("Variant Set detail", () => {
     );
   });
 
-  it("retries only failed and invalid variants, and resumes canceled ones on request", async () => {
-    renderDetail();
-    await userEvent.click(await screen.findByRole("button", { name: "Retry failed · 2" }));
-    expect(mocks.retryVariantSet).toHaveBeenCalledWith(9);
-    await userEvent.click(screen.getByRole("button", { name: "Resume canceled · 1" }));
-    expect(mocks.retryVariantSet).toHaveBeenLastCalledWith(9, true);
-  });
-
-  it("reruns one variant on purpose, with or without a new seed", async () => {
+  it("does not offer retired batch authoring actions", async () => {
     renderDetail();
     await screen.findByText("Finish study");
-    const rerun = screen.getAllByRole("button", { name: "Rerun" });
-    // In-flight variants cannot be rerun.
-    expect(rerun[2]).toBeDisabled();
-    await userEvent.click(rerun[0]);
-    expect(mocks.rerunVariantItem).toHaveBeenCalledWith(9, 1, { reseed: false, cascade: false });
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "New seed" })[0]).toBeEnabled());
-    await userEvent.click(screen.getAllByRole("button", { name: "New seed" })[0]);
-    expect(mocks.rerunVariantItem).toHaveBeenLastCalledWith(9, 1, { reseed: true, cascade: false });
-    // A single-stage set has nothing downstream to rerun.
-    expect(screen.queryByRole("button", { name: "+ later stages" })).not.toBeInTheDocument();
+    for (const name of [
+      /Retry failed/,
+      /Resume canceled/,
+      "Rerun",
+      "New seed",
+      "Save as recipe",
+      "Delete set",
+    ])
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
   });
 
-  it("shows what each derived variant was made from, and reruns a parent with its dependents", async () => {
+  it("shows what each derived variant was made from", async () => {
     mocks.variantSet.mockResolvedValue(twoStage());
     renderDetail();
     await screen.findByText("Finish study");
@@ -242,8 +233,6 @@ describe("Variant Set detail", () => {
     expect(screen.getByRole("columnheader", { name: "From" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /made from: finish=gloss/ })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /Stage 1/ }));
-    await userEvent.click(screen.getAllByRole("button", { name: "+ later stages" })[0]);
-    expect(mocks.rerunVariantItem).toHaveBeenCalledWith(9, 1, { reseed: false, cascade: true });
   });
 
   it("pages a large stage instead of rendering every row at once", async () => {
@@ -257,28 +246,12 @@ describe("Variant Set detail", () => {
     expect(screen.getAllByTestId("variant-row")).toHaveLength(230);
   });
 
-  it("duplicates, saves as a recipe, and deletes a finished set", async () => {
+  it("downloads a complete frozen recipe from a finished set", async () => {
     mocks.variantSet.mockResolvedValue({ ...set, status: "incomplete", recipe });
-    mocks.saveVariantRecipe.mockResolvedValue({ id: 3 });
-    mocks.deleteVariantSet.mockResolvedValue({ ok: true });
-    const { unmount } = renderDetail();
-    await userEvent.click(await screen.findByRole("button", { name: "Save as recipe" }));
-    await userEvent.type(screen.getByPlaceholderText("recipe name"), " v2{Enter}");
-    expect(mocks.saveVariantRecipe).toHaveBeenCalledWith({ name: "Finish study v2", recipe });
-    await userEvent.click(screen.getByRole("button", { name: "Duplicate as new set" }));
-    expect(await screen.findByText("editor")).toBeInTheDocument();
-    unmount();
-
     renderDetail();
-    await userEvent.click(await screen.findByRole("button", { name: "Delete set" }));
-    await userEvent.click(screen.getAllByRole("button", { name: "Delete set" })[1]);
-    expect(mocks.deleteVariantSet).toHaveBeenCalledWith(9);
-    expect(await screen.findByText("all sets")).toBeInTheDocument();
-  });
-
-  it("will not delete a set that is still running", async () => {
-    renderDetail();
-    expect(await screen.findByRole("button", { name: "Delete set" })).toBeDisabled();
+    const download = await screen.findByRole("link", { name: "Download recipe" });
+    const href = download.getAttribute("href")!;
+    expect(JSON.parse(decodeURIComponent(href.slice(href.indexOf(",") + 1)))).toEqual(recipe);
   });
 
   it("cancels the remaining work after confirmation and exports what succeeded", async () => {

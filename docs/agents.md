@@ -86,7 +86,10 @@ disabled so the two images supply the identity.
 
 These sampling settings are for Qwen Edit. Check `compiled.execution` for
 the model and size, `compiled.reference_plan` for the order of the two views,
-and `compiled.unused` for skipped settings. Remove `dry_run` to submit.
+and `compiled.unused` for skipped settings. Remove `dry_run` and pass
+`compiled.execution_plan_hash` as `expected_plan_hash` to submit the reviewed
+setup. If the plan changed, `plan_stale` returns an updated `state.compiled`
+without queuing anything. Review it before submitting again.
 On a later klein edit with a target, Brush fits the target's proportions
 to the quality tier. The scene's custom dimensions remain in session state
 for future turns and appear in `unused` on the edit.
@@ -136,10 +139,10 @@ or exporting them; a contact sheet can hide small-face and hand defects.
 A new character foundation needs both close face views and full-body views,
 with consistent proportions, neutral lighting and simple clothing. Keep
 accessories and outfits separate from identity. When redesigning, review
-the candidate before replacing the existing references or training an
-adapter: matching a flawed draft more closely is not an improvement.
+the candidate before replacing the existing references: matching a
+flawed draft more closely is not an improvement.
 Use fresh scenes, expressions, hairstyles and outfits to check a chosen
-foundation, keeping some prompts and references out of training and tuning.
+foundation, keeping some prompts and references out of tuning.
 
 For a new scene, start with a clear face view and a full-body view. Specify
 framing, the action of each visible hand and where objects touch. Inspect the
@@ -248,10 +251,10 @@ then any Host that presents the token is accepted. See
 | `annotate_assets` | Rate, favourite, tag, file into collections, trash or restore. |
 | `evaluate` | What the checks found on an image; run them again; list and run proposed fixes. |
 | `references` | Saved characters, outfits, styles and scenes: list, get, save, archive, identity summary, score. |
-| `training` | Train a character's LoRA adapter here or on the session host: plan, start, list, get, cancel, resume, delete. |
+| `training` | Read or explicitly delete archived character adapter training runs. |
 | `presets` | Versioned studio presets: list, get, revisions, save, update, clone, archive. |
 | `recipes` | Saved recipes: list, get, save. Run one with `run`. |
-| `variant_set` | Batches over named axes: preview, create, status, cancel, retry, rerun one item. |
+| `variant_set` | Archived batches over named axes: status, and cancel while one still runs. |
 | `export` | Save images into a folder on this machine; sprite sheets and atlases from a variant set as artifacts. |
 | `canvas` | Layered canvas documents: list, get, create, save, flatten, add a layer. |
 
@@ -573,39 +576,12 @@ character. Neither returns a face vector.
 
 ### training
 
-```json
-{"action": "plan", "character": 12, "body": {"settings": {"steps": 1000, "resolution": 768}}}
-```
-
-`plan` reports what a run of that character would do and queues nothing:
-the reference counts, which asset ids train, are held out or are rejected
-and why, the settings, `estimate_minutes`, `peak_vram_gb`, whether it
-`fits` this card (with `would_fit` settings when not) and `problems`, every
-reason it cannot run. `start` takes the same body plus `captions` and
-answers at once with the run id and its job; a run takes tens of minutes and
-holds its device's GPU until it finishes or is canceled, so other jobs on that
-device wait. `device` in the body of `plan`, `start` and `resume` is `local`
-(the default) or `remote`: the connected session host trains, judged by its
-card, while the run here mirrors its phase, checkpoints and estimates, and the
-adapter is attached here. `remote` with no host is `remote_offline`; `resume`
-without `device` continues where the last job ran. A repeated `request_id`
-returns the same run (`duplicate: true`).
-`list` (optionally for one `character`) and `get` give the phase, `device`, progress,
-the chosen checkpoint and scale and whether the adapter was `attached`;
-`get` adds the likeness numbers under `estimates`, which are automated
-estimates from the app's face model, never a judgement of the adapter, and
-`restarts` when training started again on another device.
-`cancel` cancels the run's job as `job` `cancel` does, and `resume` queues
-an unfinished run again from its last saved checkpoint. `delete {detach}`
-removes the run, its files and its adapter; an attached adapter is refused
-(`attached`, naming the character) unless `detach: true`. Results hold ids,
-counts and scores, never a path, a face vector or an image. Nothing is
-downloaded but the base model from the configured model source, and no
-hardware is rented: a remote run uses a host that is already connected. `capabilities` lists a character's attached adapters
-under its `characters` entry, with the model `variants` that apply each one.
-A `turn` whose identity is that character applies the adapter when the job's
-model is one of them (see the `character_adapters` setting under `turn`).
-See [training](training.md).
+Use `list` (optionally with `character`) or `get` with `run_id` for archived
+training runs and their checkpoint estimates. `delete` explicitly removes
+the run and its files; pass `body: {detach: true}` only when you also intend
+to detach its adapter. Planning, starting, resuming and canceling from
+this tool are retired. See [training recovery](training.md).
+Existing attached adapters still apply to compatible image turns.
 
 ### presets
 
@@ -633,15 +609,13 @@ A recipe is one kind's settings frozen with a few exposed fields. Its
 ### variant_set
 
 ```json
-{"action": "create", "body": {"name": "Animals", "request_id": "animals-2026-12-12",
- "recipe": {"stages": [{"preset": {"id": "custom/storybook"}, "prompt": "a {{animal}}",
- "axes": [{"name": "animal", "values": ["fox", "owl"]}]}]}}}
+{"action": "status", "variant_set": 12, "items": true}
 ```
 
-`preview` shows every variant and its readiness without side effects.
 `status` waits up to `timeout` seconds (at most 60); `items: true` lists
-them. `cancel`, `retry {include_canceled}` and `rerun_item {reseed, cascade}`
-with `item`. See [Variant Sets](api.md#variant-sets).
+the variants. `cancel` stops a batch that is still running. `create`,
+`preview`, `retry` and `rerun_item` are retired and answer
+`variant_authoring_retired`. See [Variant Sets](api.md#variant-sets).
 
 ### export
 

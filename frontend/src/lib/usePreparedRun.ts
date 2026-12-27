@@ -31,6 +31,7 @@ export function usePreparedRun(request: PlanRequest | null, { debounceMs = 300 }
   const [state, dispatch] = useReducer(preparedRunReducer, initialPreparedRun);
   const capability = useStore((s) => s.system?.capability_revision ?? null);
   const key = request ? JSON.stringify(request) : "";
+  const draftMatches = key === (state.request ? JSON.stringify(state.request) : "");
   const requestId = useRef<string | null>(null);
 
   useLayoutEffect(() => {
@@ -75,27 +76,36 @@ export function usePreparedRun(request: PlanRequest | null, { debounceMs = 300 }
   const submit = useCallback(async () => {
     const plan = state.preview.plan;
     const body = effectiveRequest(state);
-    if (!plan || !body || !canSubmit(state)) return null;
+    if (!draftMatches || !plan || !body || !canSubmit(state)) return null;
     // One id per submission attempt of this request: a retry after a dropped
     // response returns the same job instead of queuing a second one.
     const id = (requestId.current ??= newRequestId());
     dispatch({ type: "submitStart" });
     try {
       const result = await api.submitPlan(body, plan.hashes.execution_plan_hash, id);
-      if (requestId.current !== id) return result;
+      if (requestId.current !== id) return { ...result, currentDraft: false };
       dispatch({ type: "submitOk", jobIds: result.job_ids?.length ? result.job_ids : [result.job_id] });
       requestId.current = null;
-      return result;
+      return { ...result, currentDraft: true };
     } catch (error) {
       if (requestId.current === id) dispatch({ type: "submitError", error: asProblem(error) });
       return null;
     }
-  }, [state]);
+  }, [draftMatches, state]);
 
   const newSeed = useCallback(() => {
     requestId.current = null;
     dispatch({ type: "newSeed" });
   }, []);
 
-  return { state, submit, newSeed, stale: staleReason(state), canSubmit: canSubmit(state) };
+  const recheck = useCallback(() => dispatch({ type: "recheck" }), []);
+
+  return {
+    state,
+    submit,
+    newSeed,
+    recheck,
+    stale: staleReason(state),
+    canSubmit: draftMatches && canSubmit(state),
+  };
 }

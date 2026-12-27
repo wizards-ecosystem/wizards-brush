@@ -19,9 +19,9 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 Backend = Literal["local", "remote"]
-Category = Literal["image", "video", "tool", "training"]
+Category = Literal["image", "video", "tool"]
 AssetOut = Literal["image", "video"]
-Output = Literal["image", "video", "adapter"]
+Output = Literal["image", "video"]
 
 
 @dataclass(frozen=True)
@@ -59,11 +59,8 @@ class Executor:
     through a resident pipeline chosen by `model_variant`, so they carry a
     model key for queue affinity. `model_access` refuses a cold gated local
     download before queuing. `fans_out` splits a combinatorial prompt into
-    jobs; `gridable` may be an X/Y grid cell. `composite` output keeps real
+    jobs. `composite` output keeps real
     source pixels (IPTC). A `set_note` lets a Variant Set stage drive it.
-    `host_handler` runs a job of the kind sent to the session host here, in place
-    of the generic `remote.client.run`, when its work is not image or video
-    outputs.
     """
     kind: str
     operation: str
@@ -76,11 +73,13 @@ class Executor:
     model_keyed: bool = False
     model_access: bool = False
     fans_out: bool = False
-    gridable: bool = False
     composite: bool = False
     set_note: str = ""
     host_refusal: str = ""
-    host_handler: str = ""
+    local_clip: bool = False
+
+    def serves(self, target: str) -> bool:
+        return self.backend == target or (target == "local" and self.local_clip)
 
     @property
     def variant_lane(self) -> str:
@@ -148,16 +147,17 @@ EXECUTORS: tuple[Executor, ...] = (
              set_note="Keeps the source's structure (edges, depth or pose)."),
     Executor("image_local", "text_to_image", "local", "image", "image",
              "routers.images:_txt2img_handler", profile=_LOCAL_PROFILE,
-             model_keyed=True, model_access=True, fans_out=True, gridable=True,
+             model_keyed=True, model_access=True, fans_out=True,
              set_note="Generates from the prompt alone on the local GPU."),
     Executor("image_colab", "text_to_image", "remote", "image", "image",
              "routers.images:_remote_image_handler", profile=_A100_PROFILE,
-             model_keyed=True, fans_out=True, gridable=True,
+             model_keyed=True, fans_out=True,
              set_note="Generates from the prompt alone on the Remote GPU."),
     Executor("t2v", "text_to_video", "remote", "video", "video",
-             "routers.videos:_t2v_handler"),
+             "routers.videos:_t2v_handler", local_clip=True),
     Executor("i2v", "image_to_video", "remote", "video", "video",
-             "routers.videos:_i2v_handler", Inputs(1, 1, last_frame=True), composite=True),
+             "routers.videos:_i2v_handler", Inputs(1, 1, last_frame=True),
+             composite=True, local_clip=True),
     Executor("long_video", "long_video", "remote", "video", "video",
              "routers.videos:_long_video_handler"),
     Executor("upscale", "upscale", "local", "tool", "image",
@@ -176,8 +176,6 @@ EXECUTORS: tuple[Executor, ...] = (
     Executor("extend_video", "extend_video", "remote", "tool", "video",
              "routers.tools:_extend_handler", Inputs(1, 1, image_kind="video"),
              composite=True),
-    Executor("adapter_train", "adapter_train", "local", "training", "adapter",
-             "training.job:run_training", host_handler="training.remote:run_on_host"),
 )
 
 _BY_KIND: dict[str, Executor] = {e.kind: e for e in EXECUTORS}
@@ -202,7 +200,7 @@ def executors(where: Callable[[Executor], bool] = lambda e: True) -> tuple[Execu
 def executor_for(operation: str, backend: str) -> Executor | None:
     """The generator that runs `operation` on `backend`, if one exists."""
     return next((e for e in EXECUTORS if e.generates
-                 and e.operation == operation and e.backend == backend), None)
+                 and e.operation == operation and e.serves(backend)), None)
 
 
 def device(kind: str, params: Mapping[str, Any] | None = None) -> Backend:
@@ -215,7 +213,7 @@ def device(kind: str, params: Mapping[str, Any] | None = None) -> Backend:
     """
     row = _BY_KIND.get(kind)
     if row is None:
-        return "remote"
+        return "local" if kind == "adapter_train" and (params or {}).get("device") != "remote" else "remote"
     asked = (params or {}).get("device")
     if asked in ("local", "remote") and not (asked == "remote" and row.host_refusal):
         return asked
@@ -238,10 +236,3 @@ def handler(kind: str) -> Callable[..., Any] | None:
     """The function that runs a job of `kind`, or None for an unknown kind."""
     row = _BY_KIND.get(kind)
     return None if row is None else _imported(row.handler)
-
-
-def host_handler(kind: str) -> Callable[..., Any] | None:
-    """The kind's own runner for a job sent to the session host, or None when the
-    generic one serves it."""
-    row = _BY_KIND.get(kind)
-    return None if row is None or not row.host_handler else _imported(row.host_handler)

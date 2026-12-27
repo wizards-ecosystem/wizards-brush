@@ -44,6 +44,15 @@ describe("prepared runs", () => {
     expect(staleReason(s)).toBe("draft-changed");
   });
 
+  it("clears a previously ready plan when the current preview fails", () => {
+    let s = run(initialPreparedRun, { type: "draft", request: { prompt: "a" } });
+    s = run(s, { type: "previewOk", revision: s.revision, prepared: prepared(plan()) });
+    const error = { detail: "model no longer configured" };
+    s = run(s, { type: "previewError", revision: s.revision, error });
+    expect(s.preview).toEqual({ status: "error", forRevision: s.revision, plan: null, error });
+    expect(canSubmit(s)).toBe(false);
+  });
+
   it("a plan resolved against older capabilities cannot be submitted", () => {
     let s = run(
       initialPreparedRun,

@@ -1,8 +1,9 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PlanRequest } from "../api/types";
+import { DRAFT_KEY, emptyDraft } from "../lib/studioDraft";
 import { Studio } from "./Studio";
 
 const presets = [
@@ -230,7 +231,8 @@ describe("the Studio", () => {
   it("a preset and a prompt are enough: the plan shows what runs and Generate submits it", async () => {
     const user = userEvent.setup();
     renderStudio();
-    await user.click(await screen.findByRole("option", { name: /Storybook/ }));
+    await screen.findByRole("option", { name: /Storybook/ });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Preset" }), "custom/storybook");
     await user.type(screen.getByLabelText("Prompt"), "a lantern festival");
     expect(await screen.findByTestId("composed-prompt")).toHaveTextContent(
       "a storybook illustration of a lantern festival, watercolor",
@@ -248,19 +250,41 @@ describe("the Studio", () => {
     expect(hash).toBe("exec-a lantern festival");
   });
 
-  it("an AI-saved preset is custom, with its author, never curated", async () => {
+  it("includes a saved exact request with prior advanced overrides without silently rewriting the draft", async () => {
+    localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({
+        ...emptyDraft(),
+        presetId: "custom/storybook",
+        revision: 2,
+        prompt: "saved lanterns",
+        settings: { aspect: "16:9" },
+        styles: ["warm"],
+        target: "local",
+        seed: 42,
+      }),
+    );
     renderStudio();
-    const story = await screen.findByRole("option", { name: /Storybook/ });
-    expect(within(story).getByText(/Custom · saved by mcp/)).toBeInTheDocument();
-    expect(
-      within(screen.getByRole("option", { name: /Fast general/ })).getByText("Curated"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/Custom · saved by mcp/)).toBeInTheDocument();
+    expect(screen.getByTestId("customized")).toHaveTextContent("styles, aspect");
+    const href = screen.getByRole("link", { name: "Export this request" }).getAttribute("href")!;
+    expect(JSON.parse(decodeURIComponent(href.slice(href.indexOf(",") + 1)))).toEqual({
+      preset_id: "custom/storybook",
+      revision: 2,
+      prompt: "saved lanterns",
+      settings: { aspect: "16:9" },
+      styles: ["warm"],
+      target: "local",
+      seed: 42,
+    });
+    expect(mocks.submitPlan).not.toHaveBeenCalled();
   });
 
   it("a change is shown as customized and Reset restores the preset revision", async () => {
     const user = userEvent.setup();
     renderStudio();
-    await user.click(await screen.findByRole("option", { name: /Storybook/ }));
+    await screen.findByRole("option", { name: /Storybook/ });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Preset" }), "custom/storybook");
     await user.click(await screen.findByRole("button", { name: "Warm" }));
     expect(screen.getByTestId("customized")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Reset to preset/ }));
@@ -270,22 +294,124 @@ describe("the Studio", () => {
   it("switching presets keeps the prompt, says what did not carry, and can be undone", async () => {
     const user = userEvent.setup();
     renderStudio();
-    await user.click(await screen.findByRole("option", { name: /Storybook/ }));
+    await screen.findByRole("option", { name: /Storybook/ });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Preset" }), "custom/storybook");
     await user.type(screen.getByLabelText("Prompt"), "a harbour");
     await user.click(await screen.findByRole("button", { name: "Warm" }));
-    await user.click(screen.getByRole("button", { name: "Change" }));
-    await user.click(await screen.findByRole("option", { name: /Fast general/ }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Preset" }), "curated/fast");
     expect(await screen.findByTestId("switch-summary")).toHaveTextContent("Not carried over: styles");
     expect(screen.getByLabelText("Prompt")).toHaveValue("a harbour");
-    await user.click(screen.getByRole("button", { name: "Undo" }));
+    await user.click(screen.getByRole("button", { name: "Undo preset switch" }));
     expect(await screen.findByTestId("preset-name")).toHaveTextContent("Storybook");
     expect(screen.getByTestId("customized")).toBeInTheDocument();
+  });
+
+  it("keeps edits and a revoked remote permission while another preset loads", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({
+        ...emptyDraft(),
+        presetId: "custom/storybook",
+        revision: 2,
+        prompt: "before",
+        allowRemote: true,
+      }),
+    );
+    renderStudio();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Generate" })).toBeEnabled());
+    let finish!: () => void;
+    mocks.studioPreset.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ ...presets[1], definition: definitions["curated/fast"] });
+        }),
+    );
+    await user.selectOptions(screen.getByRole("combobox", { name: "Preset" }), "curated/fast");
+    const prompt = screen.getByLabelText("Prompt");
+    await user.type(prompt, " plus edits");
+    await user.click(screen.getByRole("checkbox", { name: /Allow remote use/ }));
+    expect(screen.getByRole("button", { name: "Generate" })).toBeDisabled();
+    await user.click(prompt);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(mocks.submitPlan).not.toHaveBeenCalled();
+    await act(async () => finish());
+    await waitFor(() => expect(screen.getByTestId("preset-name")).toHaveTextContent("Fast general"));
+    expect(prompt).toHaveValue("before plus edits");
+    expect(screen.getByRole("checkbox", { name: /Allow remote use/ })).not.toBeChecked();
+    expect(JSON.parse(localStorage.getItem(DRAFT_KEY)!)).toMatchObject({
+      presetId: "curated/fast",
+      prompt: "before plus edits",
+      allowRemote: false,
+    });
+    const generate = screen.getByRole("button", { name: "Generate" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    await user.click(generate);
+    expect(mocks.submitPlan).toHaveBeenCalledTimes(1);
+    expect(mocks.submitPlan.mock.calls[0][0]).toMatchObject({
+      preset_id: "curated/fast",
+      prompt: "before plus edits",
+    });
+    expect(mocks.submitPlan.mock.calls[0][0]).not.toHaveProperty("allow_remote");
+    await user.click(screen.getByRole("button", { name: "Undo preset switch" }));
+    await waitFor(() => expect(screen.getByTestId("preset-name")).toHaveTextContent("Storybook"));
+    expect(prompt).toHaveValue("before plus edits");
+    expect(screen.getByRole("checkbox", { name: /Allow remote use/ })).not.toBeChecked();
+  });
+
+  it("rechecks only the chosen accepted job after switching presets", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({
+        ...emptyDraft(),
+        presetId: "custom/storybook",
+        revision: 2,
+        prompt: "retained",
+        allowRemote: true,
+      }),
+    );
+    mocks.submitPlan.mockResolvedValue({ job_id: 31, job_ids: [31, 32], duplicate: false });
+    const reads = new Map<number, number>();
+    mocks.waitJob.mockImplementation(async (id: number) => {
+      reads.set(id, (reads.get(id) ?? 0) + 1);
+      if (reads.get(id) === 1) throw new Error("Temporary read failure");
+      return {
+        settled: true,
+        job: { id, status: "done" },
+        assets: [{ id: 100, kind: "image", url: "/synthetic.png", filename: "recovered.png" }],
+      };
+    });
+    renderStudio();
+    const generate = screen.getByRole("button", { name: "Generate" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    await user.click(generate);
+    await waitFor(() => expect(mocks.waitJob).toHaveBeenCalledTimes(2));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Preset" }), "curated/fast");
+    await waitFor(() => expect(screen.getByTestId("preset-name")).toHaveTextContent("Fast general"));
+    await user.click(screen.getByRole("checkbox", { name: /Allow remote use/ }));
+    await user.click(screen.getByRole("button", { name: "Undo preset switch" }));
+    await waitFor(() => expect(screen.getByTestId("preset-name")).toHaveTextContent("Storybook"));
+    await user.click(screen.getByRole("button", { name: "Refresh result for job #31" }));
+    expect(await screen.findByRole("img", { name: "recovered.png" })).toBeVisible();
+    expect(reads).toEqual(
+      new Map([
+        [31, 2],
+        [32, 1],
+      ]),
+    );
+    expect(mocks.submitPlan).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Refresh result for job #31" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh result for job #32" })).toBeVisible();
+    expect(screen.getByRole("checkbox", { name: /Allow remote use/ })).not.toBeChecked();
+    expect(screen.getByLabelText("Prompt")).toHaveValue("retained");
   });
 
   it("offers an upgrade when the preset has a newer revision, as a separate step", async () => {
     const user = userEvent.setup();
     renderStudio();
-    await user.click(await screen.findByRole("option", { name: /Storybook/ }));
+    await screen.findByRole("option", { name: /Storybook/ });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Preset" }), "custom/storybook");
     await user.click(await screen.findByRole("button", { name: "Upgrade to revision 3" }));
     await waitFor(() => expect(mocks.studioPreset).toHaveBeenLastCalledWith("custom/storybook", 3));
   });
@@ -294,17 +420,19 @@ describe("the Studio", () => {
     mocks.blocked = true;
     const user = userEvent.setup();
     renderStudio();
-    await user.click(await screen.findByRole("option", { name: /Storybook/ }));
+    await screen.findByRole("option", { name: /Storybook/ });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Preset" }), "custom/storybook");
     await user.type(screen.getByLabelText("Prompt"), "x");
     expect(await screen.findByTestId("plan-issues")).toHaveTextContent("the Remote GPU is not connected");
     expect(screen.getByRole("button", { name: "Generate" })).toBeDisabled();
-    expect(screen.getByTestId("submit-blocked")).toHaveTextContent("cannot run here yet");
+    expect(mocks.submitPlan).not.toHaveBeenCalled();
   });
 
   it("Ctrl+Enter submits from the compose panel, and the draft survives a reload", async () => {
     const user = userEvent.setup();
     const first = renderStudio();
-    await user.click(await screen.findByRole("option", { name: /Storybook/ }));
+    await screen.findByRole("option", { name: /Storybook/ });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Preset" }), "custom/storybook");
     await user.type(screen.getByLabelText("Prompt"), "kept");
     await waitFor(() => expect(screen.getByRole("button", { name: "Generate" })).toBeEnabled());
     await user.click(screen.getByLabelText("Prompt"));
@@ -316,39 +444,16 @@ describe("the Studio", () => {
     expect(screen.getByTestId("preset-name")).toHaveTextContent("Storybook");
   });
 
-  it("with no presets, a starter can be created from the configured model", async () => {
+  it("without saved presets, links to the default setup rather than creating a redundant preset", async () => {
     mocks.studioPresets.mockResolvedValue([]);
-    mocks.targets.mockResolvedValue({
-      local: {
-        models: [
-          {
-            resource: "hf:Tongyi-MAI/Z-Image-Turbo@abc",
-            repo: "Tongyi-MAI/Z-Image-Turbo",
-            variant: "turbo",
-            role: "image",
-          },
-        ],
-      },
-      remote: { models: [] },
-      policy: {},
-      capability_revision: "cap-1",
-    });
-    mocks.createStudioPreset.mockResolvedValue({
-      ...presets[1],
-      id: "custom/starter",
-      name: "Starter",
-      origin: "custom",
-    });
-    const user = userEvent.setup();
     renderStudio();
-    await user.click(await screen.findByRole("button", { name: "Create a starter preset" }));
-    await act(async () => {});
-    expect(mocks.createStudioPreset).toHaveBeenCalledWith(
-      expect.objectContaining({
-        operation: "text_to_image",
-        model: { resource: "hf:Tongyi-MAI/Z-Image-Turbo@abc" },
-      }),
+    expect(screen.getByRole("link", { name: "local Studio" })).toHaveAttribute("href", "/");
+    expect(screen.getByRole("link", { name: "Browse or edit preset definitions" })).toHaveAttribute(
+      "href",
+      "/collections/presets",
     );
+    expect(screen.getByRole("button", { name: "Generate" })).toBeDisabled();
+    expect(mocks.createStudioPreset).not.toHaveBeenCalled();
   });
 });
 
@@ -379,7 +484,8 @@ describe("a failed job in the session", () => {
     });
     const user = userEvent.setup();
     renderStudio();
-    await user.click(await screen.findByRole("option", { name: /Storybook/ }));
+    await screen.findByRole("option", { name: /Storybook/ });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Preset" }), "custom/storybook");
     await user.type(screen.getByLabelText("Prompt"), "x");
     await waitFor(() => expect(screen.getByRole("button", { name: "Generate" })).toBeEnabled());
     await user.click(screen.getByRole("button", { name: "Generate" }));

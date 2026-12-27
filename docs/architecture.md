@@ -108,8 +108,9 @@ through the real queue.
 
 ## Variant Sets
 
-A Variant Set turns source material, named axes and one template into a durable
-set of ordinary jobs. It adds no image-generation path and no job status.
+A Variant Set turned source material, named axes and one template into a durable
+set of ordinary jobs. New sets, retries and reruns are retired; what follows
+still drains, restores, cancels and exports the sets that exist.
 
 ```text
 recipe (definition) --compile against the live registry--> set snapshot
@@ -135,7 +136,7 @@ restart: reconcile_orphans -> resume_queued -> variant_sets.reconcile_all
   are never reused, because deleted sets leave jobs and assets whose provenance
   names them.
 - Children are created by `routers.common.submit_group`, the fan-out primitive
-  X/Y grids and combinatorial prompts also use, with params built by the
+  combinatorial prompts also use, with params built by the
   generate routes' own builders (`routers.images.build_params`). They carry the
   set's `vset-<uuid>` group id and a request id per item attempt scoped by it,
   so a submission cut short resolves to the same job, never a second one.
@@ -150,7 +151,7 @@ restart: reconcile_orphans -> resume_queued -> variant_sets.reconcile_all
 `backend/app/finishing.py` is a registry of named processors behind the
 `finish_steps` control (type `finishing`, which carries the processor catalogue)
 that inline finishing runs after the unchanged `finish` preset. Any image
-generator offers it; a Variant Set stage sets its own list instead. Built-ins are exact resize, alpha-preserving upscale and face restore,
+generator offers it; an archived Variant Set stage has its own list instead. Built-ins are exact resize, alpha-preserving upscale and face restore,
 and background removal (`generators/matting.py`: BiRefNet-lite as an ONNX graph,
 fetched once at a pinned commit and SHA-256). `backend/app/validators/` is a
 registry of deterministic Pillow-only checks returning pass/warn/fail with
@@ -159,15 +160,14 @@ export and the set export.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/variant-sets/capabilities` | Operations, finishing processors, validators, cap, limits |
-| `GET/POST /api/variant-recipes`, `GET/PUT/DELETE /api/variant-recipes/{id}`, `POST .../{id}/clone` | Recipe CRUD |
-| `POST /api/variant-sets/preview` | Count, rendered items, collisions and warnings; creates nothing |
-| `POST /api/variant-sets`, `GET /api/variant-sets`, `GET/DELETE /api/variant-sets/{id}` | Create (idempotent on `request_id`), list, detail with the recipe snapshot, delete |
-| `GET /api/variant-sets/{id}/wait` | Long-poll until the set settles |
-| `GET /api/variant-sets/{id}/items[/{item_id}]` | Items with live job state; `limit`/`offset` paging |
-| `POST /api/variant-sets/{id}/retry`, `.../items/{item_id}/rerun`, `.../cancel` | Retry failed, rerun one, cancel remaining |
-| `GET /api/variant-sets/{id}/manifest`, `POST /api/variant-sets/{id}/export` | Manifest, ZIP export |
-| `POST /api/variant-sets/masks` | Store a mask as a reusable asset |
+| `GET /api/variant-sets/capabilities` | Legacy capabilities; `authoring: false` |
+| `GET /api/variant-recipes[/{id}]` | Read saved definitions |
+| `GET /api/variant-sets[/{id}]` | Read saved runs and their frozen recipe snapshots |
+| `GET /api/variant-sets/{id}/wait` | Long-poll an existing batch until it settles |
+| `GET /api/variant-sets/{id}/items[/{item_id}]` | Items with live job state and paging |
+| `POST /api/variant-sets/{id}/cancel` | Cancel remaining work in an existing batch |
+| `GET /api/variant-sets/{id}/manifest`, `POST /api/variant-sets/{id}/export` | Manifest and ZIP |
+| Former authoring, preview, retry and rerun routes | HTTP 410; saved data remains |
 
 ## Extension points
 
@@ -179,14 +179,10 @@ aliases rather than renames.
 New schema changes are append-only migration modules. New model rows belong in
 the lane-scoped variant catalogue.
 
-Variant Sets extend in four places without a schema change. A new operation is a
-row in `variant_sets/operations.py` over an existing job kind. A finishing step
-is one `finishing.register()` call. A validation check is one
-`validators.register()` call; checks receive the asset and its source asset ids,
-so a similarity check over the stored CLIP embeddings can be added later. Masks
-are image assets with the `mask` generator, which recipes reference by id; the
-matte tool is one producer, and a future segmentation tool only has to save
-one. A new tool is one `TOOLS` entry plus a `JobKind`; the job API, its schema
+A finishing step is one `finishing.register()` call. A validation check is one
+`validators.register()` call; checks receive the asset and its source asset ids.
+Masks are image assets with the `mask` generator.
+A new tool is one `TOOLS` entry plus a `JobKind`; the job API, its schema
 and the rerun path follow from it. New third-party reuse must be checked against
 the Apache-2.0 boundary and recorded in `NOTICE` and the exploration ledger.
 

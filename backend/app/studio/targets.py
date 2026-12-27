@@ -23,7 +23,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from ..config import settings
+from ..config import WAN_SHORT_CLIP_MODEL, settings
 from ..operations import executors
 from . import contracts
 
@@ -81,9 +81,33 @@ def _versions() -> dict[str, str]:
 
 
 def _kinds_for(target: str, specs: dict[str, Any]) -> tuple[list[str], list[str]]:
-    offered = [e for e in executors(lambda e: e.generates and e.backend == target)
-               if e.kind in specs]
+    offered = [e for e in executors(lambda e: e.generates and e.serves(target))
+               if e.kind in specs and (target != "local" or not e.local_clip
+                                       or (settings.enable_local_video
+                                           and settings.video_model == WAN_SHORT_CLIP_MODEL))]
     return sorted({e.operation for e in offered}), sorted({e.kind for e in offered})
+
+
+def model_supports(operation: str, target: str, *, role: str, variant: str, repo: str) -> bool:
+    """Whether a configured model slot can serve an operation, independently of readiness."""
+    from ..engine.families import required_for
+    from ..engine.identify import for_model
+
+    needed = required_for(operation, target)
+    if target == "local" and needed is not None and not for_model(repo).allows(needed):
+        return False
+    if operation == "edit" and target == "local":
+        return role == "image"
+    if operation == "edit" or (operation == "inpaint" and target == "remote"):
+        return role == "edit"
+    if operation in {"text_to_video", "image_to_video", "long_video"}:
+        if target == "local":
+            return (role == "video" and variant == "video" and repo == WAN_SHORT_CLIP_MODEL
+                    and operation != "long_video")
+        return role == "video" and (operation != "long_video" or variant == "video")
+    if operation == "control":
+        return role == "image" and repo == settings.local_image_model
+    return role == "image"
 
 
 def local_report(specs: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -106,6 +130,10 @@ def local_report(specs: dict[str, Any] | None = None) -> dict[str, Any]:
         models.append({"resource": catalogue.model_resource_id(slot.repo), "repo": slot.repo,
                        "variant": slot.variant, "role": slot.role,
                        "installed": state == "ready", "install_state": state,
+                       "operations": [
+                           op for op in operations if model_supports(
+                               op, "local", role=slot.role, variant=slot.variant, repo=slot.repo)
+                       ],
                        "size_gb": size_gb})
     adapters = [r for r in store.listing("adapter") if r.state in {"installed", "verified"}]
     vram = hw.get("vram_gb")

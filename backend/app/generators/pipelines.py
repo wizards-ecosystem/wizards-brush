@@ -299,25 +299,22 @@ def _complete(snapshot: Path) -> bool:
     holds only `model_index.json` (read to judge capabilities) is not a model."""
     try:
         index = json.loads((snapshot / "model_index.json").read_text())
-    except (OSError, ValueError):
+        if not isinstance(index, dict) or not index:
+            return False
+        for name, value in index.items():
+            if name.startswith("_") or not isinstance(value, list) or None in value:
+                continue
+            folder = snapshot / name
+            files = [p.name for p in folder.iterdir() if p.is_file()]
+            if "config.json" in files and not any(f.endswith(_WEIGHT_SUFFIXES) for f in files):
+                return False
+            for shard_index in folder.glob("*.safetensors.index.json"):
+                shards = set(json.loads(shard_index.read_text())["weight_map"].values())
+                if not shards or any(not (folder / shard).is_file() for shard in shards):
+                    return False
+        return True
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
         return False
-    for name, value in index.items():
-        if name.startswith("_") or not isinstance(value, list) or None in value:
-            continue
-        folder = snapshot / name
-        if not folder.is_dir():
-            return False
-        files = [p.name for p in folder.iterdir()]
-        if "config.json" in files and not any(f.endswith(_WEIGHT_SUFFIXES) for f in files):
-            return False
-        for shard_index in folder.glob("*.safetensors.index.json"):
-            try:
-                shards = set(json.loads(shard_index.read_text()).get("weight_map", {}).values())
-            except (OSError, ValueError):
-                return False
-            if any(not (folder / shard).exists() for shard in shards):
-                return False
-    return True
 
 
 def weights(repo: str) -> Weights | None:
@@ -1023,15 +1020,16 @@ def _load_named(model: str, names: list[str]) -> Any:
         model, torch_dtype=torch.bfloat16, add_watermarker=False, **_hub(model))
 
 
-def _load_wan(model: str, mode: str) -> Any:
+def _load_wan(model: str, mode: str, *, cached_only: bool = False) -> Any:
     import torch
     from diffusers import AutoencoderKLWan, WanImageToVideoPipeline, WanPipeline
 
+    source = {**_hub(model), "local_files_only": cached_only}
     vae = AutoencoderKLWan.from_pretrained(model, subfolder="vae", torch_dtype=torch.float32,
-                                           **_hub(model))
+                                           **source)
     cls = WanPipeline if mode == "t2v" else WanImageToVideoPipeline
     return cls.from_pretrained(model, vae=vae, torch_dtype=torch.bfloat16,
-                               add_watermarker=False, **_hub(model))
+                               add_watermarker=False, **source)
 
 
 def _load_hunyuan(model: str, mode: str) -> Any:
@@ -1059,7 +1057,7 @@ def _ltx_disk_check(free_bytes: int | None) -> None:
 
 
 def get_video_pipe(mode: str, engine: str, *, working: int, warnings: list[str] | None = None,
-                   report: LoadReporter | None = None) -> Any:
+                   report: LoadReporter | None = None, cached_only: bool = False) -> Any:
     """mode 't2v' or 'i2v'; engine 'wan' | 'hunyuan' | 'ltx'. One resident pipe."""
     if engine not in _VIDEO_LOADERS:
         engine = "wan"
@@ -1074,7 +1072,8 @@ def get_video_pipe(mode: str, engine: str, *, working: int, warnings: list[str] 
 
         _ltx_disk_check(free_model_disk_bytes())
     placement = _claim(model, working=working, warnings=warnings, report=report)
-    pipe = _VIDEO_LOADERS[engine](model, mode)
+    pipe = (_load_wan(model, mode, cached_only=True) if cached_only
+            else _VIDEO_LOADERS[engine](model, mode))
     _place(pipe, placement)
     if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_tiling"):
         pipe.vae.enable_tiling()
@@ -1290,7 +1289,7 @@ def generate_video(mode: str, *, engine: str, prompt: str, negative: str, seed: 
                    orientation: str, out: Path, cb: ProgressCb,
                    image: Image.Image | None = None, last_image: Image.Image | None = None,
                    speed: bool = False, warnings: list[str] | None = None,
-                   report: LoadReporter | None = None) -> Path:
+                   report: LoadReporter | None = None, cached_only: bool = False) -> Path:
     """Render one clip to `out` (mp4). `mode` is 't2v' or 'i2v'."""
     from ..utils.io import fit_image
     from .vram import working_bytes
@@ -1314,7 +1313,7 @@ def generate_video(mode: str, *, engine: str, prompt: str, negative: str, seed: 
                            "Wan FLF2V checkpoint, or drop the last frame.")
     with GPU_LOCK:
         pipe = get_video_pipe(mode, engine, working=working_bytes(w, h) * 4,
-                              warnings=warnings, report=report)
+                              warnings=warnings, report=report, cached_only=cached_only)
         if report is not None:
             report.stage("ready")
         if engine != "hunyuan":

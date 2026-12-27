@@ -22,7 +22,7 @@ import traceback
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from . import db, errors, log, notify, operations, wsframe
+from . import db, errors, log, notify, operations, training, wsframe
 from .models import Job, JobStatus
 from .params import TrackedParams
 from .redaction import redact_text
@@ -670,9 +670,6 @@ def lane_of(job: Job) -> str:
 
 def _host_handler(kind: str) -> Handler:
     """A local kind sent to the connected session host instead of its handler."""
-    if (own := operations.host_handler(kind)) is not None:
-        return own
-
     def run(job_id: int, params: dict[str, Any], cb: ProgressCb) -> dict[str, Any]:
         from .remote import client
 
@@ -700,7 +697,7 @@ async def resume_queued() -> int:
     """
     resumed = 0
     for job in db.queued_jobs_for_lane():
-        if job.id is None:
+        if job.id is None or job.kind == training.KIND:
             continue
         lane = LANES[lane_of(job)]
         if job.id in lane._pending:
@@ -745,6 +742,8 @@ def cancel(job_id: int) -> bool:
         _CANCELLED.add(job_id)
         return True
     job = db.get_job(job_id)
+    if job and job.kind == training.KIND:
+        raise training.retired()
     if job and db.set_job_status(job_id, JobStatus.canceled, message="canceled"):
         _CANCELLED.add(job_id)
         hub.unwatch(job_id)

@@ -7,7 +7,7 @@ just one client of that API. This guide covers the programmatic path:
 2. Queue generations and tools.
 3. Wait for them.
 4. Collect the results.
-5. Run Variant Sets, which fan one source out across named axes.
+5. Read and export archived Variant Sets.
 
 The API is served by the app itself, at `http://127.0.0.1:8000` with the
 default `HOST`/`PORT`. The live OpenAPI document is at `/openapi.json`, and an
@@ -116,7 +116,7 @@ See [network security](network-security.md) for LAN, TLS and CORS details.
   error tracebacks do, the path is shown relative to the app's folder, and any
   other path in your home directory as `~/...`. Where the app is installed is
   never revealed. The stored records keep the real paths.
-- **Strict settings.** `POST /api/jobs`, saved recipes and Variant Set recipes
+- **Strict settings.** `POST /api/jobs` and saved recipes
   refuse an unknown setting name or a value outside its control's range, and
   name it. A value the model would run differently is refused as well, with
   the value that would run in `suggestions`: a Wan frame count that is not 4k+1
@@ -125,12 +125,12 @@ See [network security](network-security.md) for LAN, TLS and CORS details.
   be dropped (missing from the library, not an adapter, a weight outside -2..2,
   more than four, or listed twice). The UI uses this path too, and shows a
   refusal beside the control it names.
-- **Idempotency.** `POST /api/jobs`, `POST /api/recipes/{key}/run` and
-  `POST /api/variant-sets` accept a `request_id`: 16 to 128 characters from
+- **Idempotency.** `POST /api/jobs` and `POST /api/recipes/{key}/run`
+  accept a `request_id`: 16 to 128 characters from
   `A-Z a-z 0-9 _ -`. Sending the same id again returns the original submission
-  (`"duplicate": true`, or `"created": false` for a set) instead of queuing it
-  twice, so a client can retry blindly after a dropped connection. The body of
-  the repeat is not compared, because the key alone identifies the submission.
+  (`"duplicate": true`) instead of queuing it
+  twice. For prepared plans, retry using the same request, including the same
+  input asset ids. Reusing a key with a different prepared request returns 409.
 - **Deletes are soft.** A deleted asset moves to the trash. It is no longer
   served or accepted as an input, and it can be restored until the trash is
   emptied.
@@ -166,7 +166,7 @@ curl -s "$BASE/api/jobs/97/wait?timeout=30"
 curl -s -o edited.png $BASE/api/assets/42/file
 ```
 
-The same round trip in Python, plus a Variant Set and a ZIP export:
+The Python example previews a local edit before submitting and exports that one result as a ZIP:
 
 ```bash
 python scripts/api_example.py photo.png --out api-example-output
@@ -221,7 +221,7 @@ the kinds and settings available on yours.
 | `region_mask` | local | 1 image | SCHP / BiSeNet mask for hair, face, clothes, mouth or eyes (`region`, or `click_x` / `click_y`) |
 | `interpolate` | local | 1 video | Multiply the frame rate (`factor`, `method`) |
 | `extend_video` | remote | 1 video | Continue a clip from its last frame |
-| `adapter_train` | local | a character reference set | Train a character adapter, here or on the session host. Not taken by `POST /api/jobs` and not listed by `/api/jobs/kinds`: [training routes](#training-a-character-adapter) create it |
+
 
 A kind offers in `model_variant` only the models whose family can run it. The
 family comes from the `_class_name` in the model's `model_index.json`, and
@@ -332,7 +332,6 @@ ordinary assets with `meta.ran_on.device = "remote"`, and the job sits on the
   needs 59.5 GiB of GPU memory, or 43.9 GiB of GPU memory and 65.0 GiB of host
   RAM offloaded; this device has 15.0 GiB of GPU memory and 18.0 GiB of host RAM
   available.`
-- Variant Set stages and grid cells take `device` the same way.
 - For a local image kind sent to a host, sizing and batch limits follow the
   host's hardware profile. Model-specific limits still apply. Older hosts
   report VRAM instead of a profile. When neither is available, an offline
@@ -542,13 +541,15 @@ The other asset routes:
 
 ## Variant Sets
 
-A Variant Set takes one to three approved source images. It expands named axes
-into every combination, renders one instruction template per combination, and
-runs each combination as an ordinary job of an existing kind, usually
-`image_edit`. It then applies deterministic finishing, validates every output,
-and keeps the result as one durable, exportable object.
+A Variant Set ran one instruction template over every combination of named
+axes, each as an ordinary job, and kept the validated outputs together.
+Authoring is retired: creating, previewing, retrying, rerunning or deleting a
+set, and changing a saved recipe, return HTTP 410 `variant_authoring_retired`.
+Existing sets can finish, be canceled, read and exported.
 
 ### A recipe
+
+A saved recipe, and the `recipe` snapshot frozen on each set, has this shape:
 
 ```json
 {
@@ -577,25 +578,20 @@ and keeps the result as one durable, exportable object.
 }
 ```
 
-The recipe fields, in order:
+Its fields, in order:
 
 - **`sources`**: the asset ids the first stage edits. The operation decides how
   many: `image_edit` takes 1 to 3, and most others take 1.
 - **`axes`**: named lists of values. Every combination of every axis becomes
   one variant, in a stable order. Values must be unique after normalisation;
-  `Red` and `red` collide. The cap on combinations is `VARIANT_MAX_COMBINATIONS`
-  (1000 by default). A recipe over the cap is refused, never truncated.
+  `Red` and `red` collide.
 - **Templates**: `{{axis}}` renders the value, or its `content` text when there
   is one. `{{axis.value}}` renders the raw value. An unknown placeholder is an
   error, and so is a malformed one or one naming a later stage's axis.
-- **`params`**: settings of the operation, validated like `POST /api/jobs`.
-  The set supplies these itself, so they are refused here: `prompt`,
-  `negative_prompt`, `seed`, `seed_mode`, `batch`, `combinatorial` and
-  `finish_steps`. Use the stage's own `finishing` list instead of
-  `finish_steps`.
+- **`params`**: settings of the operation. Finishing steps are in the stage's
+  own `finishing` list.
 - **`value_params`**: `axis → value → {setting: value}`, for what one axis
-  value changes. Two axes that set the same setting for the same combination
-  are refused.
+  value changes.
 - **`seed`**:
   - `fixed`: every variant shares one seed, so two variants differ only in
     what their axes change.
@@ -604,67 +600,19 @@ The recipe fields, in order:
   - `-1`: resolved once at creation and recorded in the snapshot.
 - **`masks`** and **`mask`**: the recipe declares
   `"masks": {"region": {"asset_id": 55}}`, and an `inpaint` or `inpaint_remote` stage names it with
-  `"mask": "region"`. Make masks with `POST /api/assets/import` (`role=mask`),
-  the `matte` tool (`mode: mask` or `inverse_mask`), or the `region_mask` tool.
+  `"mask": "region"`.
 - **Stages**: a recipe has 1 to 4 stages. Stage 2 onward runs on each output
   of the previous stage, and its axes multiply. A stage may also name up to two
   `references` (asset ids) as extra inputs for `image_edit`. When a parent
-  fails, its descendants are `blocked`, not lost. Retrying the parent releases
-  them.
+  fails, its descendants are `blocked`.
 - **`naming`**: deterministic archive paths. Placeholders are the axes plus
-  `{{_index}}`, `{{_key}}` and `{{_stage}}`. Names are sanitised and checked
-  for collisions before anything is queued. `prefix` is put in front of every
-  name exactly as written, so end it with `/` for a folder (`catalogue/`) or
-  with `-` for a name prefix.
+  `{{_index}}`, `{{_key}}` and `{{_stage}}`. `prefix` is in front of every name
+  exactly as written.
 
-### Preset stages
-
-A stage can run a studio preset instead of naming an operation and settings:
-
-```json
-{"stages": [{"preset": {"id": "custom/watercolor", "revision": 2},
-             "prompt": "a {{pose}} fox",
-             "axes": [{"name": "pose", "values": ["sitting", "running"]}]}]}
-```
-
-The set resolves the preset once, with the same resolver a single run uses,
-and writes the result into the stage: the kind it runs, the preset's settings
-and adapters as `params`, its composed prompt (the stage prompt fills
-`{{prompt}}` as written, so axis placeholders survive), its finishing and its
-validation policy. Omit `revision` for the latest; the snapshot pins the
-revision and definition hash it used, so a later preset edit never changes an
-existing set. Explicit stage `params`, `value_params`, a non-empty `finishing`
-and a non-empty `validation` override the preset's. Preview lists each preset
-stage under `presets` with its pinned revision, target and readiness. A preset
-that runs on the Remote GPU and would receive images needs
-`"allow_remote": true` on the stage, or the routing policy's permission to
-send inputs.
+A stage made from a studio preset holds the resolved settings, and names the
+preset's id, revision and definition hash under `preset`.
 
 ### Lifecycle
-
-```
-POST /api/variant-sets/preview   {"recipe": {...}, "limit": 100}
-```
-
-`preview` returns every combination with its effective prompt, seed and output
-name, plus collisions, warnings, and an `eta` (`seconds`, `confidence`,
-`label`) once three comparable jobs of that kind exist. For example, it warns
-about an axis that changes nothing, or a stage that needs the Remote GPU while
-it is offline. It creates nothing.
-
-```
-POST /api/variant-sets
-{"recipe": {...}, "name": "Spring colourways", "request_id": "...",
- "collection": {"mode": "new"}}
-```
-
-This creates the set and queues its first stage. You can pass `recipe_id` (a
-saved recipe) instead of `recipe`, and `sources` replaces the recipe's
-sources, so one saved recipe can run on new material. `collection` takes a
-`mode` of `none`, `new` or `existing` (with an `id`). As in the editor, a set
-with any stage on the remote device is refused with 503 while no session host
-is connected. A
-resubmitted `request_id` always returns its existing set.
 
 ```
 GET /api/variant-sets/{id}/wait?timeout=30&items=true
@@ -690,13 +638,10 @@ Each item carries its `state`, `state_reason`, `values`, `key`, `job_id`,
 | `GET /api/variant-sets/{id}?items=true` | The set, its frozen `recipe` snapshot and its items |
 | `GET /api/variant-sets/{id}/items?stage=&state=&limit=&offset=` | Items, filtered and paged |
 | `GET /api/variant-sets/{id}/items/{item_id}` | One item with its job `params` |
-| `POST /api/variant-sets/{id}/retry` | Run failed and invalid items again (`{"include_canceled": true}` adds canceled ones). Succeeded items are never touched. |
-| `POST /api/variant-sets/{id}/items/{item_id}/rerun` | Run one variant again on purpose. `{"reseed": true}` gives a new seed; `{"cascade": true}` re-runs its descendants too. |
 | `POST /api/variant-sets/{id}/cancel` | Stop the remaining work; finished items keep their results |
-| `DELETE /api/variant-sets/{id}` | Remove the set record (cancel it first); its images stay in the library |
 | `GET /api/variant-sets/{id}/manifest` | The export manifest as JSON |
 | `POST /api/variant-sets/{id}/export` | `{"include_intermediate": false}` returns a ZIP of the succeeded outputs under their `output_name` paths, plus `wizards-brush-manifest.json` |
-| `GET /api/variant-sets/capabilities` | Operations, finishing processors, validators and limits available here |
+| `GET /api/variant-sets/capabilities` | Operations, finishing processors, validators and limits available here; `authoring` is false |
 
 The manifest follows the app's privacy setting. With embedded metadata off,
 prompts and settings are redacted from it, just as they are from exported
@@ -756,18 +701,13 @@ MCP: the `export` tool, actions `sprites_preview`, `sprites`, `artifact` and
 ## Recipes
 
 A Variant Set recipe is a saved definition of axes, templates and stages.
-Editing one never changes a set already made from it, because each set keeps
-its own snapshot. A saved generation recipe, which runs one ordinary job from
+It can be read, not changed, and each set keeps its own snapshot. A saved generation recipe, which runs one ordinary job from
 a short form, is a different resource: see [Saved recipes](#saved-recipes).
 
 | Route | Purpose |
 | --- | --- |
 | `GET /api/variant-recipes` | List recipes |
-| `POST /api/variant-recipes` | Create one: `{"name", "description", "recipe"}`. `sources` may be empty; supply them when you create the set. |
 | `GET /api/variant-recipes/{id}` | Read one |
-| `PUT /api/variant-recipes/{id}` | Replace one |
-| `POST /api/variant-recipes/{id}/clone` | Copy one |
-| `DELETE /api/variant-recipes/{id}` | Delete one |
 
 ## Preset requests and execution plans
 
@@ -879,7 +819,11 @@ any provider: a capability report for this machine and one for the Remote GPU
 whether each is installed, adapter support, finishing processors, runtime
 versions, the observation time), the routing `policy`, and a
 `capability_revision`. `/api/system` carries the same revision; when it
-changes, the controls a client shows may have changed.
+changes, the controls a client shows may have changed. A local model entry's
+`operations` lists the operations that particular configured model supports,
+not what the hardware can necessarily run right now. The local Studio uses
+these flags and sends explicit `target: "local"`. The same family check
+governs the planner; unsupported requests do not swap models.
 
 `PUT /api/targets/policy` changes the policy:
 
@@ -1068,99 +1012,16 @@ The first read of an image detects and embeds its face on the CPU and can take
 seconds; the result is cached in the local database per asset. The embeddings
 themselves are never returned by any route, exported or written into images.
 
-### Training a character adapter
+### Archived training
 
-A character set can train a LoRA adapter for FLUX.2 klein 4B on this
-machine's GPU or on the connected session host. The adapter is trained on the undistilled
-`FLUX.2-klein-base-4B` (fetched once, about 7.8 GB) and applied to the
-distilled klein model the app generates with. See [training](training.md) for
-what a run does and what it costs.
+`GET /api/training-runs` and `GET /api/training-runs/{id}` read the original
+run, settings, checkpoint estimates and adapter identity. The list can
+filter by `reference_set`. `DELETE /api/training-runs/{id}` removes its data;
+an attached adapter requires `detach=true`. Run planning, start and resume
+return HTTP 410 `training_retired`.
 
-```http
-POST /api/reference-sets/7/training/plan
-{"settings": {"steps": 1000, "rank": 32, "resolution": 768}, "captions": false}
-# → {"ready": true, "problems": [], "trigger": "zqcourier", "dataset": {"counts":
-#    {"references": 14, "train": 10, "holdout": 3, "rejected": 1, "upscaled": 0},
-#    "items": [{"asset_id": 41, "role": "train", "framing": "close_up",
-#    "crop": [0, 96, 1024, 1024], "bucket": [768, 768]}, ...]},
-#    "fit": {"fits": true, "peak_vram_gb": ...}, "estimate_minutes": ..., ...}
-
-POST /api/reference-sets/7/training
-{"settings": {"steps": 1000}, "captions": {"41": "A woman in a red coat on a bridge."},
- "request_id": "a2f1c9d6e0b84c3f"}
-# → the run view: {"id": 3, "status": "queued", "job": {"id": 120, ...}, ...}
-
-GET /api/training-runs/3
-POST /api/training-runs/3/resume
-{"device": "remote"}
-DELETE /api/training-runs/3?detach=false
-```
-
-`plan` is a dry run and writes nothing. It reads the set's `identity` entries
-and reports, per asset, whether it trains, is held out for evaluation (never
-trained on) or is rejected, with the reason: no face, more than one face, a
-near duplicate of an earlier entry, a face that disagrees with the rest of the
-set, or too small (an image that would need enlarging more than 2x for the
-chosen resolution). About a fifth of the rest is held out across the framings
-present, and references whose faces are near-identical (one photograph
-re-exported or cropped) stay together on one side. Training needs at least 8
-references to train and 2 to hold out. `"captions": true`
-also writes the captions now (Florence-2 on the CPU, seconds per image);
-otherwise the run writes them before training. Captions describe clothing,
-setting and light, drop hair, eye, skin and age words, and name the person
-with the trigger. `problems` names anything that stops a run, and a setting
-that does not fit the card is refused with settings that would.
-
-`settings` is strict: `steps` (50-6000), `rank` (8, 16, 32, 64),
-`learning_rate`, `resolution` (512, 768, 1024), `checkpoint_every`, `seed`,
-`trigger` (lower-case letters and digits; derived from the set name when
-empty) and `holdout_share` (0.1-0.4). Every value is stored on the run.
-
-Creating a run freezes the plan (asset ids, content hashes, crops, captions,
-split; no file paths) and queues one `adapter_train` job on the local lane,
-answered `409 busy` while another run of the same set is queued or running.
-Progress, the probe previews and cancel are that job's: `POST
-/api/jobs/{job_id}/cancel` stops it at the next step and keeps the last
-checkpoint. `POST /api/training-runs/{id}/resume` (or a rerun of the job)
-continues from what the run saved; a run whose references changed since it
-was planned fails and must be planned again.
-
-`device` on `plan`, create and resume is `local` (default) or `remote`. A
-remote run trains on the connected session host: `plan` judges that host's
-card and does not need the klein model downloaded here, create and resume are
-`503 remote_offline` (field `device`) while no host can take it, and resume
-without a body continues on the device of the run's last job. The host gets
-the train and held-out images (uploaded by content), the plan's decisions
-about them and the settings, never a face embedding; the run row here mirrors
-its phase, checkpoints, captions and evaluation while the job's progress is
-the host's, and the chosen adapter is downloaded and attached here as a local
-run's is. The run view's `device` says where its last job ran, and
-`metrics.restarts` lists every time training started again from step 0
-because its state was on another device or the host no longer had it. See
-[training](training.md#on-a-session-host).
-
-A run's `status` is its phase (`queued`, `preparing`, `caching`, `training`,
-`evaluating`, `attaching`, `done`), `failed`, `canceled`, or `interrupted`
-when an unfinished run has no live job (after a restart). `evaluation` holds
-every probe score, labelled `automated estimate`: the held-out face likeness
-of the model without the adapter (`baseline`), of each checkpoint at scale 1,
-and of the chosen checkpoint at 0.75, 1 and 1.25. A checkpoint whose probes
-stop following their prompts (framing or variety) or mostly reproduce one
-training photo is not chosen, and loss is never used to choose. The choice is
-then confirmed on fresh seeds against the baseline (`evaluation.confirmation`:
-paired `gain`, `t`, `passes`). When it passes, the adapter is copied into the
-LoRA library (`trained/`), registered as a resource, and added to the
-profile's `adapters` with its family, trigger and measured scale as a new
-revision of the set; otherwise the run fails and nothing is attached. The job
-holds the local GPU for the whole run, so other local jobs wait.
-
-A finished run keeps only its attached adapter; its crops, caches, probes and
-checkpoints are deleted. `DELETE /api/training-runs/{id}` removes a run with
-its files and adapter, answering `409 attached` (naming the character) while
-the adapter is on a profile unless `detach=true`. Purging a reference photo
-removes the working files of the runs planned from it; such a run answers
-`409 files_removed` to resume.
-`GET /api/training-runs?reference_set=7` lists a set's runs.
+Worker adapter downloads and explicit release are still supported. See
+[training retirement and recovery](training.md).
 
 ## Canvas
 
@@ -1289,6 +1150,21 @@ plus `compiled`, which is stored on the turn: reading the turn later, or
 resending its `request_id`, returns the same `compiled` without compiling
 again. Add `"dry_run": true` to see what would happen: nothing is stored or
 queued, and the answer is `{"dry_run": true, "state": ..., "compiled": ...}`.
+
+To require that the reviewed setup is the one queued, submit the original
+body without `dry_run`, adding `expected_plan_hash` from the preview's
+`compiled.execution_plan_hash`. If the fresh compilation would queue something
+different (for example, a newer outfit revision, ordered inputs, a different
+prompt, model, or prepared settings), the response is 409 `plan_stale` with
+the updated `state.compiled` and no turn or job recorded. Review it before
+submitting again. The same `request_id` still returns a turn previously
+recorded for that id, even after its inputs change. Old clients can omit
+`expected_plan_hash`.
+
+This checks what is queued on this install. It does not reserve the machine,
+lock in random seeds, verify external replacements of input files, or
+guarantee that the job can still run when dispatched. Pin a seed and choose a
+non-random seed mode when reproducibility matters.
 
 `compiled` holds:
 
@@ -1736,7 +1612,7 @@ attempts so far.
 ## Finishing and validation reference
 
 Finishing processors run in order after generation. They are available to any
-image job as `params.finish_steps` and to a Variant Set stage as `finishing`.
+image job as `params.finish_steps`; an archived Variant Set stage lists them as `finishing`.
 `GET /api/variant-sets/capabilities` lists them with their options and says
 whether each can run here.
 
@@ -1836,7 +1712,7 @@ tag:
 | `tools` | Library maintenance (`/api/tools/enrich-all`); tools are job kinds |
 | `evaluations` | Evaluations and corrections of assets |
 | `references` | Reference sets |
-| `training` | Character adapter training runs |
+| `training` | Archived character adapter records (read and explicit purge) |
 | `artifacts` | Export outputs (sprite sheets, atlases) |
 | `canvas` | Canvas projects |
 | `sessions` | Sessions and their turns |
@@ -1847,4 +1723,5 @@ tag:
 routes (`/api/generate/image/...`, `/api/generate/video/...` and the per-tool
 `/api/tools/...` routes) were removed: import the file with
 `POST /api/assets/import`, then name its id in `inputs`. The CHANGELOG maps
-each removed route to its kind. `/api/generate/grid` remains for X/Y grids.
+each removed route to its kind. `POST /api/generate/grid` returns HTTP 410;
+`GET /api/grids/{group_id}` still reads historical results.

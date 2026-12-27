@@ -1,16 +1,4 @@
-"""The non-secret settings a session host needs from the install that sends it
-jobs, in one place.
-
-A host refuses a job whose model resolves differently there (409), so a host
-started for this install must run this install's model slots. Two consumers,
-one payload: `scripts/make_remote_gpu_config.py` bakes it into an image as that
-image's `.env`, and the Runpod provisioner hands it to a pod as environment,
-which beats the baked file. The published image bakes the shipped defaults, so
-the second path is what makes a pod serve the slots a `.env` here names.
-
-Secrets are not here by construction: HF_TOKEN and API_TOKEN are added by the
-deployment, never by this module.
-"""
+"""Non-secret model settings for a manually configured session host."""
 from __future__ import annotations
 
 from .config import Settings, settings
