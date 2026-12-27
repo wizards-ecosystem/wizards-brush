@@ -22,11 +22,15 @@
 - Converge: finish and release what is in flight before starting anything new.
   Open work is the "Not yet qualified" list in the latest release's notes.
 - Hardware is shared and at its limit. Run targeted tests locally, let CI be the
-  full gate, and do at most one GPU run per branch. Renting hardware or spending
+  full gate, and do at most one GPU run per change. Renting hardware or spending
   Colab units needs the maintainer's yes each time.
-- Checked work reaches `main` through a squash-merged pull request, and releases
-  follow `docs/release-checklist.md`. Never force push, never move a pushed tag, and
-  put no AI attribution in commits or pull requests.
+- The maintainer's checked work is committed straight to `main`; outside
+  contributions come through pull requests. Releases follow
+  `docs/release-checklist.md`. Never force push, never move a pushed tag, and put
+  no AI attribution in commits or pull requests.
+- Releases are delegated: decide what a release holds, push checked work and cut
+  the release without asking. Ask only about spending, private data leaving the
+  machine, credentials, licence and visibility.
 
 ## Commands
 
@@ -654,3 +658,8 @@ on a file inside it. The retained decisions and evidence live in
   `worker-image.yml` then declined to rebuild as "already published".
 - Configure the same model slots on manually operated clients and hosts.
   Revision pins exist only for the shipped defaults.
+- Never run `gh`, `git push` or a headless-browser driver in a shell that sourced
+  `scripts/project-env.sh`: it moves `HOME`, so `gh` loses its auth and Playwright
+  resolves the wrong browser path.
+- A Runpod get-pod read returns the pod's environment, tokens included, in plain text.
+  Check a pod through the pod list or the host's health instead.

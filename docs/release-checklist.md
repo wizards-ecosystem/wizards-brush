@@ -69,19 +69,18 @@ make release-bundle
 
 ## The sequence
 
-The bundle is built only on a tag, so pull request checks never build it. Two
+The bundle is built only on a tag, so CI on `main` never builds it. Two
 releases found that at the tag; build it locally first.
 
-1. On a `release/X.Y.Z` branch from `main`, set the version in `pyproject.toml`,
-   the root package in `uv.lock`, `frontend/package.json`, the two root entries of
-   `frontend/package-lock.json` and `CITATION.cff`. Date the changelog and add its
-   link reference. Commit.
+1. On `main`, set the version in `pyproject.toml`, the root package in `uv.lock`,
+   `frontend/package.json`, the two root entries of `frontend/package-lock.json`
+   and `CITATION.cff`. Date the changelog and add its link reference. Commit.
 2. From that commit, build the frontend, run `scripts/build_release.py` and check
    the archive with `sha256sum -c`. `scripts/build_sbom.py` needs the frontend's
    dependencies installed with `npm ci`.
-3. Open the pull request, wait for CI and squash-merge it.
-4. Create the annotated tag `vX.Y.Z` ("The Wizard's Brush X.Y.Z") on the squash
-   commit and push it. A tag whose build fails stays where it is: bump the patch
+3. Push `main` and wait for CI to pass on that commit.
+4. Create the annotated tag `vX.Y.Z` ("The Wizard's Brush X.Y.Z") on that commit
+   and push it. A tag whose build fails stays where it is: bump the patch
    version and say so in the changelog.
 5. The `release` workflow builds and attests, then waits on the `release`
    environment. Before approving, download the run's artifacts and check the
